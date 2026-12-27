@@ -1,0 +1,54 @@
+---
+type: epic
+title: "frayed is fast enough for everyday runs"
+parent: initiative-frayed
+covers: [CAP-4]
+okrs: [OKR-3]
+invariants: [INV-1]
+sources:
+  - _bmad-output/initiative-frayed/initiative-frayed.md
+companions:
+  - _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md
+refined: false
+risk: medium
+---
+
+# frayed is fast enough for everyday runs
+
+## Description
+
+The tracking core moves to Rust as `frayed._core`, behind the same event interface. The Python core stays as the reference.
+
+## Outcome
+
+A maintainer can leave `--frayed` on in CI, because the test run stays within the slowdown target.
+
+## OKRs
+
+| ID | Measure | Baseline | Passable | Good | Excellent | How Measured | Owning Stories |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| OKR-3 | Median slowdown of 5 real test suites with `--frayed` | recorded by E03 | 10x or less | 3x or less | 1.5x or less | Timed with and without the flag | not sliced |
+
+## Invariants
+
+- **INV-1 — Same behavior:** see parent.
+
+## Done when
+
+- Both cores give identical verdicts on every shared event trace and on the benchmark.
+- OKR-3 is at Good or better.
+- `pip install frayed` needs no Rust compiler on Linux, macOS and Windows.
+
+## Boundaries
+
+- Non-goal: moving the rewriter or the plugin to Rust.
+- Non-goal: any change to what is reported.
+
+## References
+
+- parent — _bmad-output/initiative-frayed/initiative-frayed.md, section Capabilities
+- architecture — _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md, sections AD-10 and AD-11
+
+## Notes
+
+- Assumption: the core is where the time goes. Profile the E03 runs first; if the Python helpers dominate, Rust has to cover those too.

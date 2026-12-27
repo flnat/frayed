@@ -1,0 +1,11 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["a", "read", "c.n", 1],
+    ["a", "write", "c.n", 2],
+    ["m", "end_test"],
+    ["b", "read", "c.n", 1],
+    ["b", "write", "c.n", 2]
+  ],
+  "races": []
+}

@@ -6,3 +6,15 @@
 _bmad/*
 !_bmad/config.toml
 !_bmad/custom/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Documentation
+/site/
