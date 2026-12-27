@@ -1,0 +1,8 @@
+# BMad tooling. orca.yaml restores it in new Orca worktrees. By hand:
+#   npx skills install --copy -a claude-code
+#   uv run .claude/skills/bmad/scripts/setup.py --project-root . --skill .claude/skills/bmad
+.agents/skills/
+.claude/skills/
+_bmad/*
+!_bmad/config.toml
+!_bmad/custom/
