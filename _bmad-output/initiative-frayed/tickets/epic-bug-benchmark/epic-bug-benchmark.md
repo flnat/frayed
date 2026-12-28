@@ -76,6 +76,7 @@ frayed's developers see, with one command, how many of 18 real bugs the current 
 
 - Decision: 2026-12-28 — The orchestrator refined and sliced this epic under the user's delegation. The user approved it the same day, without changes.
 - Decision: 2026-12-28 — The limit of 60 counts fixes, as the experiment says. "Candidates" was the orchestrator's wording error, and it let dependency updates use up the limit. The 12 named pull requests count as fixes. In the search results, a fix is a pull request whose title matches `race|thread[- ]?(un)?saf|concurren`, ignoring case. The other results are logged but not counted. Each of the three searches ends at GitHub's limit of 1000 results.
+- Decision: 2026-12-28 — Scoring (story 2) waits for the fixes 1.4 and 1.6, and also for 3.3. The last one stands only here, because as a dependency it would make this epic and E03 wait for each other.
 - Decision: 2026-12-28 — Two stories instead of one, so that the list is frozen before anything can score it. The user looks at the list between the two.
 - Decision: 2026-12-28 — Containers for the benchmark run in a Lima virtual machine of their own, without access to the host's files. The user decided this, because the existing Podman machine belongs to another project.
 - Decision: 2026-12-28 — No epic PRD or design. The experiment already settles selection, scoring and limits.

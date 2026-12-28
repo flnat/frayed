@@ -1,12 +1,12 @@
 ---
-id: 5
+id: 3
 type: bug
 title: "Tracked locks and queues differ from the real ones"
-parent: epic-find-sequences
+parent: epic-accuracy
 covers: []
 invariants: [INV-1, INV-4, INV-5]
 context: [_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md, _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md]
-after: [2, "3.1"]
+after: ["1.2", 1]
 refined: true
 hitl: false
 risk: high
@@ -40,7 +40,7 @@ Findings F2, F6, F28 and F29 in the review hold a program each. The orchestrator
 
 ## References
 
-- parent — _bmad-output/initiative-frayed/tickets/epic-find-sequences/epic-find-sequences.md
+- parent — _bmad-output/initiative-frayed/tickets/epic-accuracy/epic-accuracy.md
 - review — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md
 - architecture — _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md
 
