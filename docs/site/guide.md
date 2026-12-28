@@ -93,6 +93,7 @@ self.hits += 1  # frayed: ignore
 - **Lists, sets and other containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked.
 - **A dict that changes during iteration.**
 - **Checks in another function**, such as `if self.has(key): ...`.
+- **A thread that is started and joined between a read and the write that depends on it** counts like a function call, so an update that it makes and that is then overwritten isn't reported.
 - **An attribute that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
 - **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.

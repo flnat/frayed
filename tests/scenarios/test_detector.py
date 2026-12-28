@@ -481,6 +481,53 @@ def test_service(run):
     result.assert_outcomes(**({"passed": RUNS} if join else {"failed": RUNS}))
 
 
+# A thread that is started and joined inside a sequence counts like a function call. So
+# what it writes and the sequence then overwrites is not reported, which misses the lost
+# update of `add`. The guide says so. A rule for checks alone would accuse `restore`,
+# which drops that write on purpose.
+HELPER_AS_A_CALL = """
+import threading
+
+class Counter:
+    def __init__(self):
+        self.n = 0
+
+    def _bump(self):
+        self.n += 1
+
+    def _in_a_thread(self):
+        helper = threading.Thread(target=self._bump)
+        helper.start()
+        helper.join()
+
+    def load(self):
+        self._in_a_thread()
+        return 10
+
+    def add(self):
+        self.n += self.load()
+
+    def restore(self):
+        old = self.n
+        self._in_a_thread()
+        self.n = old
+"""
+
+
+@pytest.mark.parametrize("method, value", [("add", 10), ("restore", 0)])
+def test_an_update_of_a_joined_helper_that_is_overwritten_is_not_reported(
+    run_in_time: Run, method: str, value: int
+) -> None:
+    test = f"""
+@pytest.mark.parametrize("run", range({RUNS}))
+def test_counter(run):
+    counter = app.Counter()
+    together(counter.{method})
+    assert counter.n == {value}  # the update of the helper is gone
+"""
+    run_in_time(HELPER_AS_A_CALL, test).assert_outcomes(passed=RUNS)
+
+
 # The read and the write belong to one call, however much happens in between.
 ONE_CALL = """
 import threading

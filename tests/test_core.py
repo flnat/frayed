@@ -566,7 +566,6 @@ def test_kept_objects_are_freed_only_when_their_test_ends() -> None:
 
     with another_thread():
         in_thread(churn)
-        assert core._waiting  # so the clean-ups did run
         # No event frees them, whether a lock is held or not.
         core.on_acquire(lock)
         core.on_write(Thing(), "n", 2)
@@ -574,6 +573,7 @@ def test_kept_objects_are_freed_only_when_their_test_ends() -> None:
         core.on_write(Thing(), "n", 2)
         core.on_receive(lock)
         assert not freed
+        assert core._waiting  # the clean-ups did run, so there was something to free
         core.end_test()
     assert len(freed) == 9_000
 
