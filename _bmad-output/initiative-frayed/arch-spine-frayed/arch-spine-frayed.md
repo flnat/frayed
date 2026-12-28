@@ -64,7 +64,7 @@ flowchart LR
 
 - **Binds:** E01, E03
 - **Prevents:** pairing an unrelated read with a later write.
-- **Rule:** The rewriter finds sequences within one function and records which reads belong to which write. At run time, a pair counts only if both touched the same location. When several checks qualify, the latest one starts the sequence. A check no longer counts once its own thread has written the location.
+- **Rule:** The rewriter finds sequences within one function and records which reads belong to which write. At run time, a pair counts only if both touched the same location and belong to the same call. When several checks qualify, the latest one starts the sequence. A check no longer counts once its own thread has written the location.
 - **Why:** "latest check wins" is what keeps correct double-checked locking quiet (tested).
 
 ### AD-4 — Track all writes, but only the reads that start a sequence

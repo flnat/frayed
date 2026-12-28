@@ -26,12 +26,14 @@ sooner, even in a thread that holds no lock, can hang a correct program, because
 thread may hold a lock and wait for this one.
 """
 
+import os
 import sys
 import weakref
 from _thread import _count, _local
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from functools import partial
+from types import FrameType
 from typing import cast
 
 from frayed.core import events
@@ -58,6 +60,8 @@ CLEANUP_SIZE = 64
 MAX_WAITING = 10_000
 # What `runtime` puts into a key as it is. Anything else in a key refers to an object.
 _VALUES = frozenset({str, bytes, int, float, bool, type(None)})
+# Code in files below this is frayed's own.
+_PACKAGE = os.path.dirname(os.path.dirname(__file__)) + os.sep
 
 
 class _Thread:
@@ -71,6 +75,7 @@ class _Thread:
         "handed",
         "held",
         "id",
+        "latest",
         "order",
         "reads",
         "step",
@@ -99,6 +104,8 @@ class _Thread:
         self.depths: dict[_Channel, int] = {}
         # (owner id, key) -> what this thread read there
         self.reads: dict[tuple[int, Key], _Reads] = {}
+        # (call, site) -> the one of these that the call read last at that site
+        self.latest: dict[tuple[int, int], _Reads] = {}
         self.cleanup_size = CLEANUP_SIZE
         # True while this thread is inside the core. A finalizer or a signal handler
         # can run there and send events of its own, which are ignored.
@@ -289,7 +296,7 @@ class PythonCore:
             return
         try:
             thread.busy = True
-            self._read(thread, owner, key, site)
+            self._read(thread, owner, key, site, _call(sys._getframe(1)))
             if self._dead:
                 self._tidy()
         finally:
@@ -303,7 +310,8 @@ class PythonCore:
             return
         try:
             thread.busy = True
-            sequence = self._sequence(thread, owner, key, site)
+            call = _call(sys._getframe(1)) if site in self._starts else None
+            sequence = self._sequence(thread, owner, key, site, call)
             reads = thread.reads.get((id(owner), key))
             if reads is not None and reads.owner() is owner:
                 thread.order += 1
@@ -402,6 +410,7 @@ class PythonCore:
                 # An idle thread would otherwise keep these objects alive.
                 _keep_back(self._waiting, [key for _, key in idle.reads.copy()])
                 idle.reads = {}
+                idle.latest = {}
         thread = self._thread()
         if thread.busy:
             return
@@ -430,6 +439,7 @@ class PythonCore:
         generation = self._generation
         _keep_back(self._waiting, [key for _, key in thread.reads.copy()])
         thread.reads = {}
+        thread.latest = {}
         thread.full = {}
         thread.handed = {}
         thread.cleanup_size = CLEANUP_SIZE
@@ -466,9 +476,11 @@ class PythonCore:
             except IndexError:
                 return
 
-    def _read(self, thread: _Thread, owner: object, key: Key, site: int) -> None:
+    def _read(
+        self, thread: _Thread, owner: object, key: Key, site: int, call: int | None
+    ) -> None:
         # The read can be the use that ends a check-then-use sequence.
-        sequence = self._sequence(thread, owner, key, site)
+        sequence = self._sequence(thread, owner, key, site, call)
         if sequence is not None or site in self._checks:
             self._access(thread, owner, key, site, sequence, None)
         slot = (id(owner), key)
@@ -476,11 +488,16 @@ class PythonCore:
         if reads is None or reads.owner() is not owner:
             reference = self._reference(owner)
             if reference is None:
+                if call is not None:
+                    # What an earlier call read here must not pass for this one's.
+                    thread.latest.pop((call, site), None)
                 return
             self._clean_up_reads(thread)
             reads = thread.reads[slot] = _Reads(reference)
         thread.order += 1
         reads.by_site[site] = _Read(site, thread)
+        if call is not None:
+            thread.latest[call, site] = reads
 
     def _send(self, thread: _Thread, target: _Channel, hand_off: bool) -> None:
         full = {**thread.full, thread.id: thread.step}
@@ -559,10 +576,15 @@ class PythonCore:
                 alive[slot] = reads
         _keep_back(self._waiting, dead)
         thread.reads = alive
+        thread.latest = {
+            at: reads
+            for at, reads in thread.latest.copy().items()
+            if reads.owner() is not None
+        }
         thread.cleanup_size = max(CLEANUP_SIZE, 2 * len(alive))
 
     def _sequence(
-        self, thread: _Thread, owner: object, key: Key, site: int
+        self, thread: _Thread, owner: object, key: Key, site: int, call: int | None
     ) -> _Sequence | None:
         """Return the sequence that ends here. It starts at the latest possible read."""
         starts = self._starts.get(site)
@@ -575,6 +597,10 @@ class PythonCore:
         for candidate, kind in starts.items():
             read = reads.by_site.get(candidate)
             if read is None or (latest is not None and read.order < latest.order):
+                continue
+            # The analysis proves that this call ran the line of the read, but not that
+            # it read this location there. What the line read last tells.
+            if call is not None and thread.latest.get((call, candidate)) is not reads:
                 continue
             # After a write of its own, a thread no longer acts on what it had checked.
             # Think of `if self.busy: return`, `self.busy = True`, `self.busy = False`.
@@ -700,6 +726,20 @@ class PythonCore:
         for s, other, split in found:
             race = Race(s.kind, s.start.site, s.end, other, split, name, key)
             self._races.append(race)
+
+
+def _call(sender: FrameType) -> int | None:
+    """Return what tells this call of the program's code from others: its frame.
+
+    None if `sender` is not one of frayed's helpers. Others, such as the replay of a
+    trace, have no calls to tell apart.
+    """
+    frame: FrameType | None = sender
+    if not sender.f_code.co_filename.startswith(_PACKAGE):
+        return None
+    while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE):
+        frame = frame.f_back
+    return id(frame)
 
 
 def _holds_a_lock(thread: _Thread) -> bool:

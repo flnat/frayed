@@ -1,7 +1,7 @@
 """Correct programs finish under frayed, and are not reported."""
 
 from collections.abc import Callable
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -176,3 +176,199 @@ def test_timeout_in_the_middle_of_tracked_code_does_not_hang(run_in_time: Run) -
     """
     result = run_in_time(app, test)
     result.assert_outcomes(passed=100)
+
+
+# Each thread does `mine`, then the other does `theirs`, then the first does `again`.
+# Events don't put accesses in order for frayed.
+IN_TURNS = """
+def in_turns(mine, theirs, again):
+    first, second = threading.Event(), threading.Event()
+    def one():
+        mine()
+        first.set()
+        second.wait()
+        again()
+    def two():
+        first.wait()
+        theirs()
+        second.set()
+    together(one, two)
+"""
+
+# Every method holds one lock from start to end, and reads at some line an object that
+# it wrote at that place in an earlier call.
+EARLIER_CALLS = """
+import threading
+
+class Link:
+    def __init__(self):
+        self.prev = self.next = self
+
+class LRU:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.links = {}
+        self.root = Link()
+    def _unlink(self, link):
+        next = link.next
+        prev = link.prev
+        prev.next = next
+        next.prev = prev
+    def _append(self, link):
+        root = self.root
+        last = root.prev
+        link.prev = last
+        link.next = root
+        last.next = root.prev = link
+    def touch(self, *keys):
+        for key in keys:
+            with self.lock:
+                link = self.links.get(key)
+                if link is None:
+                    link = self.links[key] = Link()
+                else:
+                    self._unlink(link)
+                self._append(link)
+
+class Node:
+    def __init__(self):
+        self.depth = 0
+        self.active = True
+
+class Tree:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.owners = {}
+    def attach(self, child, parent):
+        with self.lock:
+            child.depth = parent.depth + 1
+    def activate(self, old, new):
+        with self.lock:
+            if old.active:
+                old.active = False
+                new.active = True
+    def rename(self, name, new):
+        with self.lock:
+            if name in self.owners:
+                owner = self.owners.pop(name)
+                name = new
+                self.owners[name] = owner
+"""
+
+QUIET = {
+    "linked list": """
+    lru = app.LRU()
+    touch = lambda: lru.touch(1, 2, 3, 1, 2, 3)
+    in_turns(touch, touch, touch)
+    """,
+    "another object's attribute": """
+    tree, a, b, c = app.Tree(), app.Node(), app.Node(), app.Node()
+    in_turns(
+        lambda: tree.attach(c, b),
+        lambda: tree.attach(b, a),
+        lambda: tree.attach(b, a),
+    )
+    """,
+    "another object's check": """
+    tree, a, b, c = app.Tree(), app.Node(), app.Node(), app.Node()
+    a.active = False
+    in_turns(
+        lambda: tree.activate(a, b),  # only checks `a`
+        lambda: tree.activate(b, a),
+        lambda: tree.activate(c, a),
+    )
+    """,
+    "another key's check": """
+    tree = app.Tree()
+    tree.owners.update(b=1, c=2)
+    in_turns(
+        lambda: tree.rename("a", "z"),  # only checks "a"
+        lambda: tree.rename("b", "a"),
+        lambda: tree.rename("c", "a"),
+    )
+    """,
+}
+
+
+@pytest.mark.parametrize("name", QUIET)
+def test_a_read_of_an_earlier_call_starts_no_sequence(
+    run_in_time: Run, name: str
+) -> None:
+    test = f"""
+@pytest.mark.parametrize("run", range({RUNS}))
+def test_locked(run):
+{indent(dedent(QUIET[name]), "    ")}
+"""
+    run_in_time(EARLIER_CALLS, IN_TURNS + test).assert_outcomes(passed=RUNS)
+
+
+# The read and the write belong to one call, however much happens in between.
+ONE_CALL = """
+import threading
+
+class Node:
+    def __init__(self, *children):
+        self.count = 0
+        self.children = list(children)
+
+class Tree:
+    def visit(self, node):
+        seen = node.count
+        for child in node.children:  # reads at the same lines, in calls of their own
+            self.visit(child)
+        node.count = seen + 1
+
+class Memo:
+    def __init__(self):
+        self.memo = {i: i for i in range(2)}
+    def get(self, n):
+        if n not in self.memo:
+            self.memo[n] = self.get(n - 1) + self.get(n - 2)
+        return self.memo[n]
+
+def bump(nodes):
+    for node in nodes:
+        seen = node.count
+        yield
+        node.count = seen + 1
+
+def add(nodes):
+    for node in nodes:
+        seen = node.count
+        node.count = seen + 1
+"""
+
+REPORTED = {
+    "recursion": """
+    tree, root = app.Tree(), app.Node(app.Node())
+    together(lambda: tree.visit(root), lambda: tree.visit(root))
+    """,
+    "recursive memoization": """
+    memo = app.Memo()
+    together(lambda: memo.get(6), lambda: memo.get(6))
+    """,
+    "two generators at one line": """
+    x, y = app.Node(), app.Node()
+    def interleave():
+        first, second = app.bump([x]), app.bump([y])
+        next(first)
+        next(second)
+        next(first, None)
+        next(second, None)
+    together(interleave, lambda: list(app.bump([x])))
+    """,
+    "loop": """
+    nodes = [app.Node(), app.Node()]
+    together(lambda: app.add(nodes), lambda: app.add(nodes))
+    """,
+}
+
+
+@pytest.mark.parametrize("name", REPORTED)
+def test_a_read_of_the_same_call_starts_a_sequence(run_in_time: Run, name: str) -> None:
+    test = f"""
+@pytest.mark.parametrize("run", range({RUNS}))
+def test_unlocked(run):
+{indent(dedent(REPORTED[name]), "    ")}
+"""
+    run_in_time(ONE_CALL, test).assert_outcomes(failed=RUNS)
