@@ -565,6 +565,20 @@ def test_memory_stays_bounded_in_a_long_test() -> None:
     assert len(freed) == 40_000
 
 
+def test_a_thread_that_is_in_an_event_while_a_test_ends_holds_no_kept_object() -> None:
+    core = PythonCore()
+    freed = list[int]()
+
+    with another_thread():
+        core.on_write(Noisy(freed), "n", 2)
+        held = core._test  # as a thread that is in an event holds it
+        core.end_test()
+        # Left there, it would be freed by that thread, which may hold a lock that the
+        # finalizer needs.
+        assert freed
+    del held
+
+
 def test_keys_are_freed_with_their_test_and_not_by_a_later_collection() -> None:
     core = PythonCore()
     owner, freed = Thing(), list[int]()

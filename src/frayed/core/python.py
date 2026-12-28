@@ -442,6 +442,9 @@ class PythonCore:
         for shard in old.shards:
             self._old.append(shard.owners)
             self._waiting.append(shard.strong)
+            # A thread that is in an event still holds `old`. It must not be the one to
+            # free these, because it may hold a lock that a finalizer needs.
+            shard.strong = {}
         for reference in self._threads.copy().values():
             idle = reference()
             if idle is not None and idle.generation != new.number:
