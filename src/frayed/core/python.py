@@ -67,6 +67,7 @@ _PACKAGE = os.path.dirname(os.path.dirname(__file__)) + os.sep
 class _Thread:
     __slots__ = (
         "__weakref__",
+        "born",
         "busy",
         "cleanup_size",
         "depths",
@@ -99,6 +100,8 @@ class _Thread:
         self.order = 0
         self.full: Clock = {}
         self.handed: Clock = {}
+        # What was handed to this thread when it started. None before its first event.
+        self.born: Clock | None = None
         self.held: Held = {}
         # How often each held lock was acquired, for `RLock`.
         self.depths: dict[_Channel, int] = {}
@@ -118,7 +121,7 @@ class _Thread:
 
 
 class _Read:
-    __slots__ = ("full", "handed", "held", "order", "site")
+    __slots__ = ("full", "handed", "held", "order", "site", "step")
 
     def __init__(self, site: int, thread: _Thread) -> None:
         self.site = site
@@ -126,6 +129,7 @@ class _Read:
         self.handed = thread.handed
         self.held = thread.held
         self.order = thread.order
+        self.step = thread.step
 
 
 class _Reads:
@@ -210,10 +214,10 @@ class _Location:
 
     def __init__(self) -> None:
         # Each by (thread id, site), with only the latest one there.
-        self.writes: dict[tuple[object, int], tuple[int, Held, Effect]] = {}
+        self.writes: dict[tuple[object, int], tuple[int, Clock, Held, Effect]] = {}
         self.sequences: dict[tuple[object, int], _Sequence] = {}
-        # Steps of the reads that can start a check-then-act sequence.
-        self.checks: dict[tuple[object, int], int] = {}
+        # The reads that can start a check-then-act sequence.
+        self.checks: dict[tuple[object, int], tuple[int, Clock]] = {}
 
 
 class _Owner:
@@ -400,6 +404,8 @@ class PythonCore:
             if clocks.generation == thread.generation:
                 thread.full = _merge(thread.full, clocks.full)
                 thread.handed = _merge(thread.handed, clocks.handed)
+            if thread.born is None:
+                thread.born = thread.handed
         finally:
             thread.busy = False
 
@@ -664,12 +670,14 @@ class PythonCore:
             if location is None:
                 location = entry.locations.setdefault(key, _Location())
             here = (thread.id, site)
+            if thread.born is None:
+                thread.born = {}  # its first event was not a hand-off
             if sequence is not None:
                 location.sequences[here] = sequence
             if effect is not None:
-                location.writes[here] = (thread.step, thread.held, effect)
+                location.writes[here] = (thread.step, thread.born, thread.held, effect)
             elif site in self._checks:
-                location.checks[here] = thread.step
+                location.checks[here] = (thread.step, thread.born)
         found = list(self._races_of(entry, thread, key, site, sequence, effect))
         if test is self._test:
             if found:
@@ -696,8 +704,10 @@ class PythonCore:
                 if location is None:
                     continue
                 for (other, other_site), write in location.writes.copy().items():
-                    step, held, other_effect = write
+                    step, born, held, other_effect = write
                     if other == thread.id or not _can_undo(sequence, other_effect):
+                        continue
+                    if _was_helper(thread, start, other, step, born):
                         continue
                     split = sequence.splits_a_lock(held)
                     if start.full.get(other, 0) < step or (
@@ -708,8 +718,10 @@ class PythonCore:
                     continue
                 # Another thread made the same check. It may not have written, because
                 # it saw a value already, but it could have come first.
-                for (other, check), step in location.checks.copy().items():
+                for (other, check), (step, born) in location.checks.copy().items():
                     if other == thread.id or check != start.site:
+                        continue
+                    if _was_helper(thread, start, other, step, born):
                         continue
                     split = sequence.splits_a_lock(sequence.end_held)
                     if start.full.get(other, 0) < step or (
@@ -770,6 +782,17 @@ def _call(sender: FrameType) -> int | None:
     while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE):
         frame = frame.f_back
     return id(frame)
+
+
+def _was_helper(
+    thread: _Thread, read: _Read, other: object, step: int, born: Clock
+) -> bool:
+    """Whether `other` was started after `read`, and has since handed back its access.
+
+    A thread that this one started and joined in the middle of a sequence did what it
+    was asked to do, such as loading what was missing.
+    """
+    return born.get(thread.id, 0) >= read.step and thread.handed.get(other, 0) >= step
 
 
 def _holds_a_lock(thread: _Thread) -> bool:

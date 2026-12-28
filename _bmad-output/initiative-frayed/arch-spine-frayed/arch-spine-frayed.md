@@ -48,7 +48,7 @@ flowchart LR
 
 - **Binds:** E01, E02, E03, E04
 - **Prevents:** one epic reporting every unsynchronized access while another reports only bugs.
-- **Rule:** For Python objects, a report needs a *sequence* (a check or read, then a dependent write or use of the same location in the same thread) and a *write* to that location in another thread. The write is reported unless it is ordered before the read or after the end of the sequence. Three kinds exist: read-modify-write, check-then-act and check-then-use. For check-then-use, the other write must be able to undo the check, for example by deleting the key. For check-then-act, another thread making the same check counts as a write: it may have found a value already, but with other timing it would have written.
+- **Rule:** For Python objects, a report needs a *sequence* (a check or read, then a dependent write or use of the same location in the same thread) and a *write* to that location in another thread. The write is reported unless it is ordered before the read or after the end of the sequence, or unless its thread was started after the read and handed back before the end, as a helper that is started and joined does. Three kinds exist: read-modify-write, check-then-act and check-then-use. For check-then-use, the other write must be able to undo the check, for example by deleting the key. For check-then-act, another thread making the same check counts as a write: it may have found a value already, but with other timing it would have written.
 - **Why:** single dict and list operations are already safe in free-threaded CPython. The sequence is the bug.
 
 ### AD-2 — Two clocks per thread (tested)

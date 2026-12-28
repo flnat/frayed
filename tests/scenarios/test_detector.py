@@ -357,6 +357,41 @@ def test_cleared(run):
     run_in_time(app, IN_TURNS + test).assert_outcomes(passed=RUNS)
 
 
+HELPER = """
+import threading
+
+class Service:
+    def __init__(self):
+        self.state = None
+    def _load(self):
+        if self.state is None:  # the same check, and a write of its own
+            self.state = "loaded"
+    def start(self, join):
+        if self.state is None:
+            helper = threading.Thread(target=self._load)
+            helper.start()
+            if join:
+                helper.join()
+            self.state = "running"
+            helper.join()
+"""
+
+
+@pytest.mark.parametrize("join", [True, False])
+def test_a_helper_thread_that_is_joined_inside_a_sequence(
+    run_in_time: Run, join: bool
+) -> None:
+    test = f"""
+@pytest.mark.parametrize("run", range({RUNS}))
+def test_service(run):
+    service = app.Service()
+    together(lambda: service.start({join}))
+"""
+    result = run_in_time(HELPER, test)
+    # Without the join, the helper can write after the check and before the write.
+    result.assert_outcomes(**({"passed": RUNS} if join else {"failed": RUNS}))
+
+
 # The read and the write belong to one call, however much happens in between.
 ONE_CALL = """
 import threading
