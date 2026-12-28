@@ -335,6 +335,28 @@ def test_locked(run):
     run_in_time(EARLIER_CALLS, IN_TURNS + test).assert_outcomes(passed=RUNS)
 
 
+def test_clearing_a_dict_writes_none_of_its_attributes(run_in_time: Run) -> None:
+    app = """
+    import threading
+    class Cache(dict):
+        def __init__(self):
+            self.hits = 0
+            self.lock = threading.Lock()
+        def hit(self):
+            with self.lock:
+                self.hits += 1
+        def reset(self):
+            self.clear()
+    """
+    test = f"""
+@pytest.mark.parametrize("run", range({RUNS}))
+def test_cleared(run):
+    cache = app.Cache()
+    in_turns(cache.hit, cache.reset, lambda: None)
+"""
+    run_in_time(app, IN_TURNS + test).assert_outcomes(passed=RUNS)
+
+
 # The read and the write belong to one call, however much happens in between.
 ONE_CALL = """
 import threading

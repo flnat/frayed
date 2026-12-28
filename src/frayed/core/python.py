@@ -717,13 +717,16 @@ class PythonCore:
                     ):
                         yield sequence, sequence.end, split
         # Sequences of others, and what this thread does after them.
-        places = (
-            entry.locations.copy().values()
-            if key == ALL_ITEMS
-            else [entry.locations[key]]
-            if key in entry.locations
-            else []
-        )
+        if key == ALL_ITEMS:
+            # Only the items. `clear` leaves the attributes of a dict subclass alone.
+            places = [
+                location
+                for place, location in entry.locations.copy().items()
+                if type(place) is tuple
+            ]
+        else:
+            location = entry.locations.get(key)
+            places = [] if location is None else [location]
         for location in places:
             for (other, end), earlier in location.sequences.copy().items():
                 if other == thread.id:
