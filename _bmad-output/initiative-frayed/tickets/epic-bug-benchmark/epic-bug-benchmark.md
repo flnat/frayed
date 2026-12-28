@@ -41,7 +41,7 @@ frayed's developers see, with one command, how many of 18 real bugs the current 
 - **E02-REQ-03 — Both versions run:** Each entry's test shall run to completion on free-threaded 3.14 on both commits, in a container without credentials and without network access.
 - **E02-REQ-04 — Search log:** The benchmark shall list every candidate checked, in order, with the rule that excluded it or the word "qualifies".
 - **E02-REQ-05 — Frozen list:** The bug list shall be committed before frayed runs on any of its entries.
-- **E02-REQ-06 — Search limit:** IF 60 candidates are checked and fewer than 15 qualify, THEN the search shall stop and report how many qualify.
+- **E02-REQ-06 — Search limit:** IF 60 fixes are checked and fewer than 15 qualify, THEN the search shall stop and report how many qualify.
 - **E02-REQ-07 — One command:** WHEN a developer runs the benchmark command, the benchmark shall run every entry five times on each commit and print the score.
 - **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function and no run after the fix does.
 - **E02-REQ-09 — Setup check:** IF frayed does not report an unlocked counter, or reports a locked one, THEN the benchmark shall stop without a score.
@@ -75,7 +75,9 @@ frayed's developers see, with one command, how many of 18 real bugs the current 
 ## Notes
 
 - Decision: 2026-12-28 — The orchestrator refined and sliced this epic under the user's delegation. The user approved it the same day, without changes.
+- Decision: 2026-12-28 — The limit of 60 counts fixes, as the experiment says. "Candidates" was the orchestrator's wording error, and it let dependency updates use up the limit. The 12 named pull requests count as fixes. In the search results, a fix is a pull request whose title matches `race|thread[- ]?(un)?saf|concurren`, ignoring case. The other results are logged but not counted. Each of the three searches ends at GitHub's limit of 1000 results.
 - Decision: 2026-12-28 — Two stories instead of one, so that the list is frozen before anything can score it. The user looks at the list between the two.
+- Decision: 2026-12-28 — Containers for the benchmark run in a Lima virtual machine of their own, without access to the host's files. The user decided this, because the existing Podman machine belongs to another project.
 - Decision: 2026-12-28 — No epic PRD or design. The experiment already settles selection, scoring and limits.
 - Decision: 2026-12-27 — Collecting the bugs needs no working frayed, so it can run alongside E01. Only the scoring waits.
 - Open question: if fewer than 15 bugs qualify after 60 candidates, is a smaller benchmark enough? The experiment would have stopped there.

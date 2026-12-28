@@ -72,6 +72,7 @@ The brief gives no numbers except "most" and "close to zero". The bands below we
 ## Notes
 
 - Decision: 2026-12-27 — Build frayed. Extending an existing tool is not an option. This replaces roadmap step 1 as a go/no-go gate; the comparison run of PyVFT and threadcheck is dropped.
+- Decision: 2026-12-28 — Keep building frayed, knowing that Meta published pytsan 0.1.0 on 2026-12-16. It reports every unlocked access where at least one side writes, runs only on Linux and has no pytest option. frayed has to win on few false alarms, split locks and ease of use, so OKR-2 weighs more. The user decided this.
 - Decision: 2026-12-27 — The bug collection from that step stays, as frayed's own benchmark (E02).
 - Decision: 2026-12-27 — The OKR bands above are approved.
 - Decision: 2026-12-27 — A race fails the test it was found in. `--frayed-report=warn` only reports it.

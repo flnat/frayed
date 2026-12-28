@@ -71,4 +71,4 @@ Only the synchronization part is settled. The rest is written once the five proj
 
 - Decision: 2026-12-28 — The orchestrator wrote the synchronization requirements under the user's delegation. The user approved them the same day, without changes.
 - Decision: 2026-12-28 — Story 1 starts before the benchmark exists. It needs only the event interface, which E01 settled, and works in other files than the open E01 story. Story 2 still waits for the benchmark, so "quieter does not mean blinder" is checked before any release.
-- Open question: which five projects? Pick them when this epic is refined, and choose ones whose tests really use threads.
+- Decision: 2026-12-28 — The five projects are urllib3, s3transfer, dogpile.cache, filelock and Pykka. The reserves are prometheus client_python, Loguru and Dramatiq, in that order. The user approved them. Nobody has run their tests under frayed yet.

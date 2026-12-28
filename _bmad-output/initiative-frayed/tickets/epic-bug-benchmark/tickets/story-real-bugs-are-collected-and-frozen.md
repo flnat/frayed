@@ -29,7 +29,7 @@ frayed needs an honest measure of how many real bugs it catches. This story buil
 - **E02-REQ-03 — Both versions run:** Each entry's test shall run to completion on free-threaded 3.14 on both commits, in a container without credentials and without network access.
 - **E02-REQ-04 — Search log:** The benchmark shall list every candidate checked, in order, with the rule that excluded it or the word "qualifies".
 - **E02-REQ-05 — Frozen list:** The bug list shall be committed before frayed runs on any of its entries.
-- **E02-REQ-06 — Search limit:** IF 60 candidates are checked and fewer than 15 qualify, THEN the search shall stop and report how many qualify.
+- **E02-REQ-06 — Search limit:** IF 60 fixes are checked and fewer than 15 qualify, THEN the search shall stop and report how many qualify.
 
 ## Invariants & Boundaries
 
@@ -45,7 +45,7 @@ frayed needs an honest measure of how many real bugs it catches. This story buil
 | E02-REQ-03 | Every entry, both commits, network off | Each test finishes, and at least two threads ran a changed function | Container run |
 | E02-REQ-04 | A candidate that was rejected | Its row names one rule and says what was seen | Reading 5 rows against the linked fixes |
 | E02-REQ-05 | The commit that adds the list | No earlier commit or result mentions a frayed run on an entry | Git history |
-| E02-REQ-06 | Fewer than 15 qualify after 60 | The story ends as blocked with the count | Only if it happens |
+| E02-REQ-06 | Fewer than 15 qualify after 60 fixes | The story ends as blocked with the count | Only if it happens |
 
 Verify: one command runs any listed bug's test on both commits in a container without network.
 
@@ -57,4 +57,5 @@ Verify: one command runs any listed bug's test on both commits in a container wi
 
 ## Notes
 
+- Decision: 2026-12-28 — The limit of 60 counts fixes, as the experiment says. "Candidates" was the orchestrator's wording error, and it let dependency updates use up the limit. The 12 named pull requests count as fixes. In the search results, a fix is a pull request whose title matches `race|thread[- ]?(un)?saf|concurren`, ignoring case. The other results are logged but not counted. Each of the three searches ends at GitHub's limit of 1000 results.
 - Open question: if fewer than 15 bugs qualify, is a smaller benchmark enough? The user decides, and only if it happens.
