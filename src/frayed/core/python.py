@@ -41,7 +41,7 @@ from _thread import _count, _local
 from collections import deque
 from collections.abc import Callable, Hashable, Iterator, Mapping
 from functools import partial
-from types import CellType, FrameType
+from types import CellType, FrameType, ModuleType
 from typing import cast
 
 from frayed.core import events
@@ -967,10 +967,13 @@ def _owner_name(owner: object, key: Key) -> str:
     # A closure variable lives in a cell. No class can be called `nonlocal`.
     if type(owner) is CellType:
         return "nonlocal"
-    # A plain dict with a plain name as key holds a module's variables: the keys of its
-    # items are tuples.
-    if type(owner) is dict and type(key) is str:
-        module = owner.get("__name__")
+    # A module owns its variables. So does a plain dict with a plain name as key, for a
+    # module that is gone from `sys.modules`: the keys of a dict's items are tuples.
+    names = owner
+    if issubclass(type(owner), ModuleType):
+        names = vars(ModuleType)["__dict__"].__get__(owner)
+    if type(names) is dict and type(key) is str:
+        module = names.get("__name__")
         if type(module) is str:
             return module
     named = owner if isinstance(owner, type) else type(owner)

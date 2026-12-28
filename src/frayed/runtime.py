@@ -152,13 +152,6 @@ def _is_plain(owner: object, name: str) -> bool:
 _module_dict = vars(ModuleType)["__dict__"].__get__
 
 
-def _location(owner: object) -> object:
-    """Return what owns an attribute of `owner`: for a module, its dict of globals."""
-    if issubclass(type(owner), ModuleType):
-        return _module_dict(owner)
-    return owner
-
-
 class Place:
     """Stands in for one attribute: `x.n` becomes `Place(x, "n", ...).value`.
 
@@ -188,8 +181,7 @@ class Place:
         if core is not None:
             try:
                 if _is_plain(self._owner, self._name):
-                    owner = _location(self._owner)
-                    core.on_read(owner, self._name, self._read)
+                    core.on_read(self._owner, self._name, self._read)
                 else:
                     core.on_untracked_read(self._read)
             except Exception:
@@ -214,8 +206,7 @@ class Place:
         if core is not None:
             try:
                 if _is_plain(self._owner, self._name):
-                    owner = _location(self._owner)
-                    core.on_write(owner, self._name, site, effect)
+                    core.on_write(self._owner, self._name, site, effect)
             except Exception:
                 record_fault()
 
@@ -521,10 +512,23 @@ def _is_being_imported(names: dict[str, Any]) -> bool:
 
 
 def _variables(cell: FunctionType | None, frame: FrameType) -> object:
-    """Return the owner of a variable: the module's dict, or the variable's cell."""
+    """Return the owner of a variable: its module, or its cell."""
     if cell is None:
-        return frame.f_globals
+        return _module_of(frame.f_globals)
     return (cell.__closure__ or ())[0]
+
+
+def _module_of(names: dict[str, Any]) -> object:
+    """Return the module that has the globals `names`, or else `names`.
+
+    A module can be referenced weakly, unlike its dict, so frayed doesn't keep it.
+    """
+    name = names.get("__name__")
+    if type(name) is str:
+        module = sys.modules.get(name)
+        if issubclass(type(module), ModuleType) and _module_dict(module) is names:
+            return module
+    return names
 
 
 def _variable_written(

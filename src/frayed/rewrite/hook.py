@@ -8,6 +8,7 @@ import ast
 import inspect
 import sys
 import sysconfig
+import traceback
 from collections.abc import Sequence
 from functools import cache
 from importlib.machinery import ModuleSpec, SourceFileLoader
@@ -16,11 +17,14 @@ from types import CodeType, ModuleType
 from typing import Any
 
 import pytest
-from _pytest.assertion import rewrite as pytest_rewrite
 
 from frayed import runtime
 from frayed.core.events import Core, Starts
 from frayed.rewrite.transform import rewrite
+
+# pytest's module that rewrites asserts. It is private, so it may be gone: import it
+# only where it is needed.
+PYTEST_REWRITE = "_pytest.assertion.rewrite"
 
 
 class Scope:
@@ -53,6 +57,7 @@ class Loader(SourceFileLoader):
     core: Core
 
     def exec_module(self, module: ModuleType) -> None:
+        __tracebackhide__ = True
         # Compiled from source every time, so rewritten code never gets into a cache.
         # `get_code` stays as it is, because `runpy` runs its result elsewhere.
         path = self.get_filename(module.__name__)
@@ -61,12 +66,23 @@ class Loader(SourceFileLoader):
             code: CodeType = compile(tree, path, "exec", dont_inherit=True)
             self.core.register(sequences)
         except Exception:
-            # For a syntax error in user code, this raises the usual exception.
-            self.unchanged(module)
-            runtime.record_fault()
+            fault = traceback.format_exc()
+        else:
+            module.__dict__.update(runtime.HELPERS)
+            exec(code, module.__dict__)
             return
-        module.__dict__.update(runtime.HELPERS)
-        exec(code, module.__dict__)
+        # Outside the handler, so that an error of the file is shown as it always is.
+        # A file that Python can't compile either is not a fault of frayed's.
+        if self.compiles(path):
+            runtime.record_fault(fault)
+        self.unchanged(module)
+
+    def compiles(self, path: str) -> bool:
+        try:
+            compile(self.get_data(path), path, "exec", dont_inherit=True)
+        except Exception:
+            return False
+        return True
 
     def rewritten(self, path: str) -> tuple[ast.Module, dict[int, Starts]]:
         tree = ast.parse(self.get_data(path), path)
@@ -74,14 +90,17 @@ class Loader(SourceFileLoader):
 
     def unchanged(self, module: ModuleType) -> None:
         """Import the module as it would be without frayed."""
+        __tracebackhide__ = True
         super().exec_module(module)
 
 
 def can_rewrite_test_files() -> bool:
     """Whether pytest's assert rewriter, which is private, is as frayed knows it."""
     try:
+        from _pytest.assertion import rewrite as pytest_rewrite
+
         signature = inspect.signature(pytest_rewrite.rewrite_asserts)
-    except AttributeError, TypeError, ValueError:
+    except ImportError, AttributeError, TypeError, ValueError:
         return False
     return [(p.name, p.kind.name) for p in signature.parameters.values()] == [
         (name, "POSITIONAL_OR_KEYWORD")
@@ -92,13 +111,12 @@ def can_rewrite_test_files() -> bool:
 class TestFileLoader(Loader):
     """Loads a module that pytest would rewrite. Takes the place of pytest's loader."""
 
-    # Not a test class, although pytest may think so where it is imported.
-    __test__ = False
-
     pytest_loader: Any
     config: pytest.Config
 
     def rewritten(self, path: str) -> tuple[ast.Module, dict[int, Starts]]:
+        from _pytest.assertion import rewrite as pytest_rewrite
+
         source = self.get_data(path)
         tree = ast.parse(source, path)
         sequences = rewrite(
@@ -113,6 +131,7 @@ class TestFileLoader(Loader):
         return tree, sequences
 
     def unchanged(self, module: ModuleType) -> None:
+        __tracebackhide__ = True
         self.pytest_loader.exec_module(module)
 
 
@@ -149,7 +168,8 @@ class Finder:
             if loader := self.loader(name, spec):
                 loader.core = self.core
                 spec.loader = loader
-                self.analysed.add(name)
+                # By file: every `conftest.py` can be a module called `conftest`.
+                self.analysed.add(spec.origin or name)
         except Exception:
             runtime.record_fault()
 
@@ -160,7 +180,7 @@ class Finder:
             if self.scope.includes(name, found.path):
                 return Loader(found.name, found.path)
         # pytest's loader, whatever its class is called.
-        elif type(found).__module__ == pytest_rewrite.__name__ and spec.origin:
+        elif type(found).__module__ == PYTEST_REWRITE and spec.origin:
             if not self.scope.includes(name, spec.origin):
                 return None
             if not self.can_rewrite_test_files:

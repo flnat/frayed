@@ -2,14 +2,17 @@
 
 import ast
 import re
+import sys
 from pathlib import Path
 from textwrap import dedent
 from typing import Any
 
+import _pytest.assertion
 import pytest
 from _pytest.assertion.rewrite import rewrite_asserts
 
 from frayed import runtime
+from frayed.rewrite import hook
 from frayed.rewrite.transform import rewrite
 
 COUNTER = """\
@@ -514,4 +517,84 @@ def test_syntax_error_in_a_test_file_is_reported_as_usual(
     result = pytester.runpytest_subprocess("-p", "no:xdist", "--frayed")
     result.assert_outcomes(errors=1)
     result.stdout.fnmatch_lines(["*SyntaxError*"])
+    result.stdout.no_fnmatch_line("*incomplete*")
+
+
+FAILING_FILES = {
+    "a syntax error": "def test_one(:\n    pass\n",
+    "a missing import": "import nothing_here\n",
+}
+
+
+@pytest.mark.parametrize("source", FAILING_FILES.values(), ids=FAILING_FILES.keys())
+def test_a_file_that_fails_to_import_shows_nothing_of_frayed(
+    pytester: pytest.Pytester, source: str
+) -> None:
+    pytester.makepyfile(test_one=source)
+
+    def shown(*options: str) -> list[str]:
+        result = pytester.runpytest_subprocess("-p", "no:xdist", *options)
+        result.assert_outcomes(errors=1)
+        lines = result.stdout.str().splitlines()
+        lines = lines[: next(i for i, line in enumerate(lines) if "short test" in line)]
+        # The line with the plugins, and the time.
+        return [line for line in lines if line.startswith(("E ", "test_one", "  "))]
+
+    assert shown("--frayed") == shown()
+    result = pytester.runpytest_subprocess("-p", "no:xdist", "--frayed")
+    result.stdout.no_fnmatch_line("*hook.py*")
+    result.stdout.no_fnmatch_line("*During handling*")
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import nothing_here\n", "import pytest\npytest.skip(allow_module_level=True)\n"],
+    ids=["a missing import", "a skipped module"],
+)
+def test_own_fault_is_counted_if_the_file_then_fails(
+    pytester: pytest.Pytester, source: str
+) -> None:
+    pytester.syspathinsert()
+    pytester.makepyfile(
+        broken="""
+        from frayed.rewrite import transform
+
+        def broken(*args):
+            raise RuntimeError("injected")
+
+        transform.find_sequences = broken
+        """,
+        test_one=source,
+    )
+    result = pytester.runpytest_subprocess("-p", "no:xdist", "-p", "broken", "--frayed")
+    result.stdout.fnmatch_lines(["The analysis is incomplete: 1 error(s)*"])
+
+
+def test_every_conftest_is_a_module_of_its_own(pytester: pytest.Pytester) -> None:
+    for folder in (".", "first", "second"):
+        path = pytester.mkdir(folder) if folder != "." else pytester.path
+        (path / "conftest.py").write_text("")
+        if folder != ".":
+            (path / f"test_{folder}.py").write_text("def test_one():\n    pass\n")
+    result = pytester.runpytest_subprocess("-p", "no:xdist", "--frayed")
+    result.assert_outcomes(passed=2)
+    result.stdout.fnmatch_lines(["0 race(s) found, 5 module(s) analysed"])
+
+
+def test_frayed_starts_without_pytests_rewriter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # What an import finds: nothing, for a module that is gone.
+    monkeypatch.delattr(_pytest.assertion, "rewrite")
+    monkeypatch.setitem(sys.modules, hook.PYTEST_REWRITE, None)
+    assert not hook.can_rewrite_test_files()
+
+
+def test_long_expression_is_analysed(pytester: pytest.Pytester) -> None:
+    total = " + ".join(["1"] * 400)
+    pytester.makepyfile(
+        app=f"total = {total}\n", test_one="import app\n" + NONLOCAL.format(expected=2)
+    )
+    result = pytester.runpytest_subprocess("-p", "no:xdist", "--frayed")
+    result.stdout.fnmatch_lines(["1 race(s) found, 2 module(s) analysed"])
     result.stdout.no_fnmatch_line("*incomplete*")

@@ -262,7 +262,7 @@ class _Transformer(ast.NodeTransformer):
 
     def within(self, node: ast.Lambda | Comprehension) -> ast.AST:
         outer, unshared = self.current, self.unshared
-        self.current = self.scopes.get(node, outer)
+        self.current = self.scopes[node]
         if isinstance(node, ast.GeneratorExp):
             # It runs later, when other functions may have the variables.
             self.unshared = set()
@@ -318,7 +318,8 @@ class _Transformer(ast.NodeTransformer):
         variable = None if site is None else self.variable(node.id)
         if site is None or variable is None:
             return node
-        read, source = self.end(node, site), node.id
+        # No sequence ends at the read of a variable.
+        read, source = site, node.id
         return self.replace(
             node,
             lambda name: self.call(

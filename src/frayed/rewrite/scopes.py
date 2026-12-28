@@ -194,8 +194,7 @@ class _Builder(ast.NodeVisitor):
         self.current.declared_nonlocal.update(map(self.current.mangle, node.names))
 
     def visit_alias(self, node: ast.alias) -> None:
-        if node.name != "*":
-            self.bind(node.asname or node.name.partition(".")[0])
+        self.bind(node.asname or node.name.partition(".")[0])
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         if node.name:
@@ -226,11 +225,7 @@ def analyse(tree: ast.Module) -> dict[ast.AST, Scope]:
         for name in scope.declared_nonlocal:
             owner = scope.parent
             while owner is not None and owner.parent is not None:
-                if (
-                    not isinstance(owner.node, ast.ClassDef)
-                    and name in owner.bound
-                    and name not in owner.declared_nonlocal
-                ):
+                if not isinstance(owner.node, ast.ClassDef) and name in owner.bound:
                     owner.shared.add(name)
                     break
                 owner = owner.parent

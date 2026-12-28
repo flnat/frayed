@@ -500,3 +500,63 @@ def test_unpacking_in_a_comprehension_leaves_nothing_out(run: Run) -> None:
     result = run("", repeated(code, "box = Box()\ntogether(box.hit, box.hit)"))
     result.assert_outcomes(failed=RUNS)
     result.stdout.no_fnmatch_line("*analysis is incomplete*")
+
+
+def test_a_module_is_released_when_the_program_drops_it(
+    run: Run, pytester: pytest.Pytester
+) -> None:
+    pytester.makepyfile(
+        plug="""
+        class Thing:
+            pass
+
+        current = None
+        made = None
+
+        def make():
+            global made
+            made = Thing()
+        """
+    )
+    app = """
+    import plug
+
+    def fill():
+        if plug.current is None:
+            plug.current = plug.Thing()
+        plug.make()
+    """
+    test = """
+    import gc, sys, weakref
+
+    def test_release():
+        app.fill()
+        refs = [weakref.ref(app.plug.current), weakref.ref(app.plug.made)]
+        del sys.modules["plug"], app.plug
+        gc.collect()
+        assert [ref() for ref in refs] == [None, None]
+    """
+    run(app, test).assert_outcomes(passed=1)
+
+
+def test_three_nested_functions_share_the_outermost_variable(run: Run) -> None:
+    # `middle` passes `n` on. What it writes before `inner` exists is shared already.
+    code = """
+    def make():
+        n = 0
+
+        def middle():
+            nonlocal n
+            n += 1
+
+            def inner():
+                nonlocal n
+                n += 1
+
+            return inner
+
+        return middle
+    """
+    result = run("", repeated(code, "middle = make()\ntogether(middle, middle)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["*race on nonlocal n", "*n += 1"])
