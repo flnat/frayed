@@ -34,6 +34,12 @@ class Session:
 
     def stop(self) -> None:
         runtime.deactivate()
+        # After Ctrl-C or `pytest.exit` no test has ended, and objects still wait. Their
+        # finalizers have to run now: while Python shuts down, much of it is gone.
+        try:
+            self.core.close()
+        except Exception:
+            runtime.record_fault()
         if self.finder in sys.meta_path:
             sys.meta_path.remove(self.finder)
         self.patches.undo()

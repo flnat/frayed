@@ -23,10 +23,11 @@ it; `set.add` and `in`; appending to and popping from a `deque`. Otherwise attri
 are only rebound, so that a reader sees either the old value or the new one.
 
 Some objects stay alive only because frayed refers to them. Their finalizers are user
-code, so they are freed in one place, `_free`, and only when a test ends. Freeing them
-sooner, even in a thread that holds no lock, can hang a correct program, because another
-thread may hold a lock and wait for this one. What a test drops while it leaves its
-thread holding a lock waits until that thread holds none.
+code, so they are freed in one place, `_free`, and only when a test ends or the core is
+closed. Freeing them sooner, even in a thread that holds no lock, can hang a correct
+program, because another thread may hold a lock and wait for this one. What a test drops
+while it leaves its thread holding a lock waits until that thread holds none, and is
+never freed if that does not happen.
 """
 
 import os
@@ -513,6 +514,15 @@ class PythonCore:
         finally:
             thread.busy = False
 
+    def close(self) -> None:
+        thread = self._thread(self._test)
+        thread.test_began = 0  # any lock that is still held counts now
+        self.end_test()
+        if self._postponed or self._postponed_old:
+            # Shutting Python down would free these, and their finalizers would wait
+            # for the lock then.
+            _never_free(self._postponed, self._postponed_old)
+
     def _thread(self, test: _Test) -> _Thread:
         """Return the current thread, ready for `test`."""
         thread: _Thread | None = getattr(self._local, "thread", None)
@@ -920,6 +930,14 @@ def _holds_objects(key: Key) -> bool:
     if type(key) is tuple:
         return any(map(_holds_objects, key))
     return type(key) not in _VALUES
+
+
+def _never_free(*kept: object) -> None:
+    """Keep `kept` and what it refers to until the process ends."""
+    import ctypes  # only ever needed here
+
+    for each in kept:
+        ctypes.pythonapi.Py_IncRef(ctypes.py_object(each))
 
 
 def _can_undo(sequence: _Sequence, effect: Effect) -> bool:

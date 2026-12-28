@@ -100,3 +100,6 @@ class Core(Protocol):
 
     def end_test(self) -> None:
         """Forget every access, so that no race spans two tests."""
+
+    def close(self) -> None:
+        """The last call: free what only the core still refers to, if that is safe."""

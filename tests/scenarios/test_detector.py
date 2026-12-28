@@ -221,6 +221,63 @@ def test_a_fixture_that_keeps_a_lock_held_does_not_end_the_tracking_of_dicts(
     run_in_time(app, test).assert_outcomes(passed=200, failed=1)
 
 
+@pytest.mark.parametrize(
+    "ending", ["pass", "pytest.exit('enough')", "raise KeyboardInterrupt"]
+)
+def test_finalizers_can_still_work_when_the_session_is_cut_short(
+    run_in_time: Run, pytester: pytest.Pytester, ending: str
+) -> None:
+    app = """
+    class Out:
+        def __init__(self, path):
+            self.path = path
+        def __del__(self):
+            with open(self.path, "a") as file:  # gone once Python shuts down
+                file.write("x")
+    def use(path):
+        job = {"out": Out(path), "n": 0}
+        job["n"] += 1
+    """
+    test = f"""
+    def test_jobs():
+        for _ in range(3000):
+            app.use("written")
+        {ending}
+    """
+    run_in_time(app, test)
+    assert pytester.path.joinpath("written").read_text() == "x" * 3000
+
+
+def test_a_session_ends_though_a_lock_is_never_released(run_in_time: Run) -> None:
+    app = """
+    import threading
+    class Pool:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.free = 0
+    class Slot:
+        __slots__ = ("pool", "uses")  # so frayed keeps it until the end of the test
+        def __init__(self, pool):
+            self.pool = pool
+            self.uses = 0
+        def use(self):
+            self.uses += 1
+        def __del__(self):
+            with self.pool.lock:
+                self.pool.free += 1
+    """
+    test = """
+    def test_first():
+        pool = app.Pool()
+        app.Slot(pool).use()  # without frayed, the finalizer runs here
+        pool.lock.acquire()
+
+    def test_next():
+        pass
+    """
+    run_in_time(app, test).assert_outcomes(passed=2)
+
+
 def test_a_lock_that_was_used_as_a_signal_counts_as_held(run_in_time: Run) -> None:
     app = """
     import threading
