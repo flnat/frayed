@@ -16,7 +16,7 @@ variable that values are followed through.
 """
 
 import ast
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from frayed.core.events import SequenceKind
 from frayed.rewrite.scopes import Variable, captures
@@ -38,9 +38,17 @@ CONTROL = "if"
 type Found = dict[ast.AST, dict[ast.expr, SequenceKind]]
 
 
-def find_sequences(scope: Scope, shared: Callable[[str], Variable | None]) -> Found:
-    """Map each dependent access directly in `scope` to the reads that can start it."""
-    analysis = _Analysis(shared)
+def find_sequences(
+    scope: Scope,
+    shared: Callable[[str], Variable | None],
+    initialising: Mapping[ast.AST, set[str]],
+) -> Found:
+    """Map each dependent access directly in `scope` to the reads that can start it.
+
+    `initialising` has, for each statement of a function, the variables that nothing
+    else has yet.
+    """
+    analysis = _Analysis(shared, initialising)
     analysis.block(scope.body, {})
     return analysis.found
 
@@ -139,10 +147,25 @@ def _assigned(nodes: Iterable[ast.AST]) -> set[str]:
     }
 
 
+def _followed(names: set[str]) -> set[str]:
+    """Every entry of a state that stands for the value of one of `names`."""
+    return names | {f"={name}" for name in names}
+
+
 def _without(state: State, names: set[str]) -> State:
     if state is None:
         return None
-    return {name: origins for name, origins in state.items() if name not in names}
+    forgotten = _followed(names)
+    return {name: origins for name, origins in state.items() if name not in forgotten}
+
+
+def _unheard(key: str, state: dict[str, Origins]) -> None:
+    """A write that the core isn't told of. It can't know that the thread has moved on
+    from what it had checked, so the analysis forgets that here.
+    """
+    if CONTROL in state:
+        checks = {name: found for name, found in state[CONTROL].items() if name != key}
+        state[CONTROL] = checks
 
 
 class _Loop:
@@ -152,8 +175,14 @@ class _Loop:
 
 
 class _Analysis:
-    def __init__(self, shared: Callable[[str], Variable | None]) -> None:
+    def __init__(
+        self,
+        shared: Callable[[str], Variable | None],
+        initialising: Mapping[ast.AST, set[str]],
+    ) -> None:
         self.shared = shared
+        self.initialising = initialising
+        self.unshared: set[str] = set()
         self.found: Found = {}
         self.loops: list[_Loop] = []
         self.recording = True
@@ -171,10 +200,26 @@ class _Analysis:
         state: dict[str, Origins],
     ) -> None:
         """Assign `name`, which is either a shared variable or a local one."""
-        if key := self.variable(name):
-            self.end(node, key, origins, state)
-        else:
+        if not self.write_variable(node, name, origins, state):
             state[name] = origins
+
+    def write_variable(
+        self,
+        node: ast.AST,
+        name: str,
+        origins: Origins,
+        state: dict[str, Origins],
+    ) -> bool:
+        """Note a write of `name`, if it is a shared variable."""
+        variable = self.shared(name)
+        if variable is None:
+            return False
+        key = f"={variable.name}"
+        if variable.name in self.unshared:
+            _unheard(key, state)
+        else:
+            self.end(node, key, origins, state)
+        return True
 
     def end(
         self, node: ast.AST, name: str, origins: Origins, state: dict[str, Origins]
@@ -291,7 +336,7 @@ class _Analysis:
     @staticmethod
     def _maybe(nodes: Sequence[ast.AST], state: dict[str, Origins]) -> None:
         """Forget variables that `nodes`, which may not run, can assign."""
-        for name in _assigned(nodes):
+        for name in _followed(_assigned(nodes)):
             state.pop(name, None)
 
     def store(
@@ -343,6 +388,7 @@ class _Analysis:
                 # Unreachable, or the analysis lost track. Nested functions are
                 # handled as scopes of their own.
                 return None
+            self.unshared = self.initialising.get(statement, self.unshared)
             state = self.statement(statement, dict(state))
         return state
 
@@ -357,9 +403,13 @@ class _Analysis:
                     origins = self.value(node.value, state)
                     self.store(node.target, origins, state, node.value)
             case ast.AugAssign(target=ast.Name(id=name)):
-                combined = dict(state.get(name, {}))
+                variable = self.shared(name)
+                key = name if variable is None else f"={variable.name}"
+                combined = dict(state.get(key, {}))
                 _add(combined, self.value(node.value, state))
-                state[name] = combined
+                if variable is not None and variable.name in self.unshared:
+                    _unheard(key, state)
+                state[key] = combined
             case ast.AugAssign():
                 self.value(node.target, state)
                 self.value(node.value, state)
@@ -398,16 +448,18 @@ class _Analysis:
                 for alias in node.names:
                     name = alias.asname or alias.name.partition(".")[0]
                     state.pop(name, None)
-                    if key := self.variable(name):
-                        self.end(alias, key, {}, state)
+                    # Imports are not reported: they can't lose an update.
+                    if imported := self.variable(name):
+                        state.pop(imported, None)
+                        _unheard(imported, state)
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 state.pop(node.name, None)
-                if key := self.variable(node.name):
-                    self.end(node, key, {}, state)
+                self.write_variable(node, node.name, {}, state)
+            case ast.TypeAlias(name=ast.Name(id=name) as target):
+                self.bind(target, name, {}, state)
             case ast.Delete():
                 for target in node.targets:
                     self.store(target, {}, state)
-                self._maybe(node.targets, state)
             case _:
                 for child in ast.iter_child_nodes(node):
                     self.value(child, state)
@@ -510,8 +562,7 @@ class _Analysis:
         for case in node.cases:
             for part, name in captures(case.pattern):
                 captured.add(name)
-                if key := self.variable(name):
-                    self.end(part, key, {}, state)
+                self.write_variable(part, name, {}, state)
         entry = _without(
             state, captured | _assigned(c.guard for c in node.cases if c.guard)
         )

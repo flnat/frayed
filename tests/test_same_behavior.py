@@ -615,10 +615,11 @@ def test_every_write_to_a_variable_is_reported() -> None:
         """
     )
     written = [str(name) for effect, name in recorder.events if effect == "set"]
+    # Not what an import binds: an import can't lose an update.
     assert sorted(written) == sorted(
         [
             *("a", "b", "c", "d", "e", "g", "g", "h", "i", "j", "k", "m", "n", "o"),
-            *("Nested", "inner", "T", "os", "join", "a", "d"),
+            *("Nested", "inner", "T", "a", "d"),
         ]
     )
     assert [name for effect, name in recorder.events if effect == "remove"] == [

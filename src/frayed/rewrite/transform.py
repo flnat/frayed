@@ -21,10 +21,12 @@ from frayed.runtime import (
     ASSIGNED,
     CONTAINS,
     DELETED,
+    HELD,
     ITEM,
     METHOD,
     PLACE,
     READ,
+    UPDATED,
     WRITTEN,
 )
 
@@ -167,7 +169,7 @@ class _Transformer(ast.NodeTransformer):
         self.plan: Plan | None = None
 
     def scope(self, node: Scope) -> None:
-        found = find_sequences(node, self.variable)
+        found = find_sequences(node, self.variable, self.current.initialising())
         self.starts.update(found)
         for end, starts in found.items():
             # The end of a check-then-use sequence is a read as well.
@@ -275,15 +277,21 @@ class _Transformer(ast.NodeTransformer):
         return ast.Lambda(nothing, ast.Name(source, ast.Load()))
 
     def report(
-        self, helper: str, at: Located, variable: Variable, source: str, site: int
+        self,
+        helper: str,
+        at: Located,
+        variable: Variable,
+        source: str,
+        *sites: int,
     ) -> ast.stmt:
         arguments = [
             self.cell(variable, source),
             ast.Constant(variable.name),
-            ast.Constant(site),
+            *map(ast.Constant, sites),
         ]
-        if helper == READ:
-            arguments.insert(0, ast.Constant(None))
+        # Around an augmented assignment, the helpers get the value as well.
+        if helper in (HELD, UPDATED):
+            arguments.insert(0, ast.Name(source, ast.Load()))
         return ast.copy_location(ast.Expr(self.call(helper, at, *arguments)), at)
 
     def written(self, at: Located, name: str, helper: str = WRITTEN) -> list[ast.stmt]:
@@ -385,19 +393,6 @@ class _Transformer(ast.NodeTransformer):
         ]
         return node
 
-    def visit_Import(self, node: ast.Import | ast.ImportFrom) -> list[ast.stmt]:
-        reports = [
-            statement
-            for alias in node.names
-            if alias.name != "*"
-            for statement in self.written(
-                alias, alias.asname or alias.name.partition(".")[0]
-            )
-        ]
-        return [node, *reports]
-
-    visit_ImportFrom = visit_Import
-
     def visit_Delete(self, node: ast.Delete) -> ast.AST | list[ast.stmt]:
         self.generic_visit(node)
         targets = list(_parts(node.targets))
@@ -425,10 +420,9 @@ class _Transformer(ast.NodeTransformer):
         if not tracked:
             return self.generic_visit(node)
         assert isinstance(target, ast.Attribute | ast.Subscript)
-        read, write = self.site(target), self.site(target)
-        self.sequences[write] = {read: SequenceKind.READ_MODIFY_WRITE}
+        read, write, kept = self.augmented(target)
         # A target is not inside an `assert`, so it is replaced at once.
-        node.target = cast(ast.Attribute, self.place(target, read, write))
+        node.target = cast(ast.Attribute, self.place(target, read, write, kept))
         node.value = self.visit(node.value)
         return node
 
@@ -438,13 +432,21 @@ class _Transformer(ast.NodeTransformer):
         variable = self.written_variable(source)
         if variable is None:
             return [node]
-        read, write = self.site(target), self.site(target)
-        self.sequences[write] = {read: SequenceKind.READ_MODIFY_WRITE}
+        read, write, kept = self.augmented(target)
         return [
-            self.report(READ, target, variable, source, read),
+            self.report(HELD, target, variable, source, read, kept),
             node,
-            self.report(WRITTEN, target, variable, source, write),
+            self.report(UPDATED, target, variable, source, write, kept),
         ]
+
+    def augmented(self, target: Located) -> tuple[int, int, int]:
+        """The sites of an augmented assignment: its read, its write, and its write of
+        the very object that it read, as `+=` on a list does. That one loses nothing,
+        so it ends no sequence.
+        """
+        read, write, kept = self.site(target), self.site(target), self.site(target)
+        self.sequences[write] = {read: SequenceKind.READ_MODIFY_WRITE}
+        return read, write, kept
 
     # Attributes, items and containers
 
@@ -532,7 +534,11 @@ class _Transformer(ast.NodeTransformer):
         )
 
     def place(
-        self, node: ast.Attribute | ast.Subscript, read: int, write: int
+        self,
+        node: ast.Attribute | ast.Subscript,
+        read: int,
+        write: int,
+        kept: int = UNUSED,
     ) -> ast.expr:
         self.generic_visit(node)
         name = self.current.mangle(node.attr) if isinstance(node, ast.Attribute) else ""
@@ -551,6 +557,8 @@ class _Transformer(ast.NodeTransformer):
                 ast.Constant(read),
                 ast.Constant(write),
             )
+            if kept != UNUSED:
+                call.args.append(ast.copy_location(ast.Constant(kept), access))
             return ast.copy_location(ast.Attribute(call, "value", access.ctx), access)
 
         return self.replace(node, build)

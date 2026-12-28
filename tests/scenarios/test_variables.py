@@ -51,8 +51,6 @@ CHECKS = {
     "walrus": "if (v := x) is None:\n    x = make()",
     "local": "v = x\nif v is None:\n    x = make()",
     "walrus write": "if x is None:\n    (x := make())",
-    "import": "if x is None:\n    import math as x",
-    "from import": "if x is None:\n    from math import pi as x",
     "def": "if x is None:\n    def x():\n        pass",
     "class": "if x is None:\n    class x:\n        pass",
     "for": "if x is None:\n    for x in [make()]:\n        pass",
@@ -109,6 +107,22 @@ def test_unlocked_check_is_reported(run: Run, holder: str, check: str) -> None:
 @pytest.mark.parametrize("holder", HOLDERS)
 def test_locked_check_is_quiet(run: Run, holder: str, check: str) -> None:
     result = run("", program(holder, check, "None", locked=True))
+    result.assert_outcomes(passed=RUNS)
+    result.stdout.fnmatch_lines(["*0 race(s) found*"])
+
+
+# Nothing can go wrong where all threads store what an import gives them.
+IMPORTS = {
+    "import": "if x is None:\n    import math as x",
+    "from import": "if x is None:\n    from math import pi as x",
+}
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])
+@pytest.mark.parametrize("check", IMPORTS.values(), ids=IMPORTS.keys())
+@pytest.mark.parametrize("holder", HOLDERS)
+def test_lazy_import_is_quiet(run: Run, holder: str, check: str, locked: bool) -> None:
+    result = run("", program(holder, check, "None", locked=locked))
     result.assert_outcomes(passed=RUNS)
     result.stdout.fnmatch_lines(["*0 race(s) found*"])
 
@@ -184,6 +198,53 @@ QUIET = {
         """,
         "together(hit, hit)",
     ),
+    "a check before the function that shares it": (
+        # Python writes `limit` before `shrink` exists, which settles the check.
+        """
+        def spend(limit):
+            own = threading.Lock()
+            if limit is None:
+                raise ValueError
+            limit = int(limit)
+
+            def shrink():
+                nonlocal limit
+                with own:
+                    limit -= 1
+
+            thread = threading.Thread(target=shrink)
+            thread.start()
+            with own:
+                limit = 0
+            thread.join()
+        """,
+        "spend(3)",
+    ),
+    "a list that is extended in place": (
+        # The list that each write stores is the one it read, so nothing is lost.
+        """
+        items = []
+        box = type("Box", (), {})()
+        box.items = []
+        table = {"k": []}
+
+        def make():
+            own = []
+
+            def add():
+                nonlocal own
+                own += [1]
+
+            return add
+
+        def add():
+            global items
+            items += [1]
+            box.items += [1]
+            table["k"] += [1]
+        """,
+        "shared = make()\ntogether(shared, shared)\ntogether(add, add)",
+    ),
     "a variable made before the function that shares it": (
         # `n = 0` happens before anything else can have `n`, like a write to `self`
         # in `__init__`. Nothing orders the two threads: the lists aren't tracked.
@@ -255,23 +316,28 @@ def test_write_in_a_loop_with_the_function_is_reported(run: Run) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "start",
+    ["count = 0", "def reset():\n    global count\n    count = 0\n\nreset()"],
+    ids=["in the module", "through a function"],
+)
 def test_import_time_values_do_not_interrupt(
-    run: Run, pytester: pytest.Pytester
+    run: Run, pytester: pytest.Pytester, start: str
 ) -> None:
-    # The import lock orders `count = 0` before every use, and frayed can't see it.
-    pytester.makepyfile(
-        lazy="""
-        import threading
+    # The import lock orders what runs during the import before every use, and frayed
+    # can't see it.
+    module = """
+import threading
 
-        lock = threading.Lock()
-        count = 0
+lock = threading.Lock()
+{start}
 
-        def hit():
-            global count
-            with lock:
-                count += 1
-        """
-    )
+def hit():
+    global count
+    with lock:
+        count += 1
+"""
+    pytester.makepyfile(lazy=module.format(start=start))
     body = """
     import sys
 
@@ -323,3 +389,36 @@ def test_module_attribute_is_the_global_variable(run: Run) -> None:
     result.stdout.fnmatch_lines(
         ["frayed: check-then-act race on app.cache", "*1 race(s) found*"]
     )
+
+
+def test_a_list_that_is_replaced_on_every_write_is_reported(run: Run) -> None:
+    code = """
+    items = []
+
+    def add():
+        global items
+        items = items + [1]
+    """
+    result = run("", repeated(code, "together(add, add)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on test_app.items"])
+
+
+def test_a_write_in_place_can_still_break_a_check(run: Run) -> None:
+    # What `add` appends is lost if it comes between the check and the write.
+    code = """
+    items = []
+
+    def start():
+        global items
+        if not items:
+            items = ["first"]
+
+    def add():
+        global items
+        items += [1]
+    """
+    body = "global items\nitems = []\ntogether(start, add)"
+    result = run("", repeated(code, body))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-act race on test_app.items"])

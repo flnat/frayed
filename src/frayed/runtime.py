@@ -10,6 +10,7 @@ import traceback
 import weakref
 from _thread import _local, allocate_lock
 from collections.abc import Callable
+from importlib.machinery import ModuleSpec
 from types import (
     FrameType,
     FunctionType,
@@ -165,18 +166,24 @@ class Place:
     attribute is read, assigned, updated, deleted, or a loop target.
     """
 
-    __slots__ = ("_name", "_owner", "_read", "_write")
+    __slots__ = ("_kept", "_name", "_owner", "_read", "_seen", "_write")
 
-    def __init__(self, owner: object, name: str, read: int, write: int) -> None:
+    def __init__(
+        self, owner: object, name: str, read: int, write: int, kept: int = -1
+    ) -> None:
         self._owner = owner
         self._name = name
         self._read = read
         self._write = write
+        # The site of a write that stores what was read, in an augmented assignment.
+        self._kept = kept
 
     @property
     def value(self) -> object:
         __tracebackhide__ = True
         value = getattr(self._owner, self._name)
+        if self._kept >= 0:
+            self._seen: object = value
         core = _core
         if core is not None:
             try:
@@ -193,21 +200,22 @@ class Place:
     def value(self, value: object) -> None:
         __tracebackhide__ = True
         setattr(self._owner, self._name, value)
-        self._written()
+        kept = self._kept >= 0 and value is self._seen
+        self._written(self._kept if kept else self._write)
 
     @value.deleter
     def value(self) -> None:
         __tracebackhide__ = True
         delattr(self._owner, self._name)
-        self._written(Effect.REMOVE)
+        self._written(self._write, Effect.REMOVE)
 
-    def _written(self, effect: Effect = Effect.SET) -> None:
+    def _written(self, site: int, effect: Effect = Effect.SET) -> None:
         core = _core
         if core is not None:
             try:
                 if _is_plain(self._owner, self._name):
                     owner = _location(self._owner)
-                    core.on_write(owner, self._name, self._write, effect)
+                    core.on_write(owner, self._name, site, effect)
             except Exception:
                 record_fault()
 
@@ -301,13 +309,16 @@ def _item_written(
 class Item:
     """Stands in for one item: `x[k]` becomes `Item(x, k, ...).value`."""
 
-    __slots__ = ("_key", "_owner", "_read", "_write")
+    __slots__ = ("_kept", "_key", "_owner", "_read", "_seen", "_write")
 
-    def __init__(self, owner: Any, key: object, read: int, write: int) -> None:
+    def __init__(
+        self, owner: Any, key: object, read: int, write: int, kept: int = -1
+    ) -> None:
         self._owner = owner
         self._key = key
         self._read = read
         self._write = write
+        self._kept = kept
 
     @property
     def value(self) -> object:
@@ -316,13 +327,16 @@ class Item:
             value = self._owner[self._key]
         finally:  # also if there is no such item
             _item_read(self._owner, self._key, self._read, "__getitem__")
+        if self._kept >= 0:
+            self._seen: object = value
         return value
 
     @value.setter
     def value(self, value: object) -> None:
         __tracebackhide__ = True
         self._owner[self._key] = value
-        _item_written(self._owner, self._key, self._write, Effect.SET, "__setitem__")
+        site = self._kept if self._kept >= 0 and value is self._seen else self._write
+        _item_written(self._owner, self._key, site, Effect.SET, "__setitem__")
 
     @value.deleter
     def value(self) -> None:
@@ -455,6 +469,39 @@ def written(cell: FunctionType | None, name: str, site: int) -> None:
     _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
 
 
+# For each thread, the addresses of the objects that variables had before augmented
+# assignments, under the sites that report the assignment as one that kept the object.
+_held = _local()
+
+
+def _held_here() -> dict[int, int]:
+    addresses: dict[int, int] = _held.__dict__.setdefault("addresses", {})
+    return addresses
+
+
+def held(
+    value: object, cell: FunctionType | None, name: str, site: int, kept: int
+) -> None:
+    """Call before an augmented assignment to a variable."""
+    __tracebackhide__ = True
+    core = _core
+    if core is not None:
+        try:
+            _held_here()[kept] = id(value)
+            core.on_read(_variables(cell, sys._getframe(1)), name, site)
+        except Exception:
+            _own_fault()
+
+
+def updated(
+    value: object, cell: FunctionType | None, name: str, site: int, kept: int
+) -> None:
+    """Call after an augmented assignment to a variable."""
+    if _held_here().pop(kept, None) == id(value):
+        site = kept
+    _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
+
+
 def deleted(cell: FunctionType | None, name: str, site: int) -> None:
     """Call after deleting a variable."""
     _variable_written(cell, sys._getframe(1), name, site, Effect.REMOVE)
@@ -465,6 +512,12 @@ def assigned[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
     __tracebackhide__ = True
     _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
     return value
+
+
+def _is_being_imported(names: dict[str, Any]) -> bool:
+    spec = names.get("__spec__")
+    # Only the standard kind, so that no code of the program runs.
+    return type(spec) is ModuleSpec and bool(spec.__dict__.get("_initializing"))
 
 
 def _variables(cell: FunctionType | None, frame: FrameType) -> object:
@@ -484,6 +537,10 @@ def _variable_written(
     core = _core
     if core is not None:
         try:
+            # The import lock orders what runs while a module is imported before every
+            # use of the module, and frayed doesn't see that lock.
+            if cell is None and _is_being_imported(frame.f_globals):
+                return
             core.on_write(_variables(cell, frame), name, site, effect)
         except Exception:
             _own_fault()
@@ -497,6 +554,8 @@ METHOD = "@frayed_method"
 READ = "@frayed_read"
 WRITTEN = "@frayed_written"
 DELETED = "@frayed_deleted"
+HELD = "@frayed_held"
+UPDATED = "@frayed_updated"
 ASSIGNED = "@frayed_assigned"
 HELPERS: dict[str, object] = {
     PLACE: Place,
@@ -506,5 +565,7 @@ HELPERS: dict[str, object] = {
     READ: read,
     WRITTEN: written,
     DELETED: deleted,
+    HELD: held,
+    UPDATED: updated,
     ASSIGNED: assigned,
 }
