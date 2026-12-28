@@ -120,7 +120,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04, E05
 - **Prevents:** the Rust core behaving differently from the Python one.
-- **Rule:** Everything reaches the core through the interface in the Contract index. The Python core stays as the reference and the fallback. One shared set of event traces, with expected verdicts, must pass on both. No other module may import a specific core.
+- **Rule:** Everything reaches the core through the interface in the Contract index. A write of the very object that was just read, as `+=` on a list makes it, is sent as `Effect.SAME`: it ends its sequence like any other write, but two such writes don't break each other. The Python core stays as the reference and the fallback. One shared set of event traces, with expected verdicts, must pass on both. No other module may import a specific core.
 
 ### AD-11 — The core takes no lock, and chooses when user code can run
 
@@ -212,7 +212,7 @@ class Core(Protocol):
     def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 
-This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets or removes, and the key `ALL_ITEMS` stands for a whole container.
+This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets, removes, or stores the very object that it read (`SAME`), and the key `ALL_ITEMS` stands for a whole container.
 
 ## Capability map
 

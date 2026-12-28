@@ -406,6 +406,34 @@ def test_test_files_are_skipped_if_pytest_has_changed(
     )
 
 
+MOVED_LOADER = """
+from _pytest.assertion import rewrite
+
+rewrite.AssertionRewritingHook.__module__ = "_pytest.assertion.rewriting"
+"""
+
+
+@pytest.mark.parametrize(
+    "plugin, expected",
+    [
+        (MOVED_LOADER, ["1 race(s) found, 1 module(s) analysed"]),
+        (
+            MOVED_LOADER + OTHER_SIGNATURE,
+            ["0 race(s) found, 0 module(s) analysed", "Test files skipped*: test_one"],
+        ),
+    ],
+    ids=["rewriter as before", "rewriter changed too"],
+)
+def test_test_files_are_not_left_out_in_silence_if_pytest_moves_its_loader(
+    pytester: pytest.Pytester, plugin: str, expected: list[str]
+) -> None:
+    pytester.syspathinsert()
+    pytester.makepyfile(other_pytest=plugin, test_one=NONLOCAL.format(expected=2))
+    arguments = ["-p", "other_pytest", "-p", "no:xdist", "--frayed"]
+    result = pytester.runpytest_subprocess(*arguments)
+    result.stdout.fnmatch_lines(expected)
+
+
 def test_nothing_is_said_to_be_skipped_if_pytest_rewrites_no_asserts(
     pytester: pytest.Pytester,
 ) -> None:

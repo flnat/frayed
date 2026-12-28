@@ -5,6 +5,7 @@ asserts. For those, both rewrites happen in one pass.
 """
 
 import ast
+import importlib
 import inspect
 import sys
 import sysconfig
@@ -97,8 +98,7 @@ class Loader(SourceFileLoader):
 def can_rewrite_test_files() -> bool:
     """Whether pytest's assert rewriter, which is private, is as frayed knows it."""
     try:
-        from _pytest.assertion import rewrite as pytest_rewrite
-
+        pytest_rewrite = importlib.import_module(PYTEST_REWRITE)
         signature = inspect.signature(pytest_rewrite.rewrite_asserts)
     except ImportError, AttributeError, TypeError, ValueError:
         return False
@@ -179,8 +179,8 @@ class Finder:
         if type(found) is SourceFileLoader:
             if self.scope.includes(name, found.path):
                 return Loader(found.name, found.path)
-        # pytest's loader, whatever its class is called.
-        elif type(found).__module__ == PYTEST_REWRITE and spec.origin:
+        # pytest's loader, whatever its class and module are called.
+        elif type(found).__module__.startswith("_pytest.") and spec.origin:
             if not self.scope.includes(name, spec.origin):
                 return None
             if not self.can_rewrite_test_files:

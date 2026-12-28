@@ -106,7 +106,7 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
             core.end_test()
         elif action == "untracked":
             core.on_untracked_read(*details)
-        elif action in ("read", "write", "remove", "clear"):
+        elif action in ("read", "write", "remove", "same", "clear"):
             place, site, *call = details
             name, key = location(place)
             # A class of its own, because a race names the class of its object.
@@ -116,7 +116,7 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
             elif action == "clear":
                 core.on_write(thing, ALL_ITEMS, site, Effect.REMOVE, *call)
             else:
-                effect = Effect.SET if action == "write" else Effect.REMOVE
+                effect = Effect.SET if action == "write" else Effect(action)
                 core.on_write(thing, key, site, effect, *call)
         else:
             name = details[0]

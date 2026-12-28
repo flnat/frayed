@@ -438,6 +438,124 @@ QUIET = {
         together(first, second)
         """,
     ),
+    "an augmented assignment that runs again inside itself": (
+        # Each level adds to the list that it read, whichever level stores it.
+        """
+        tree = (1, [(2, [(4, []), (5, [])]), (3, [(6, [])])])
+        found = []
+
+        def walk(node):
+            global found
+            value, children = node
+            for child in children:
+                found += walk(child)
+            return [value]
+
+        def make():
+            seen = []
+
+            def walk(node):
+                nonlocal seen
+                value, children = node
+                for child in children:
+                    seen += walk(child)
+                return [value]
+
+            return walk
+        """,
+        """
+        shared = make()
+        together(lambda: walk(tree), lambda: walk(tree))
+        together(lambda: shared(tree), lambda: shared(tree))
+        """,
+    ),
+    "a value that is converted before it is shared": (
+        "",
+        """
+        limit = "5"
+        if limit is None:
+            return
+        if isinstance(limit, str):
+            limit = int(limit)
+
+        def add():
+            nonlocal limit
+            with lock:
+                limit += 1
+
+        thread = threading.Thread(target=add)
+        thread.start()
+        with lock:
+            limit = 0
+        thread.join()
+        """,
+    ),
+    "a value that is converted either way before it is shared": (
+        "",
+        """
+        limit = "5"
+        if limit is None:
+            return
+        if isinstance(limit, str):
+            limit = int(limit)
+        else:
+            limit = limit * 2
+
+        def add():
+            nonlocal limit
+            with lock:
+                limit += 1
+
+        thread = threading.Thread(target=add)
+        thread.start()
+        with lock:
+            limit = 0
+        thread.join()
+        """,
+    ),
+    "a shared variable that a called function replaces": (
+        # What counts is the read in `refresh`, which the lock protects with the write.
+        """
+        box = type("Box", (), {"n": 0})()
+
+        def make():
+            current = None
+
+            def refresh():
+                nonlocal current
+                current = box.n
+
+            def hit():
+                nonlocal current
+                with lock:
+                    current = box.n
+                with lock:
+                    refresh()
+                    box.n = current + 1
+
+            return hit
+        """,
+        "hit = make()\ntogether(hit, hit, hit)",
+    ),
+    "a private global that try replaces": (
+        """
+        box = type("Box", (), {"n": 0})()
+
+        class Keeper:
+            def keep(self):
+                global __last
+                with lock:
+                    __last = box.n
+                with lock:
+                    try:
+                        __last = 7
+                        raise KeyError
+                    except KeyError:
+                        pass
+                    box.n = __last
+        """,
+        "together(Keeper().keep, Keeper().keep)",
+    ),
 }
 
 
@@ -446,6 +564,143 @@ def test_what_is_not_shared_is_quiet(run: Run, code: str, body: str) -> None:
     result = run("", repeated(code, body))
     result.assert_outcomes(passed=RUNS)
     result.stdout.fnmatch_lines(["*0 race(s) found*"])
+
+
+# Close to programs that are quiet above, but with something that can go wrong.
+TWINS = {
+    "a check after the variable is shared": (
+        "",
+        """
+        limit = "5"
+        if limit is None:
+            return
+        written = []
+
+        def add():
+            nonlocal limit
+            while not written:
+                time.sleep(0.001)
+            limit = 7
+
+        thread = threading.Thread(target=add)
+        thread.start()
+        if limit != 7:
+            limit = 0
+        written.append(1)
+        thread.join()
+        """,
+        "check-then-act race on nonlocal limit",
+    ),
+    "a check around an import that one path makes": (
+        """
+        cache = None
+
+        def get(fast=False):
+            global cache
+            if cache is None:
+                if fast:
+                    from math import pi as cache
+                cache = object()
+        """,
+        "global cache\ncache = None\ntogether(get, get)",
+        "check-then-act race on test_app.cache",
+    ),
+    "a private global that only its method writes": (
+        """
+        box = type("Box", (), {"n": 0})()
+
+        class Keeper:
+            def keep(self):
+                global __last
+                with lock:
+                    __last = box.n
+                with lock:
+                    box.n = __last + 1
+        """,
+        "together(Keeper().keep, Keeper().keep)",
+        "split-lock read-modify-write race on Box.n",
+    ),
+    "a shared variable that no other function replaces": (
+        """
+        box = type("Box", (), {"n": 0})()
+
+        def make():
+            current = None
+
+            def hit():
+                nonlocal current
+                with lock:
+                    current = box.n
+                with lock:
+                    box.n = current + 1
+
+            return hit
+        """,
+        "hit = make()\ntogether(hit, hit, hit)",
+        "split-lock read-modify-write race on Box.n",
+    ),
+}
+
+
+@pytest.mark.parametrize("code, body, race", TWINS.values(), ids=TWINS.keys())
+def test_the_racy_neighbour_of_a_quiet_program_is_reported(
+    run: Run, code: str, body: str, race: str
+) -> None:
+    result = run("", repeated(code, body))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines([f"frayed: {race}"])
+
+
+# `settings` calls its own `load` when it is imported.
+SETTINGS = """
+import time
+
+config = None
+
+def load(name="default"):
+    global config
+    if config is None or config != name:
+        config = name
+
+load()
+time.sleep(0.01)
+"""
+
+
+def test_a_check_during_an_import_does_not_count(run: Run) -> None:
+    # The import lock orders what runs during the import before every use.
+    test = f"""
+    import sys
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_load(run):
+        sys.modules.pop("app", None)
+
+        def user():
+            import app
+            app.config
+
+        def admin():
+            time.sleep(0.003)
+            import app
+            app.load("other")
+
+        together(user, admin)
+    """
+    result = run(SETTINGS, test)
+    result.assert_outcomes(passed=RUNS)
+    result.stdout.fnmatch_lines(["0 race(s) found, 2 module(s) analysed"])
+
+
+def test_the_same_check_after_an_import_counts(run: Run) -> None:
+    test = f"""
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_load(run):
+        together(lambda: app.load("one"), lambda: app.load("other"))
+    """
+    result = run(SETTINGS, test)
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-act race on app.config"])
 
 
 def test_one_call_shared_by_two_threads_is_reported(run: Run) -> None:
@@ -566,23 +821,135 @@ def test_a_list_that_is_replaced_on_every_write_is_reported(run: Run) -> None:
 
 
 def test_a_write_in_place_can_still_break_a_check(run: Run) -> None:
-    # What `add` appends is lost if it comes between the check and the write.
+    # What `add` appends is lost if it comes between the check and the write, and
+    # `add` stores what it read over what `start` wrote. The same two lines name both,
+    # so one is listed: the one that the later thread finds in its own sequence.
     code = """
     items = []
+    started = []
 
     def start():
         global items
         if not items:
             items = ["first"]
+        started.append(1)
 
     def add():
         global items
+        while not started:
+            time.sleep(0.001)
         items += [1]
     """
-    body = "global items\nitems = []\ntogether(start, add)"
+    body = "global items\nitems, started[:] = [], []\ntogether(start, add)"
     result = run("", repeated(code, body))
     result.assert_outcomes(failed=RUNS)
-    result.stdout.fnmatch_lines(["frayed: check-then-act race on test_app.items"])
+    result.stdout.fnmatch_lines(
+        ["frayed: read-modify-write race on test_app.items", "*1 race(s) found*"]
+    )
+
+
+# Each stores what it read while another thread replaces it, so that one is lost. Both
+# `False | False` and `+=` on a list give the object that was read.
+IN_PLACE = {
+    "an attribute": (
+        """
+        box = type("Box", (), {"failed": False})()
+
+        def note():
+            box.failed |= bool(0)
+
+        def fail():
+            box.failed = True
+        """,
+        "together(note, fail)",
+        "Box.failed",
+    ),
+    "an item": (
+        """
+        stats = {"failed": False}
+
+        def note():
+            stats["failed"] |= bool(0)
+
+        def fail():
+            stats["failed"] = True
+        """,
+        "together(note, fail)",
+        "dict['failed']",
+    ),
+    "a list that is replaced": (
+        """
+        box = type("Box", (), {})()
+        box.items = []
+
+        def add():
+            box.items += [1]
+
+        def flush():
+            batch, box.items = box.items, []
+        """,
+        "together(add, flush)",
+        "Box.items",
+    ),
+    "a global": (
+        """
+        failed = False
+
+        def note():
+            global failed
+            failed |= bool(0)
+
+        def fail():
+            global failed
+            failed = True
+        """,
+        "together(note, fail)",
+        "test_app.failed",
+    ),
+    "a nonlocal": (
+        """
+        def make():
+            items = []
+
+            def add():
+                nonlocal items
+                items += [1]
+
+            def flush():
+                nonlocal items
+                batch, items = items, []
+
+            return add, flush
+        """,
+        "together(*make())",
+        "nonlocal items",
+    ),
+    "a total of a function that calls itself": (
+        # The number that each level read is replaced, unlike a list.
+        """
+        total = 0
+
+        def walk(depth):
+            global total
+            if depth:
+                total += walk(depth - 1)
+            return 1
+        """,
+        "together(lambda: walk(3), lambda: walk(3))",
+        "test_app.total",
+    ),
+}
+
+
+@pytest.mark.parametrize("code, body, name", IN_PLACE.values(), ids=IN_PLACE.keys())
+def test_an_update_in_place_that_loses_a_write_is_reported(
+    run: Run, code: str, body: str, name: str
+) -> None:
+    result = run("", repeated(code, body))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        [f"frayed: read-modify-write race on {name}", "*1 race(s) found*"]
+    )
 
 
 # The value of each goes through a shared variable on its way.

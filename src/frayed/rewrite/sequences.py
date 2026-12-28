@@ -42,13 +42,14 @@ def find_sequences(
     scope: Scope,
     shared: Callable[[str], Variable | None],
     initialising: Mapping[ast.AST, set[str]],
+    elsewhere: Callable[[str], bool],
 ) -> Found:
     """Map each dependent access directly in `scope` to the reads that can start it.
 
     `initialising` has, for each statement of a function, the variables that nothing
-    else has yet.
+    else has yet. `elsewhere` says whether another function assigns a variable.
     """
-    analysis = _Analysis(shared, initialising)
+    analysis = _Analysis(shared, initialising, elsewhere)
     analysis.block(scope.body, {})
     return analysis.found
 
@@ -147,22 +148,8 @@ def _assigned(nodes: Iterable[ast.AST]) -> set[str]:
     }
 
 
-def _followed(names: set[str]) -> set[str]:
-    """Every entry of a state that stands for the value of one of `names`."""
-    return names | {f"={name}" for name in names}
-
-
-def _without(state: State, names: set[str]) -> State:
-    if state is None:
-        return None
-    forgotten = _followed(names)
-    return {name: origins for name, origins in state.items() if name not in forgotten}
-
-
-def _unheard(key: str, state: dict[str, Origins]) -> None:
-    """A write that the core isn't told of. It can't know that the thread has moved on
-    from what it had checked, so the analysis forgets that here.
-    """
+def _forget_checks(key: str, state: dict[str, Origins]) -> None:
+    """Forget that the code runs because of a check of `key`."""
     if CONTROL in state:
         checks = {name: found for name, found in state[CONTROL].items() if name != key}
         state[CONTROL] = checks
@@ -179,9 +166,11 @@ class _Analysis:
         self,
         shared: Callable[[str], Variable | None],
         initialising: Mapping[ast.AST, set[str]],
+        elsewhere: Callable[[str], bool],
     ) -> None:
         self.shared = shared
         self.initialising = initialising
+        self.elsewhere = elsewhere
         self.unshared: set[str] = set()
         self.found: Found = {}
         self.loops: list[_Loop] = []
@@ -215,14 +204,37 @@ class _Analysis:
         if variable is None:
             return False
         key = f"={variable.name}"
-        if variable.name in self.unshared:
-            _unheard(key, state)
-        else:
+        if variable.name not in self.unshared:
             self.end(node, key, origins, state)
-        # What the function reads there next is what it has put there, so that the
-        # value can be followed through the variable.
-        state[key] = origins
+        self.follow(name, key, origins, state)
         return True
+
+    def follow(
+        self, name: str, key: str, origins: Origins, state: dict[str, Origins]
+    ) -> None:
+        """Keep where the value of the shared variable `name` comes from.
+
+        What the function reads there next is what it has put there, so that the value
+        can be followed through the variable. Not if another function assigns it too: a
+        call from here could run that one.
+        """
+        if self.elsewhere(name):
+            state.pop(key, None)
+        else:
+            state[key] = origins
+
+    def followed(self, names: set[str]) -> set[str]:
+        """Every entry of a state that stands for the value of one of `names`."""
+        # A variable's entry has the name that Python gives it, such as `_C__last`.
+        return names | {key for name in names if (key := self.variable(name))}
+
+    def without(self, state: State, names: set[str]) -> State:
+        if state is None:
+            return None
+        forgotten = self.followed(names)
+        return {
+            name: origins for name, origins in state.items() if name not in forgotten
+        }
 
     def end(
         self, node: ast.AST, name: str, origins: Origins, state: dict[str, Origins]
@@ -337,10 +349,9 @@ class _Analysis:
         state.clear()
         state.update(new or {})
 
-    @staticmethod
-    def _maybe(nodes: Sequence[ast.AST], state: dict[str, Origins]) -> None:
+    def _maybe(self, nodes: Sequence[ast.AST], state: dict[str, Origins]) -> None:
         """Forget variables that `nodes`, which may not run, can assign."""
-        for name in _followed(_assigned(nodes)):
+        for name in self.followed(_assigned(nodes)):
             state.pop(name, None)
 
     def store(
@@ -392,8 +403,13 @@ class _Analysis:
                 # Unreachable, or the analysis lost track. Nested functions are
                 # handled as scopes of their own.
                 return None
-            self.unshared = self.initialising.get(statement, self.unshared)
-            state = self.statement(statement, dict(state))
+            state = dict(state)
+            unshared = self.initialising.get(statement, self.unshared)
+            # A check from before other functions had a variable doesn't count.
+            for name in self.unshared - unshared:
+                _forget_checks(f"={name}", state)
+            self.unshared = unshared
+            state = self.statement(statement, state)
         return state
 
     def statement(self, node: ast.stmt, state: dict[str, Origins]) -> State:
@@ -411,9 +427,10 @@ class _Analysis:
                 key = name if variable is None else f"={variable.name}"
                 combined = dict(state.get(key, {}))
                 _add(combined, self.value(node.value, state))
-                if variable is not None and variable.name in self.unshared:
-                    _unheard(key, state)
-                state[key] = combined
+                if variable is None:
+                    state[key] = combined
+                else:
+                    self.follow(name, key, combined, state)
             case ast.AugAssign():
                 self.value(node.target, state)
                 self.value(node.value, state)
@@ -455,7 +472,9 @@ class _Analysis:
                     # Imports are not reported: they can't lose an update.
                     if imported := self.variable(name):
                         state.pop(imported, None)
-                        _unheard(imported, state)
+                        # The core isn't told of this write, so it can't know that the
+                        # thread has moved on from what it had checked.
+                        _forget_checks(imported, state)
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 state.pop(node.name, None)
                 self.write_variable(node, node.name, {}, state)
@@ -513,17 +532,18 @@ class _Analysis:
 
     def try_(self, node: ast.Try | ast.TryStar, state: dict[str, Origins]) -> State:
         # An exception can come from any point of the body.
-        interrupted = _without(state, _assigned(node.body))
+        interrupted = self.without(state, _assigned(node.body))
         lookups = self.first_lookups(node.body, state)
         end = self.block(node.orelse, self.block(node.body, state))
         for handler in node.handlers:
-            caught = _without(interrupted, {handler.name} if handler.name else set())
+            names = {handler.name} if handler.name else set()
+            caught = self.without(interrupted, names)
             if caught is not None and _catches_key_error(handler):
                 caught = _under(caught, lookups)
             end = _join(end, self.block(handler.body, caught))
         if node.finalbody:
             parts = [*node.body, *node.orelse, *node.handlers]
-            anywhere = _without(state, _assigned(parts))
+            anywhere = self.without(state, _assigned(parts))
             self.block(node.finalbody, anywhere)
             # What was found above holds on every path into `finally`. This pass only
             # works out the state after it.
@@ -567,7 +587,7 @@ class _Analysis:
             for part, name in captures(case.pattern):
                 captured.add(name)
                 self.write_variable(part, name, {}, state)
-        entry = _without(
+        entry = self.without(
             state, captured | _assigned(c.guard for c in node.cases if c.guard)
         )
         end = entry

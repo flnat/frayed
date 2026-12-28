@@ -42,6 +42,8 @@ class Scope:
         self.declared_nonlocal: set[str] = set()
         # Bound here, and declared `nonlocal` by a function inside.
         self.shared: set[str] = set()
+        # For a variable of this scope, the scopes that declare it and assign it.
+        self.writers: dict[str, set[Scope]] = {}
 
     @property
     def imports(self) -> bool:
@@ -62,20 +64,37 @@ class Scope:
     def variable(self, name: str) -> Variable | None:
         """The shared variable that `name` stands for here, if it is one."""
         name = self.mangle(name)
-        if name in self.declared_global:
+        owner = self.owner(name)
+        if owner.parent is None:
             return Variable(name, closure=False)
+        return Variable(name, closure=True) if name in owner.shared else None
+
+    def owner(self, name: str) -> Scope:
+        """The scope that has what `name`, already mangled, stands for here."""
+        module = self
+        while module.parent is not None:
+            module = module.parent
+        if name in self.declared_global:
+            return module
         scope = self.parent if name in self.declared_nonlocal else self
         while scope is not None and scope.parent is not None:
             if isinstance(scope.node, ast.ClassDef):
                 # Functions inside a class don't see the class's own names.
                 if scope is self and name in scope.bound:
-                    return None
+                    return scope
             elif name in scope.declared_global:
                 break
             elif name in scope.bound and name not in scope.declared_nonlocal:
-                return Variable(name, closure=True) if name in scope.shared else None
+                return scope
             scope = scope.parent
-        return Variable(name, closure=False)
+        return module
+
+    def written_elsewhere(self, name: str) -> bool:
+        """Whether a function other than this one declares the variable that `name`
+        stands for here, and assigns it.
+        """
+        name = self.mangle(name)
+        return bool(self.owner(name).writers.get(name, set()) - {self})
 
     def initialising(self) -> dict[ast.AST, set[str]]:
         """For each statement of this function, the variables nothing else has yet.
@@ -229,4 +248,10 @@ def analyse(tree: ast.Module) -> dict[ast.AST, Scope]:
                     owner.shared.add(name)
                     break
                 owner = owner.parent
+    for scope in builder.scopes.values():
+        # What the module body writes, it writes while it is imported.
+        if scope.parent is None:
+            continue
+        for name in (scope.declared_global | scope.declared_nonlocal) & scope.bound:
+            scope.owner(name).writers.setdefault(name, set()).add(scope)
     return builder.scopes

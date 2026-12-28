@@ -192,8 +192,10 @@ class Place:
     def value(self, value: object) -> None:
         __tracebackhide__ = True
         setattr(self._owner, self._name, value)
-        kept = self._kept >= 0 and value is self._seen
-        self._written(self._kept if kept else self._write)
+        if self._kept >= 0 and value is self._seen:
+            self._written(self._kept, Effect.SAME)
+        else:
+            self._written(self._write)
 
     @value.deleter
     def value(self) -> None:
@@ -326,8 +328,10 @@ class Item:
     def value(self, value: object) -> None:
         __tracebackhide__ = True
         self._owner[self._key] = value
-        site = self._kept if self._kept >= 0 and value is self._seen else self._write
-        _item_written(self._owner, self._key, site, Effect.SET, "__setitem__")
+        site, effect = self._write, Effect.SET
+        if self._kept >= 0 and value is self._seen:
+            site, effect = self._kept, Effect.SAME
+        _item_written(self._owner, self._key, site, effect, "__setitem__")
 
     @value.deleter
     def value(self) -> None:
@@ -449,7 +453,11 @@ def read[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
     core = _core
     if core is not None:
         try:
-            core.on_read(_variables(cell, sys._getframe(1)), name, site)
+            frame = sys._getframe(1)
+            # As for writes: a check that is recorded would count against other threads.
+            if cell is None and _is_being_imported(frame.f_globals):
+                return value
+            core.on_read(_variables(cell, frame), name, site)
         except Exception:
             _own_fault()
     return value
@@ -460,14 +468,10 @@ def written(cell: FunctionType | None, name: str, site: int) -> None:
     _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
 
 
-# For each thread, the addresses of the objects that variables had before augmented
-# assignments, under the sites that report the assignment as one that kept the object.
-_held = _local()
-
-
-def _held_here() -> dict[int, int]:
-    addresses: dict[int, int] = _held.__dict__.setdefault("addresses", {})
-    return addresses
+# The addresses of the objects that variables had before augmented assignments, by
+# statement and frame. A statement can run again inside itself, as in
+# `found += walk(child)` where `walk` has that line, and a frame belongs to one thread.
+_held: dict[tuple[int, int], int] = {}
 
 
 def held(
@@ -478,7 +482,7 @@ def held(
     core = _core
     if core is not None:
         try:
-            _held_here()[kept] = id(value)
+            _held[kept, id(sys._getframe(1))] = id(value)
             core.on_read(_variables(cell, sys._getframe(1)), name, site)
         except Exception:
             _own_fault()
@@ -488,9 +492,10 @@ def updated(
     value: object, cell: FunctionType | None, name: str, site: int, kept: int
 ) -> None:
     """Call after an augmented assignment to a variable."""
-    if _held_here().pop(kept, None) == id(value):
-        site = kept
-    _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
+    effect = Effect.SET
+    if _held.pop((kept, id(sys._getframe(1))), None) == id(value):
+        site, effect = kept, Effect.SAME
+    _variable_written(cell, sys._getframe(1), name, site, effect)
 
 
 def deleted(cell: FunctionType | None, name: str, site: int) -> None:

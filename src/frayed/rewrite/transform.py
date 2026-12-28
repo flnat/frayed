@@ -168,7 +168,12 @@ class _Transformer(ast.NodeTransformer):
         self.plan: Plan | None = None
 
     def scope(self, node: Scope) -> None:
-        found = find_sequences(node, self.variable, self.current.initialising())
+        found = find_sequences(
+            node,
+            self.variable,
+            self.current.initialising(),
+            self.current.written_elsewhere,
+        )
         self.starts.update(found)
         for end, starts in found.items():
             # The end of a check-then-use sequence is a read as well.
@@ -456,11 +461,13 @@ class _Transformer(ast.NodeTransformer):
 
     def augmented(self, target: Located) -> tuple[int, int, int]:
         """The sites of an augmented assignment: its read, its write, and its write of
-        the very object that it read, as `+=` on a list does. That one loses nothing,
-        so it ends no sequence.
+        the very object that it read, as `+=` on a list does. The last has a site of
+        its own, so that it doesn't replace what the core knows of a write that changed
+        the value there.
         """
         read, write, kept = self.site(target), self.site(target), self.site(target)
-        self.sequences[write] = {read: SequenceKind.READ_MODIFY_WRITE}
+        starts = {read: SequenceKind.READ_MODIFY_WRITE}
+        self.sequences[write] = self.sequences[kept] = starts
         return read, write, kept
 
     # Attributes, items and containers

@@ -211,12 +211,14 @@ class _Channel:
 
 
 class _Sequence:
-    __slots__ = ("end", "end_held", "kind", "start", "step")
+    __slots__ = ("end", "end_held", "kind", "same", "start", "step")
 
     def __init__(
         self, kind: SequenceKind, start: _Read, end: int, thread: _Thread
     ) -> None:
         self.kind = kind
+        # Whether it ends with a write of the very object that it read.
+        self.same = False
         self.start = start
         self.end = end
         self.end_held = thread.held
@@ -390,6 +392,8 @@ class PythonCore:
             if call is None and site in self._starts:
                 call = _call(sys._getframe(1))
             sequence = self._sequence(thread, owner, key, site, call)
+            if sequence is not None:
+                sequence.same = effect is Effect.SAME
             reads = thread.reads.get((id(owner), key))
             if reads is not None and reads.owner() is owner:
                 thread.order += 1
@@ -982,4 +986,6 @@ def _owner_name(owner: object, key: Key) -> str:
 
 
 def _can_undo(sequence: _Sequence, effect: Effect) -> bool:
+    if sequence.same and effect is Effect.SAME:
+        return False
     return sequence.kind is not SequenceKind.CHECK_THEN_USE or effect is Effect.REMOVE

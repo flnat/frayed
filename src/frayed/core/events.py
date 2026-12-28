@@ -42,6 +42,9 @@ class Effect(Enum):
 
     SET = "set"
     REMOVE = "remove"
+    # Stores the very object that it read, as `+=` on a list does. It ends its sequence
+    # like any write, but two such writes lose nothing of each other.
+    SAME = "same"
 
 
 @dataclass(frozen=True, slots=True)
