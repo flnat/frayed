@@ -1,17 +1,19 @@
 """What rewritten code and patched classes call. Passes events on to the core.
 
 Nothing in here may change what user code does: a failure inside frayed is recorded
-and never raised.
+and never raised. What isn't frayed's own, such as the exception of a signal handler,
+goes on as it would without frayed.
 """
 
 import signal
 import sys
 import traceback
 import weakref
-from _thread import _local, allocate_lock
+from _thread import _local
 from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from types import (
+    CodeType,
     FrameType,
     FunctionType,
     MemberDescriptorType,
@@ -26,7 +28,6 @@ from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key, Weak
 
 _core: Core | None = None
 _faults: list[str] = []
-_faults_mutex = allocate_lock()
 
 
 def activate(core: Core) -> None:
@@ -51,40 +52,67 @@ def faults() -> list[str]:
 
 def record_fault(text: str = "") -> None:
     """Record what frayed could not do: `text`, or else the exception being handled."""
+    # Without a lock: a signal handler or a forked child could find it taken.
+    _faults.append(text or describe_fault())
+
+
+def describe_fault() -> str:
+    """Describe the exception being handled, which has to be a fault of frayed's own.
+
+    Any other one is raised again.
+    """
+    _reraise_foreign()
     try:
-        text = text or traceback.format_exc()
-    except Exception as error:
-        if _from_a_signal_handler(error):
-            raise
+        return traceback.format_exc()
+    except Exception:
+        _reraise_foreign()
         # The program may have replaced a builtin that describing an error needs.
-        text = "an error inside frayed that could not be described\n"
-    with _faults_mutex:
-        _faults.append(text)
+        return "an error inside frayed that could not be described\n"
+
+
+def _reraise_foreign() -> None:
+    error = sys.exception()
+    if error is not None:
+        # What frayed can fail with is built in. Another thread can send any class into
+        # this one, and that leaves no frame behind.
+        if type(error).__module__ != "builtins" or _from_a_signal_handler(error):
+            raise
 
 
 def _from_a_signal_handler(error: BaseException) -> bool:
-    """Whether `error` was raised by a signal handler, which can run at any point."""
-    codes = []
-    for number in signal.valid_signals():
-        handler: object = signal.getsignal(number)
-        function = handler.__func__ if type(handler) is MethodType else handler
-        if type(function) is FunctionType:
-            codes.append(function.__code__)
+    """Whether `error` was raised by a signal handler, which can run at any point.
+
+    Whatever kind of callable a handler is, it is given the frame that it interrupted.
+    So one of the frames that the exception went through was told about its caller. A
+    function that has let go of that frame again is known by its code.
+    """
+    codes = _handler_codes()
+    caller: FrameType | None = None
     step = error.__traceback__
     while step is not None:
-        for code in codes:
-            if step.tb_frame.f_code is code:
-                return True
-        step = step.tb_next
+        frame = step.tb_frame
+        if any(frame.f_code is code for code in codes):
+            return True
+        if caller is not None:
+            for value in frame.f_locals.values():
+                # `*args` holds it in a tuple.
+                parts = value if type(value) is tuple else (value,)
+                if any(part is caller for part in parts):
+                    return True
+        caller, step = frame, step.tb_next
     return False
 
 
-def _own_fault() -> None:
-    """Record the exception being handled. What a signal handler raised goes on."""
-    error = sys.exception()
-    if error is not None and _from_a_signal_handler(error):
-        raise
-    record_fault()
+def _handler_codes() -> list[CodeType]:
+    """The code of each signal handler that is registered and is a function."""
+    codes = []
+    for number in signal.valid_signals():
+        handler: object = signal.getsignal(number)
+        if type(handler) is MethodType:
+            handler = handler.__func__
+        if type(handler) is FunctionType:
+            codes.append(handler.__code__)
+    return codes
 
 
 def new_channel(lock: object | None = None) -> Channel | None:
@@ -463,7 +491,7 @@ def read[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
                 return value
             core.on_read(_variables(cell, frame), name, site)
         except Exception:
-            _own_fault()
+            record_fault()
     return value
 
 
@@ -489,7 +517,7 @@ def held(
             _held[kept, id(sys._getframe(1))] = id(value)
             core.on_read(_variables(cell, sys._getframe(1)), name, site)
         except Exception:
-            _own_fault()
+            record_fault()
 
 
 def updated(
@@ -556,7 +584,7 @@ def _variable_written(
                 return
             core.on_write(_variables(cell, frame), name, site, effect)
         except Exception:
-            _own_fault()
+            record_fault()
 
 
 # What rewritten modules call, by names that user code can't clash with.

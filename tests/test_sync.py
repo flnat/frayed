@@ -1210,6 +1210,80 @@ def test_a_process_task_comes_after_its_submission(run: Run) -> None:
     run(SHARED, test).assert_outcomes(passed=5)
 
 
+# A signal handler can run while frayed is at work in a patch, as when a test times out.
+# What it raises has to arrive.
+def test_what_a_signal_handler_raises_comes_out_of_a_patch(
+    run: Run, pytester: pytest.Pytester
+) -> None:
+    pytester.makeconftest(
+        """
+        import builtins, signal
+        from frayed.core.python import PythonCore
+
+        received = PythonCore.on_receive
+        builtins.alarm = False
+
+        def interrupted(self, channel):
+            if builtins.alarm:
+                builtins.alarm = False
+                signal.raise_signal(signal.SIGINT)
+            received(self, channel)
+
+        PythonCore.on_receive = interrupted
+        """
+    )
+    app = """
+    import queue, threading
+    from concurrent import futures
+
+    def event():
+        ready = threading.Event()
+        ready.set()
+        return ready.is_set
+
+    def future():
+        done = futures.Future()
+        done.set_result(1)
+        return done.done
+
+    def semaphore():
+        permit = threading.Semaphore()
+        def use():
+            with permit:
+                pass
+        return use
+
+    def simple_queue():
+        mail = queue.SimpleQueue()
+        mail.put(1)
+        return mail.get
+    """
+    test = """
+    import builtins, signal
+    from frayed import runtime
+
+    def ring(number, frame):
+        raise TimeoutError
+
+    @pytest.fixture(autouse=True)
+    def handler():
+        previous = signal.signal(signal.SIGINT, ring)
+        yield
+        signal.signal(signal.SIGINT, previous)
+
+    @pytest.mark.parametrize(
+        "make", [app.event, app.future, app.semaphore, app.simple_queue]
+    )
+    def test_arrives(make):
+        call = make()
+        builtins.alarm = True
+        with pytest.raises(TimeoutError):
+            call()
+        assert not runtime.faults()
+    """
+    run(app, test).assert_outcomes(passed=4)
+
+
 def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
     result = pytester.runpython_c(
         dedent("""
