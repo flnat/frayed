@@ -1,0 +1,37 @@
+name: Dependabot auto-merge
+
+# Lets GitHub merge small Dependabot updates once the required checks have passed.
+# These wait for a person:
+# - major versions
+# - GitHub Actions, which run in the job that publishes to PyPI
+# - pytest, whose internals frayed relies on
+on: pull_request
+
+permissions: {}
+
+jobs:
+  enable:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'flnat/frayed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: update
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Merge when the required checks have passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.html_url }}
+          UPDATES: ${{ steps.update.outputs.updated-dependencies-json }}
+        run: |
+          # Every update in the pull request has to be small.
+          small='length > 0 and all(.[];
+            .dependencyName != "pytest" and
+            .packageEcosystem == "uv" and
+            (.updateType | test(":semver-(minor|patch)$")))'
+          if jq --exit-status "$small" <<< "$UPDATES"; then
+            gh pr merge --auto --squash "$PULL_REQUEST"
+          else
+            echo "This update waits for a person."
+          fi

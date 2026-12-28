@@ -1,0 +1,58 @@
+[project]
+name = "frayed"
+version = "0.1.0-alpha.0"
+description = "Find thread-safety bugs in Python with the tests you already have"
+readme = "README.md"
+authors = [
+    { name = "Florian Natterer"}
+]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.14"
+dependencies = ["pytest>=9.2"]
+keywords = ["pytest", "threading", "race-condition", "free-threading", "nogil"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: Free Threading",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Documentation = "https://flnat.github.io/frayed/"
+Repository = "https://github.com/flnat/frayed"
+Issues = "https://github.com/flnat/frayed/issues"
+
+[project.entry-points.pytest11]
+frayed = "frayed.plugin"
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest-xdist",
+    "ruff",
+]
+docs = [
+    "zensical",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.ruff]
+include = ["src/**/*.py", "tests/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"

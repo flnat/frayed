@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow starts CI for release pull requests this way.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run ruff format --check
+      - run: uv run ruff check
+      - run: uv run mypy
+      # Not 3.14: uv would take the free-threaded build, for which zensical has no wheel.
+      - name: Check that the docs build without broken links
+        run: uv run --isolated --python 3.15 --only-group docs zensical build --strict
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.14", "3.14t", "3.15", "3.15t"]
+        # macOS runners are often unavailable, so they don't hold up pull requests.
+        include: ${{ fromJSON(github.ref == 'refs/heads/main' && '[{"os":"macos-latest","python":"3.14t"}]' || '[]') }}
+    runs-on: ${{ matrix.os }}
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Check that this is the build the job is named after
+        run: >-
+          uv run python -c 'import os, sys;
+          assert sys._is_gil_enabled() != os.environ["UV_PYTHON"].endswith("t"), sys.version'
+      - run: uv run pytest -n auto
