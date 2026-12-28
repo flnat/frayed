@@ -39,6 +39,7 @@ Findings C19 to C26 and C29 in the review of the detector hold a program or numb
 - **BUG-08 — One thread:** WHILE only one thread runs, frayed shall keep no object of the program alive.
 - **BUG-09 — Regression tests:** WHEN the test suite runs, a new test for each finding shall fail without its fix and pass with it, and the two tests named in C29 shall fail when the rule that they check is removed.
 - **BUG-10 — Nothing lost:** The verdicts of all existing scenarios and traces shall stay the same, except for the trace `nested-lock-taken-again-other-holds-only-that`, which then expects the split lock `[[1, 2, 5]]`.
+- **BUG-12 — Dead objects:** WHILE a test creates and drops many objects, frayed shall limit both how many of them and how much memory it keeps, and say so in the summary when it reaches a limit. 5,000 dicts with an open file each shall pass at `ulimit -n 1024`, and 3,000 dicts of 1 MB shall take no more memory than with the released alpha.
 - **BUG-11 — No-change proof:** IF a finding does not reproduce on current code, THEN the implementer shall record the proof in the result file.
 
 ## References
@@ -49,6 +50,7 @@ Findings C19 to C26 and C29 in the review of the detector hold a program or numb
 
 ## Notes
 
+- Decision: 2026-12-28 — BUG-12 comes first and has to be merged before the next release. Ticket 4 keeps up to about 12,000 dead dicts until the test ends, where the alpha kept about 700: the 5,000 open files fail with "Too many open files", and the 3,000 dicts take 3,108 MB instead of 892 (finding 5 in the review of ticket 4; run again by the orchestrator, except for the memory). The reviewer tried a limit of 256 MB: 932 MB, at 0.4 to 0.7 µs per small dict and about 20 µs with 300 values, so only a few dozen values may be looked at. It doesn't help with open files.
 - Decision: 2026-12-28 — Ticket 4 makes a tracked `+=` slower: 2,411 to 2,849 ns with one thread, 1,458 to 2,182 ns with four threads on their own objects, 11,047 to 11,269 ns with four threads on one locked counter (the implementer's numbers). This ticket should win that back. Fewer collected objects per event help, and also make the hang of ticket 10 rarer.
 - Decision: 2026-12-28 — BUG-08 includes closure variables: an object in a `nonlocal` variable stays alive after its function has returned, also with one thread (T5 in the review of story 3).
 - Decision: 2026-12-28 — Tests of cost compare a small and a large run, or use a wide limit. A tight time limit would fail on a busy machine.

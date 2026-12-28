@@ -30,13 +30,25 @@ id = 4
 type = "story"
 title = "Races between pool tasks are found every time"
 description = "Two tasks that race are reported whichever workers of the pool run them, even if one worker runs both, one after the other."
-verify = "Two quick tasks that each run an unlocked self.count += 1 are reported in 30 runs out of 30, and the locked version in none. The same holds for two threads that only share an executor and race outside its tasks."
+verify = "Two quick tasks that each run an unlocked self.count += 1 are reported in 30 runs out of 30, and the locked version in none. The same holds for two threads that only share an executor and race outside its tasks, and for a task of another thread that a pool runs on a worker that it starts in the middle of a read-modify-write."
 covers = ["E03-REQ-09"]
 invariants = ["INV-1", "INV-4"]
 context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
 after = [1, "1.4"]
 hitl = false
 risk = "high"
+refine = true
+
+[[entry]]
+id = 5
+type = "bug"
+title = "Locks of modules imported before frayed are not seen"
+description = "Code that hands data over with the locks of a module that was imported before frayed started, for example by a pytest plugin, gives no false alarm."
+verify = "The program in the ticket passes with -p worker and with a plugin that imports it, and Trio's test_threads.py passes under --frayed without a report."
+context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [3]
+hitl = false
+risk = "medium"
 refine = true
 
 [[entry]]
@@ -48,7 +60,7 @@ verify = "A table lists the five projects with their test results, reports and t
 okrs = ["OKR-1", "OKR-2", "OKR-3"]
 invariants = ["INV-1", "INV-4", "INV-5"]
 context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
-after = [1, 3, 4, "1.3", "1.7", "2.2"]
+after = [1, 3, 4, 5, "1.3", "1.7", "2.2"]
 hitl = false
 risk = "high"
 refine = true

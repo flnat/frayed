@@ -46,10 +46,15 @@ To settle before building:
 - **BUG-01 — No deadlock:** WHEN a garbage collection starts a finalizer of an analysed class that takes a lock of the program, frayed shall let every program finish that finishes without `--frayed`.
 - **BUG-02 — Same moment:** WHEN an object is finalized because its last reference goes, its finalizer shall run at the same moment as without `--frayed`.
 - **BUG-03 — Visible:** IF a thread inside frayed's code waits for a lock that it holds itself, THEN frayed shall say so and name the finalizer.
+- **BUG-06 — End of a test:** WHEN frayed lets objects go at the end of a test, their finalizers shall not run under a lock of the program that another part of the program holds or takes in the meantime, so that every program finishes that finishes without `--frayed`.
+- **BUG-07 — Collected by another thread:** WHEN a garbage collection in one thread finalizes an object that another thread used last, frayed shall not report the finalizer's accesses to what only that object could reach.
+- **BUG-08 — Warnings of the right test:** WHEN a kept object warns as it goes, such as an open file, pytest shall count the warning for the test that made the object.
 - **BUG-04 — Regression tests:** WHEN the test suite runs, a new test for each criterion shall fail without its fix and pass with it.
 - **BUG-05 — Nothing lost:** The verdicts of all existing scenarios and traces shall stay the same.
 
 ## Notes
 
+- Decision: 2026-12-28 — BUG-06 to BUG-08 are findings 7, 8 and 11 and a small one in the review of ticket 4. All of them are also in the released alpha. In finding 7, a thread that outlives a test runs a finalizer under its own lock in 9 of 9 runs, without any collection.
+- Decision: 2026-12-28 — The design also has to say whether objects can go earlier than at the end of the test without running a finalizer under a lock of the program. That would settle BUG-12 of ticket 9.
 - Decision: 2026-12-28 — Split from ticket 4, whose files can't fix it. Ticket 4 merges without it, because the released alpha hangs more often on the implementer's program.
 - Decision: 2026-12-28 — It comes before ticket 9.
