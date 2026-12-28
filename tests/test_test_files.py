@@ -157,20 +157,25 @@ def test_a_file_with_a_header_is_analysed(pytester: pytest.Pytester) -> None:
     result.stdout.no_fnmatch_line("*incomplete*")
 
 
-# Another thread is alive, so the core records the write, and calls `len` to do it.
+# Another thread is alive, so the core records the accesses, and calls `len` to do it.
 REPLACES_A_BUILTIN = """
 import builtins
 import functools
 import threading
+
+class Box:
+    n = 0
 
 def test_replaced_len():
     stop = threading.Event()
     other = threading.Thread(target=stop.wait)
     other.start()
     real = builtins.len
+    box = Box()
     try:
         builtins.len = functools.lru_cache(4)(real)
-        assert len("abc") == 3
+        box.n += 1
+        assert len("abc") == 3 and box.n == 1
     finally:
         builtins.len = real
         stop.set()

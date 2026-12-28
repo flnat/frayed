@@ -1117,7 +1117,8 @@ def test_a_private_name_is_renamed_as_python_does(run: Run) -> None:
 
 
 def test_an_augmented_assignment_reads_before_the_value_is_made(run: Run) -> None:
-    # `wait` returns once the other thread has written what `add` read before.
+    # `wait` returns once the other thread has written what `add` read before. The
+    # thread runs before the read, so that its write is not the work of a helper.
     code = """
     n = 0
 
@@ -1127,10 +1128,10 @@ def test_an_augmented_assignment_reads_before_the_value_is_made(run: Run) -> Non
 
     def add():
         global n
+        thread = threading.Thread(target=other)
+        thread.start()
 
         def wait():
-            thread = threading.Thread(target=other)
-            thread.start()
             thread.join()
             return 1
 
