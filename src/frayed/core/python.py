@@ -10,8 +10,10 @@ piece: locks put them in some order, but another thread could still get in betwe
 
 The core takes no lock of its own, because almost anything can run in the middle of it:
 a signal handler, a finalizer, or a whole garbage collection. Any of these may raise,
-send events itself, or wait for a lock of the program. So no thread ever waits here.
-Events that arrive while their thread is already in the core are dropped.
+send events itself, or wait for a lock of the program. So no thread ever waits here. An
+access that arrives while its thread is already in the core is dropped. Acquisitions,
+releases and hand-offs still count: a finalizer that a collection runs in here can give
+something back to another thread.
 
 What threads share is changed by one operation at a time, in an order that stays usable
 if an exception stops a thread halfway, and loops run over copies. The operations are
@@ -268,6 +270,18 @@ class _Test:
         return self.shards[(address >> 4) % SHARDS]
 
 
+def _learn(thread: _Thread, full: Clock, handed: Clock) -> None:
+    """Add what a channel holds to the clocks of `thread`."""
+    while True:
+        before_full, before_handed = thread.full, thread.handed
+        merged = _merge(before_full, full), _merge(before_handed, handed)
+        # A finalizer's event can change them while they are merged. No call may come
+        # between this check and the assignment, so that none can do it then.
+        if thread.full is before_full and thread.handed is before_handed:
+            thread.full, thread.handed = merged
+            return
+
+
 def _merge(a: Clock, b: Clock) -> Clock:
     if not b or a is b:
         return a
@@ -342,10 +356,12 @@ class PythonCore:
         finally:
             thread.busy = False
 
+    # The events that order threads save and restore `busy`, because they also run
+    # inside another event.
+
     def on_acquire(self, lock: events.Channel) -> None:
         thread = self._thread(self._test)
-        if thread.busy:
-            return
+        busy = thread.busy
         try:
             thread.busy = True
             source = cast(_Channel, lock)
@@ -357,14 +373,13 @@ class PythonCore:
                 source.holder = thread.id
             clocks = source.newest()
             if clocks.generation == thread.generation:
-                thread.full = _merge(thread.full, clocks.full)
+                _learn(thread, clocks.full, {})
         finally:
-            thread.busy = False
+            thread.busy = busy
 
     def on_release(self, lock: events.Channel) -> None:
         thread = self._thread(self._test)
-        if thread.busy:
-            return
+        busy = thread.busy
         try:
             thread.busy = True
             target = cast(_Channel, lock)
@@ -382,32 +397,29 @@ class PythonCore:
                 }
             self._send(thread, target, hand_off=False)
         finally:
-            thread.busy = False
+            thread.busy = busy
 
     def on_send(self, channel: events.Channel) -> None:
         thread = self._thread(self._test)
-        if thread.busy:
-            return
+        busy = thread.busy
         try:
             thread.busy = True
             self._send(thread, cast(_Channel, channel), hand_off=True)
         finally:
-            thread.busy = False
+            thread.busy = busy
 
     def on_receive(self, channel: events.Channel) -> None:
         thread = self._thread(self._test)
-        if thread.busy:
-            return
+        busy = thread.busy
         try:
             thread.busy = True
             clocks = cast(_Channel, channel).newest()
             if clocks.generation == thread.generation:
-                thread.full = _merge(thread.full, clocks.full)
-                thread.handed = _merge(thread.handed, clocks.handed)
+                _learn(thread, clocks.full, clocks.handed)
             if thread.born is None:
                 thread.born = thread.handed
         finally:
-            thread.busy = False
+            thread.busy = busy
 
     def take_races(self) -> list[Race]:
         races: list[Race] = []
@@ -456,16 +468,19 @@ class PythonCore:
         return thread
 
     def _start_over(self, thread: _Thread, generation: int) -> None:
-        # `end_test` has emptied these, unless the thread was in an event just then.
-        if thread.reads:
-            self._waiting.append(thread.reads)
-        thread.reads = {}
-        thread.latest = {}
-        thread.full = {}
-        thread.handed = {}
+        # No call until the new generation is stored, so that a finalizer's event finds
+        # this thread either untouched or ready. It may have run just before this.
+        if thread.generation == generation:
+            return
+        reads = thread.reads
+        thread.reads, thread.latest = {}, {}
+        thread.full, thread.handed = {}, {}
         thread.cleanup_size = CLEANUP_SIZE
         # Last, so that all of this is done again if an exception cuts it short.
         thread.generation = generation
+        # `end_test` has emptied these, unless the thread was in an event just then.
+        if reads:
+            self._waiting.append(reads)
 
     def _tidy(self) -> None:
         """Keep back what the entries of dead objects still refer to."""

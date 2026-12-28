@@ -377,6 +377,53 @@ def test_a_test_can_end_at_any_point_of_a_hand_off() -> None:
                 return
 
 
+def give_back(core: Core, how: str, channel: Any) -> None:
+    """What a finalizer does that returns a connection to its pool."""
+    if how == "hand-off":
+        core.on_send(channel)
+    else:
+        core.on_acquire(channel)
+        core.on_release(channel)
+
+
+def finalize_inside_an_event(how: str, point: int) -> bool:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    channel, connection = core.new_channel(), Thing()
+    reached = False
+
+    def use() -> None:
+        nonlocal reached
+        increment(core, connection)
+        event = partial(core.on_write, Thing(), "n", 3)
+        reached = interrupt(event, point, partial(give_back, core, how, channel))
+
+    def take() -> None:
+        if how == "hand-off":
+            core.on_receive(channel)
+        else:
+            core.on_acquire(channel)
+        increment(core, connection)
+
+    in_thread(use)
+    if reached:
+        in_thread(take)
+        assert core.take_races() == [], (how, point)
+    return reached
+
+
+def finalize_at_every_point_of_an_event() -> None:
+    with another_thread():
+        for how in ("hand-off", "release"):
+            for point in itertools.count(1):
+                if not finalize_inside_an_event(how, point):
+                    break
+
+
+def test_what_a_finalizer_gives_back_inside_the_core_is_handed_over() -> None:
+    in_time(finalize_at_every_point_of_an_event)
+
+
 class Noisy:
     """Has a finalizer and no weak references, so that frayed keeps it alive."""
 
