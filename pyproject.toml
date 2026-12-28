@@ -54,5 +54,5 @@ include = ["src/**/*.py", "tests/**/*.py"]
 select = ["E", "F", "I", "UP", "B"]
 
 [build-system]
-requires = ["uv_build>=0.13,<0.14"]
+requires = ["uv_build>=0.13,<0.15"]
 build-backend = "uv_build"
