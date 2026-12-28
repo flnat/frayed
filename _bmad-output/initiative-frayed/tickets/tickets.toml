@@ -1,0 +1,42 @@
+[[epic]]
+id = 1
+slug = "epic-find-sequences"
+title = "pytest --frayed finds the count and cache bugs"
+description = "A maintainer runs pytest --frayed and sees unlocked counters and caches reported, and nothing once they are properly locked."
+covers = ["CAP-1"]
+
+[[epic]]
+id = 2
+slug = "epic-bug-benchmark"
+title = "Real bugs measure frayed"
+description = "One command scores frayed against 18 real thread-safety bugs that have since been fixed."
+covers = ["CAP-2"]
+okrs = ["OKR-1"]
+after = [{ epic = 1, needs = "a working pytest --frayed to score; collecting the bugs can start at once" }]
+
+[[epic]]
+id = 3
+slug = "epic-accuracy"
+title = "frayed runs cleanly on real projects"
+description = "Common synchronization is recognised, so the test suites of real projects give almost no false alarms."
+covers = ["CAP-3"]
+okrs = ["OKR-1", "OKR-2", "OKR-3"]
+after = [{ epic = 1, needs = "the detector and its event interface" }, { epic = 2, needs = "the benchmark, to show that quieter does not mean blinder" }]
+
+[[epic]]
+id = 4
+slug = "epic-speed"
+title = "frayed is fast enough for everyday runs"
+description = "A Rust tracking core gives the same reports as the Python one with far less slowdown."
+covers = ["CAP-4"]
+okrs = ["OKR-3"]
+after = [{ epic = 3, needs = "settled event semantics and the recorded slowdown baseline" }]
+
+[[epic]]
+id = 5
+slug = "epic-c-boundary"
+title = "frayed finds unsafe sharing of NumPy arrays"
+description = "Two threads using one NumPy array without synchronization, at least one of them writing, are reported."
+covers = ["CAP-5"]
+okrs = ["OKR-1"]
+after = [{ epic = 3, needs = "complete synchronization tracking, because every unordered pair is reported here" }]

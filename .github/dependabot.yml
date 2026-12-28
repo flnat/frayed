@@ -1,0 +1,33 @@
+# Security updates arrive as soon as GitHub publishes an advisory.
+# This file adds routine updates, so that a security fix is a small step.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+    # pytest often needs a person, so it must not hold up other updates.
+    groups:
+      python:
+        update-types: [minor, patch]
+        exclude-patterns: ["pytest"]
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        exclude-patterns: ["pytest"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]

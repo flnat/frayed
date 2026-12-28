@@ -1,0 +1,41 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Unlocked counters are reported"
+description = "A maintainer runs pytest --frayed and an unlocked self.count += 1 in their project fails its test with both code locations. The locked version passes."
+verify = "In a sample project, pytest --frayed fails the unlocked counter test and passes the locked one; plain pytest passes both."
+covers = ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06", "E01-REQ-15"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-5"]
+context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Unsafe caches are reported"
+description = "Caches and lazy attributes that are checked and then filled without a lock around both steps are reported, and correct patterns such as double-checked locking are not."
+verify = "In a sample project, pytest --frayed fails the unlocked and split-lock cache tests and passes the locked, double-checked and setdefault ones."
+covers = ["E01-REQ-07", "E01-REQ-08", "E01-REQ-09", "E01-REQ-10", "E01-REQ-11"]
+invariants = ["INV-1", "INV-3", "INV-4"]
+context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [1]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Races inside test files are reported"
+description = "A race written directly in a test file, including on a global or nonlocal variable, is reported, and pytest's detailed assert messages still work."
+verify = "A single test file with a nonlocal counter shared by two threads fails under pytest --frayed, and a failing assert in it still shows both values."
+covers = ["E01-REQ-12", "E01-REQ-13", "E01-REQ-14"]
+invariants = ["INV-1", "INV-2", "INV-5"]
+context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [2]
+hitl = false
+risk = "medium"
+refine = true
