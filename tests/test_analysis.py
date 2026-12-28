@@ -72,7 +72,7 @@ def test_race(number):
 
 # Each test has one race.
 RACY = """
-import asyncio, contextlib
+import abc, asyncio, contextlib, functools, types
 
 
 class Cell:
@@ -356,11 +356,302 @@ async def open_once():
 @pytest.mark.parametrize("function", [scan, open_once])
 def test_an_asynchronous_statement_writes(function):
     together(*[lambda: asyncio.run(function())] * 2)
+
+
+# The value of each comes from code of the program, or reading a missing item stores it.
+def test_a_default_of_getattr_is_checked():
+    class Config:
+        def __getattr__(self, name):
+            return None
+
+        def fill(self):
+            if self.value is None:
+                self.value = 1
+
+    config = Config()
+    together(config.fill, config.fill)
+
+
+def test_an_attribute_of_an_own_getattribute_is_updated():
+    class Traced:
+        n = 0
+
+        def __getattribute__(self, name):
+            return super().__getattribute__(name)
+
+        def hit(self):
+            n = self.n
+            self.n = n + 1
+
+    traced = Traced()
+    together(traced.hit, traced.hit)
+
+
+def test_a_cached_property_is_checked():
+    class Lazy:
+        @functools.cached_property
+        def level(self):
+            return None
+
+        def fill(self):
+            if self.level is None:
+                self.level = 1
+
+    lazy = Lazy()
+    together(lazy.fill, lazy.fill)
+
+
+def test_a_value_of_a_descriptor_is_checked():
+    class Default:
+        def __get__(self, owner, cls=None):
+            return None
+
+    class Holder:
+        conn = Default()
+
+        def connect(self):
+            if self.conn is None:
+                self.conn = 1
+
+    holder = Holder()
+    together(holder.connect, holder.connect)
+
+
+def test_a_default_that_a_missing_item_stores_is_checked():
+    class Registry(dict):
+        def __missing__(self, key):
+            self[key] = 0
+            return 0
+
+    registry = Registry()
+
+    def claim():
+        if registry["k"] == 0:
+            registry["k"] = 1
+
+    together(claim, claim)
+
+
+
+def test_a_slot_is_updated():
+    class Box:
+        __slots__ = ("n",)
+
+    box = Box()
+    box.n = 0
+
+    def hit():
+        box.n += 1
+
+    together(hit, hit)
+
+
+def test_a_private_attribute_is_checked():
+    class Lazy:
+        def __init__(self):
+            self.__value = None
+
+        def get(self):
+            if self.__value is None:
+                self.__value = 1
+
+    lazy = Lazy()
+    together(lazy.get, lazy.get)
+
+
+def test_a_compiled_function_is_made_once():
+    def njit(function):
+        return function
+
+    kernel = None
+
+    def get():
+        nonlocal kernel
+        if kernel is None:
+
+            @njit
+            def kernel(x):
+                return x + 1
+
+    together(get, get)
+
+
+# Each of these stores the default when it is first asked for it. A read that was
+# reported before that write would be followed by a write of the thread's own.
+def from_getattr():
+    class Client:
+        def __getattr__(self, name):
+            if name != "conn":
+                raise AttributeError(name)
+            self.conn = None
+            return None
+
+    return Client()
+
+
+def from_getattr_of_an_abstract_class():
+    class Client(abc.ABC):
+        def __getattr__(self, name):
+            if name != "conn":
+                raise AttributeError(name)
+            self.conn = None
+            return None
+
+    return Client()
+
+
+def from_getattribute():
+    class Client:
+        def __getattribute__(self, name):
+            if name == "conn" and name not in vars(self):
+                self.conn = None
+            return super().__getattribute__(name)
+
+    return Client()
+
+
+def from_a_descriptor():
+    class Default:
+        def __get__(self, owner, cls=None):
+            owner.conn = None
+            return None
+
+    class Client:
+        conn = Default()
+
+    return Client()
+
+
+def from_a_slot():
+    class Client:
+        __slots__ = ("conn",)
+
+        def __getattr__(self, name):
+            if name != "conn":
+                raise AttributeError(name)
+            self.conn = None
+            return None
+
+    return Client()
+
+
+def of_a_module():
+    module = types.ModuleType("settings")
+
+    def lazy(name):
+        if name != "conn":
+            raise AttributeError(name)
+        module.conn = None
+        return None
+
+    module.__getattr__ = lazy
+    return module
+
+
+def of_a_class():
+    class Default:
+        def __get__(self, owner, cls):
+            cls.conn = None
+            return None
+
+    class Client:
+        conn = Default()
+
+    return Client
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        from_getattr,
+        from_getattr_of_an_abstract_class,
+        from_getattribute,
+        from_a_descriptor,
+        from_a_slot,
+        of_a_module,
+        of_a_class,
+    ],
+)
+def test_a_default_that_a_getter_stores_is_checked(make):
+    client = make()
+
+    def connect():
+        if client.conn is None:
+            client.conn = object()
+
+    together(connect, connect)
+
+
+# One that a getter fails to provide counts as read too, whatever it raises.
+@pytest.mark.parametrize("error", [AttributeError, KeyError])
+def test_a_check_of_an_attribute_that_a_getter_fails_to_provide(error):
+    class Once:
+        def __getattr__(self, name):
+            raise error(name)
+
+        def run(self):
+            with contextlib.suppress(error):
+                if self.done:
+                    return
+            self.done = True
+
+    once = Once()
+    together(once.run, once.run)
+
+
+# frayed looks the method up on a dict, also when the dict has a say in that.
+class Settings(dict):
+    def __getattribute__(self, name):
+        return super().__getattribute__(name)
+
+
+def test_a_check_before_a_method_of_a_dict_that_looks_up_itself():
+    settings = Settings()
+
+    def fill():
+        if settings.get("k") is None:
+            settings["k"] = 1
+
+    together(fill, fill)
+
+
+def test_a_method_that_removes_from_a_dict_that_looks_up_itself():
+    settings = Settings(k=1)
+
+    def take():
+        if "k" in settings:
+            return settings.pop("k")
+
+    together(take, take)
+
+
+# The read fails, in exactly the run in which the check has gone wrong.
+def test_a_missing_item_that_is_gone_when_it_is_read():
+    class Strict(dict):
+        def __missing__(self, key):
+            raise KeyError(key)
+
+    data = Strict(k=1)
+    checked, gone = threading.Event(), threading.Event()
+
+    def take():
+        if "k" in data:
+            checked.set()
+            gone.wait()
+            with pytest.raises(KeyError):
+                data["k"]
+
+    def drop():
+        checked.wait()
+        del data["k"]
+        gone.set()
+
+    together(take, drop)
 """
 
 # Nothing can go wrong here.
 CORRECT = """
-import asyncio
+import asyncio, functools, types, weakref
 
 lock = threading.Lock()
 
@@ -838,6 +1129,481 @@ def test_a_delete_that_fails_stops_where_it_did():
     with pytest.raises(KeyError):
         delete()
     assert "first" not in globals() and second == 1
+
+
+# Reading is left to the program, which runs the code that gives a value once.
+def test_a_property_that_is_read_through_super_runs_once():
+    class Base:
+        asked = 0
+
+        @property
+        def total(self):
+            self.asked += 1
+            return 1
+
+        @total.setter
+        def total(self, value):
+            self.set_to = value
+
+    class Box(Base):
+        def grow(self):
+            self.total = super().total + 1
+
+    box = Box()
+    box.grow()
+    assert (box.asked, box.set_to) == (1, 2)
+
+
+def test_what_a_property_raises_through_super_reaches_the_program():
+    class Base:
+        failed = False
+
+        @property
+        def total(self):
+            if not self.failed:
+                self.failed = True
+                raise ConnectionError("not connected")
+            return 1
+
+    class Box(Base):
+        def ensure(self):
+            if super().total is None:
+                self.total = 0
+
+    with pytest.raises(ConnectionError):
+        Box().ensure()
+
+
+def test_a_read_through_super_keeps_nothing_alive():
+    class Base:
+        n = None
+
+    class Box(Base):
+        def fill(self):
+            if super().n is None:
+                self.n = 1
+
+    box = Box()
+    box.fill()
+    kept = weakref.ref(box)
+    del box
+    assert kept() is None
+
+
+def test_nothing_is_read_from_none():
+    def claim(job):
+        try:
+            if job.owner is None:
+                job.owner = 1
+        except AttributeError:
+            return "no job"
+
+    assert claim(None) == "no job"
+
+
+def around_another_thread(use, between):
+    # A thread uses twice, another one does `between`, and the first uses again.
+    used, done = threading.Event(), threading.Event()
+
+    def user():
+        use()
+        use()
+        used.set()
+        done.wait()
+        use()
+
+    thread = threading.Thread(target=user)
+    thread.start()
+    used.wait()
+    together(between)
+    done.set()
+    thread.join()
+
+
+# The value that code gives is read anew each time, so no read from an earlier time
+# that the lock was held has a say in the write.
+def test_a_cached_property_is_deleted_under_the_lock():
+    class Catalog:
+        @functools.cached_property
+        def total(self):
+            return 10
+
+        def add(self):
+            with lock:
+                total = self.total
+                self.total = total + 1
+
+        def invalidate(self):
+            with lock:
+                del self.total
+
+    catalog = Catalog()
+    around_another_thread(catalog.add, catalog.invalidate)
+    assert catalog.total == 11
+
+
+def test_a_default_of_getattr_is_deleted_under_the_lock():
+    class Client:
+        def __getattr__(self, name):
+            if name == "conn":
+                return None
+            raise AttributeError(name)
+
+        def connect(self):
+            with lock:
+                if self.conn is None:
+                    self.conn = 1
+
+        def close(self):
+            with lock:
+                if "conn" in vars(self):
+                    del self.conn
+
+    client = Client()
+    around_another_thread(client.connect, client.close)
+    assert client.conn == 1
+
+
+@pytest.mark.parametrize("augmented", [False, True])
+def test_a_missing_item_waits_for_the_thread_that_stores_it(augmented):
+    class Results(dict):
+        def __missing__(self, key):
+            self.asked.set()
+            self.thread.join()
+            return dict.__getitem__(self, key)
+
+    results = Results()
+    results.asked = threading.Event()
+
+    def compute():
+        # Not before the read has missed it.
+        results.asked.wait()
+        results["k"] = -1
+
+    def use():
+        if augmented:
+            results["k"] += 1
+        else:
+            value = results["k"]
+            results["k"] = value + 1
+
+    results.thread = threading.Thread(target=compute)
+    results.thread.start()
+    use()
+    assert results["k"] == 0
+
+
+def test_a_private_name_can_be_a_property():
+    class Counter:
+        def __init__(self):
+            self.local = threading.local()
+
+        @property
+        def __n(self):
+            return getattr(self.local, "n", 0)
+
+        @__n.setter
+        def __n(self, value):
+            self.local.n = value
+
+        def hit(self):
+            self.__n += 1
+
+    counter = Counter()
+    together(counter.hit, counter.hit)
+
+
+def test_a_dict_with_methods_of_its_own_is_left_to_them():
+    class PerThread(dict):
+        def __init__(self):
+            self.local = threading.local()
+
+        def __getitem__(self, key):
+            return self.local.__dict__[key]
+
+        def __setitem__(self, key, value):
+            self.local.__dict__[key] = value
+
+        def __contains__(self, key):
+            return key in self.local.__dict__
+
+    data = PerThread()
+
+    def hit():
+        if "n" not in data:
+            data["n"] = 0
+        data["n"] += 1
+
+    together(hit, hit)
+
+
+def test_a_method_of_another_dict_on_the_object_is_not_its_own():
+    class Cache(dict):
+        pass
+
+    shared = {"k": 1}
+    cache = Cache()
+    cache.pop = shared.pop
+
+    def fill():
+        if "k" not in cache:
+            cache["k"] = 1
+
+    def forget():
+        cache.pop("k", None)
+
+    together(fill, forget)
+
+
+def test_a_test_can_spy_on_a_method_of_a_dict():
+    class Cache(dict):
+        pass
+
+    cache, asked = Cache(), []
+    cache.pop = lambda *args: asked.append(args)
+    cache.pop("k", None)
+    assert asked == [("k", None)]
+
+
+# What fails writes nothing. Each of these comes before the check that would otherwise
+# be paired with it.
+def test_a_delete_of_an_attribute_that_fails_writes_nothing():
+    class Client:
+        connection = None
+
+        def connect(self):
+            if self.connection is None:
+                self.connection = 1
+
+        def close(self):
+            try:
+                del self.connection
+            except AttributeError:
+                pass
+
+    client = Client()
+    together(client.close, client.connect, pause=0.01)
+
+
+def test_a_delete_of_an_item_that_fails_writes_nothing():
+    table = {}
+
+    def fill():
+        if "k" not in table:
+            table["k"] = 0
+
+    def drop():
+        try:
+            del table["k"]
+        except KeyError:
+            pass
+
+    together(drop, fill, pause=0.01)
+
+
+def test_a_write_of_an_item_that_fails_writes_nothing():
+    class Key:
+        closed = False
+
+        def __hash__(self):
+            if self.closed:
+                raise TypeError("closed")
+            return 1
+
+    table, key = {}, Key()
+
+    def fill():
+        if key not in table:
+            table[key] = 0
+
+    def put():
+        key.closed = True
+        try:
+            table[key] = 1
+        except TypeError:
+            pass
+        key.closed = False
+
+    together(put, fill, pause=0.01)
+
+
+# Like an array, whose comparison has no truth.
+def test_a_value_is_not_compared_to_tell_that_it_was_kept():
+    class Vector:
+        def __init__(self, x):
+            self.x = x
+
+        def __add__(self, other):
+            return Vector(self.x + other.x)
+
+        def __eq__(self, other):
+            raise ValueError("the truth value of a vector is ambiguous")
+
+        __hash__ = object.__hash__
+
+    class Ball:
+        place = Vector(0)
+
+    ball, places = Ball(), {"ball": Vector(0)}
+    ball.place += Vector(1)
+    places["ball"] += Vector(1)
+    assert ball.place.x == places["ball"].x == 1
+
+
+# Each of these waits for a thread that was running before, which stores the value. A
+# read that was reported before the wait would come before that write.
+def loaded_by_a_thread(load):
+    \"\"\"Return a wait for a thread that runs `load` once somebody waits for it.\"\"\"
+    asked = threading.Event()
+
+    def loader():
+        asked.wait()
+        load()
+
+    thread = threading.Thread(target=loader)
+    thread.start()
+
+    def wait():
+        asked.set()
+        thread.join()
+
+    return wait
+
+
+def from_getattr():
+    class Report:
+        def __getattr__(self, name):
+            if name != "rows":
+                raise AttributeError(name)
+            wait()
+            return vars(self)[name]
+
+    def load():
+        report.rows = 5
+
+    report = Report()
+    wait = loaded_by_a_thread(load)
+    return report
+
+
+def from_getattribute():
+    class Report:
+        def __getattribute__(self, name):
+            if name == "rows":
+                wait()
+            return super().__getattribute__(name)
+
+    def load():
+        report.rows = 5
+
+    report = Report()
+    wait = loaded_by_a_thread(load)
+    return report
+
+
+def from_a_descriptor():
+    class Loaded:
+        def __get__(self, owner, cls=None):
+            wait()
+            return vars(owner)["rows"]
+
+    class Report:
+        rows = Loaded()
+
+    def load():
+        report.rows = 5
+
+    report = Report()
+    wait = loaded_by_a_thread(load)
+    return report
+
+
+def from_a_slot():
+    class Report:
+        __slots__ = ("rows",)
+
+        def __getattr__(self, name):
+            if name != "rows":
+                raise AttributeError(name)
+            wait()
+            return object.__getattribute__(self, name)
+
+    def load():
+        report.rows = 5
+
+    report = Report()
+    wait = loaded_by_a_thread(load)
+    return report
+
+
+def of_a_module():
+    module = types.ModuleType("report")
+
+    def lazy(name):
+        if name != "rows":
+            raise AttributeError(name)
+        wait()
+        return vars(module)[name]
+
+    def load():
+        module.rows = 5
+
+    module.__getattr__ = lazy
+    wait = loaded_by_a_thread(load)
+    return module
+
+
+def of_a_class():
+    class Loaded:
+        def __get__(self, owner, cls):
+            wait()
+            return vars(cls)["rows"]
+
+    class Report:
+        rows = Loaded()
+
+    def load():
+        Report.rows = 5
+
+    wait = loaded_by_a_thread(load)
+    return Report
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        from_getattr,
+        from_getattribute,
+        from_a_descriptor,
+        from_a_slot,
+        of_a_module,
+        of_a_class,
+    ],
+)
+def test_a_getter_that_waits_for_a_running_thread_is_quiet(make):
+    report = make()
+    rows = report.rows
+    report.rows = rows * 2
+    assert report.rows == 10
+
+
+def test_a_method_is_looked_up_once_on_a_dict_that_looks_up_itself():
+    asked = []
+
+    class Settings(dict):
+        def __getattribute__(self, name):
+            asked.append(name)
+            return super().__getattribute__(name)
+
+    settings = Settings(k=1)
+    assert settings.pop("k") == 1
+    assert settings.get("k") is None
+    assert asked == ["pop", "get"]
+    # A function that the test put there in place of the method is looked up once too.
+    calls = []
+    settings.pop = calls.append
+    settings.pop("x")
+    assert (asked[2:], calls) == (["pop"], ["x"])
 """
 
 
@@ -860,11 +1626,34 @@ def test_what_is_racy_is_reported(pytester: pytest.Pytester) -> None:
     # A test that passes is a race that was missed. Its name says which.
     outcomes = result.parseoutcomes()
     assert not outcomes.get("passed"), result.stdout.str()
-    assert outcomes["failed"] == 20
+    assert outcomes["failed"] == 40
     result.stdout.no_fnmatch_line("*incomplete*")
+
+
+def test_a_read_that_is_part_of_another_read_is_seen(
+    pytester: pytest.Pytester,
+) -> None:
+    program = """
+    def test_advance():
+        class Ring:
+            def __init__(self):
+                self.links = {"a": "b", "b": "a"}
+                self.head = "a"
+
+            def advance(self):
+                if self.head in self.links:
+                    self.head = self.links[self.head]
+
+        ring = Ring()
+        together(ring.advance, ring.advance)
+    """
+    result = run(pytester, program)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on *Ring.head"])
 
 
 def test_what_is_correct_is_quiet(pytester: pytest.Pytester) -> None:
     result = run(pytester, CORRECT)
-    result.assert_outcomes(passed=32)
+    result.assert_outcomes(passed=55)
     result.stdout.fnmatch_lines(["0 race(s) found, 1 module(s) analysed"])
+    result.stdout.no_fnmatch_line("*incomplete*")

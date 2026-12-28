@@ -1,7 +1,9 @@
 """Replaces tracked accesses in a module with calls to the helpers in `runtime`.
 
-Attributes and items are reached through a helper object. Variables stay what they are:
-a read is passed through a helper, and a write is followed by a call that reports it.
+A read stays the program's own: the owner of an attribute or item is passed through a
+helper that reports it. A write goes to what a helper gives for the owner, so that the
+helper can report it, and so does the call of a method. Variables stay what they are: a
+read is passed through a helper, and a write is followed by a call that reports it.
 Writes that run while the module is imported are left alone. The import lock orders them
 before every use, and frayed doesn't see that lock.
 """
@@ -9,6 +11,7 @@ before every use, and frayed doesn't see that lock.
 import ast
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from types import CodeType
 from typing import Any, cast
 
 from frayed import runtime
@@ -19,13 +22,17 @@ from frayed.rewrite.sequences import Scope, find_sequences, item_key
 from frayed.rewrite.sites import Site
 from frayed.runtime import (
     ASSIGNED,
+    ATTRIBUTE,
     CONTAINS,
     DELETED,
+    GETITEM,
     HELD,
     ITEM,
     METHOD,
-    PLACE,
     READ,
+    SEEN,
+    SEEN_IN,
+    SEEN_ITEM,
     UPDATED,
     WRITTEN,
 )
@@ -34,6 +41,18 @@ UNUSED = -1
 
 # The dict methods that write.
 WRITING = frozenset({"clear", "pop", "popitem", "setdefault", "update"})
+
+# Decorators that compile a function or class from its bytecode, which then can't call
+# frayed's helpers. These are numba's, and other libraries use some of the names.
+COMPILING = frozenset(
+    "cfunc generated_jit guvectorize jit jitclass njit stencil".split()
+)
+# Also numba's, under names that are used for what compiles nothing as well, such as
+# numpy's `vectorize` and `typing.overload`. So the file has to import them from numba.
+COMPILING_IN_NUMBA = frozenset(
+    "intrinsic overload overload_attribute overload_classmethod overload_method"
+    " register_jitable vectorize".split()
+)
 
 # Nodes that have a line.
 type Located = ast.expr | ast.stmt | ast.alias | ast.pattern | ast.excepthandler
@@ -64,6 +83,78 @@ def rewrite(
         assert_rewriter(tree)
         _rewrite_the_asserts(tree, file, transformer.later)
     return transformer.sequences
+
+
+# Stands in the code for a helper until it is compiled. No source has a NUL in a name.
+_PLACEHOLDERS = {f"\0{name}": helper for name, helper in runtime.HELPERS.items()}
+
+
+def compile_rewritten(tree: ast.Module, file: str) -> CodeType:
+    """Compile what `rewrite` made, with the helpers as constants of the code.
+
+    Not as names that the code looks up: a module has no names but its own, a class
+    body can be given any namespace, and a function can be run with other globals or
+    sent to another process, as cloudpickle does.
+    """
+    _Placeholders().visit(tree)
+    return _bind(compile(tree, file, "exec", dont_inherit=True))
+
+
+class _Placeholders(ast.NodeTransformer):
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if node.id not in runtime.HELPERS:
+            return node
+        # Calling a plain string draws a warning, so two are added, which is folded
+        # into one later. A choice between two values is folded too, but 3.14 then
+        # borrows no references in the rest of the function, and a reference count that
+        # a program looks at is one higher.
+        parts = ast.Constant("\0"), ast.Constant(node.id)
+        for part in parts:
+            ast.copy_location(part, node)
+        return ast.copy_location(ast.BinOp(parts[0], ast.Add(), parts[1]), node)
+
+
+def _bind(code: CodeType) -> CodeType:
+    return code.replace(co_consts=tuple(map(_constant, code.co_consts)))
+
+
+def _constant(value: object) -> object:
+    if type(value) is CodeType:
+        return _bind(value)
+    if type(value) is str:
+        return _PLACEHOLDERS.get(value, value)
+    return value
+
+
+def _imported(tree: ast.Module) -> dict[str, set[str]]:
+    """What each imported name is where it comes from.
+
+    After `from numba import njit as fast`, `fast` is `numba.njit`.
+    """
+    found: dict[str, set[str]] = {}
+    for part in ast.walk(tree):
+        match part:
+            case ast.Import(names=aliases):
+                for alias in aliases:
+                    top = alias.name.partition(".")[0]
+                    source = alias.name if alias.asname else top
+                    found.setdefault(alias.asname or top, set()).add(source)
+            case ast.ImportFrom(module=module, names=aliases):
+                for alias in aliases:
+                    # A star import can bring in any of numba's decorators.
+                    star = alias.name == "*"
+                    for name in COMPILING_IN_NUMBA if star else (alias.name,):
+                        source = f"{module}.{name}" if module else name
+                        found.setdefault(alias.asname or name, set()).add(source)
+    return found
+
+
+def _compiles(origin: str) -> bool:
+    """Whether the decorator that comes from `origin` compiles what it decorates."""
+    source, _, name = origin.rpartition(".")
+    if name in COMPILING_IN_NUMBA:
+        return source.partition(".")[0] == "numba"
+    return name in COMPILING
 
 
 def _position(node: ast.AST) -> Position:
@@ -158,6 +249,7 @@ class _Transformer(ast.NodeTransformer):
         # The reads that belong to a sequence.
         self.read_sites: dict[ast.expr, int] = {}
         self.scopes = scopes.analyse(tree)
+        self.imported = _imported(tree)
         self.current = self.scopes[tree]
         # The variables that only the current function has, at the statement visited.
         self.unshared: set[str] = set()
@@ -235,6 +327,9 @@ class _Transformer(ast.NodeTransformer):
         # Decorators, default values and base classes run where the statement is.
         body, node.body = node.body, []
         self.generic_visit(node)
+        if self.compiled(node):
+            node.body = body
+            return [node, *self.written(node, node.name)]
         outer = self.current, self.unshared
         self.frames.append(frame)
         self.current = self.scopes[node]
@@ -250,6 +345,28 @@ class _Transformer(ast.NodeTransformer):
         self.frames.pop()
         self.current, self.unshared = outer
         return [node, *self.written(node, node.name)]
+
+    def compiled(
+        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> bool:
+        """Whether a known decorator compiles the body of `node`."""
+        return any(
+            _compiles(origin)
+            for decorator in node.decorator_list
+            for origin in self.origins(
+                decorator.func if isinstance(decorator, ast.Call) else decorator
+            )
+        )
+
+    def origins(self, node: ast.expr) -> set[str]:
+        """What `node` can name, as far as the imports of the file tell."""
+        match node:
+            case ast.Name(id=name):
+                return self.imported.get(name, {name})
+            case ast.Attribute(value=owner, attr=name):
+                return {f"{origin}.{name}" for origin in self.origins(owner) or {""}}
+            case _:
+                return set()
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
         return self.within(node)
@@ -505,8 +622,33 @@ class _Transformer(ast.NodeTransformer):
             if read is None:
                 self.generic_visit(node)
                 return node
-            return self.place(node, self.end(node, read), UNUSED)
+            return self.see(node, self.end(node, read))
         return self.place(node, UNUSED, self.end(node, self.site(node)))
+
+    def see(self, node: ast.Attribute | ast.Subscript, read: int) -> ast.expr:
+        """A read that can start a sequence: reported, then done as before."""
+        self.generic_visit(node)
+        name = self.current.mangle(node.attr) if isinstance(node, ast.Attribute) else ""
+
+        def build(access: ast.Attribute | ast.Subscript) -> ast.expr:
+            new: ast.expr
+            if isinstance(access, ast.Attribute):
+                owner = self.call(
+                    SEEN, access, access.value, ast.Constant(name), ast.Constant(read)
+                )
+                new = ast.Attribute(owner, access.attr, access.ctx)
+            else:
+                parts = self.call(
+                    SEEN_ITEM, access, access.value, access.slice, ast.Constant(read)
+                )
+                new = self.call(GETITEM, access, self.starred(parts))
+            return ast.copy_location(new, access)
+
+        return self.replace(node, build)
+
+    @staticmethod
+    def starred(parts: ast.expr) -> ast.expr:
+        return ast.copy_location(ast.Starred(parts, ast.Load()), parts)
 
     def visit_Compare(self, node: ast.Compare) -> ast.expr:
         read = self.read_sites.get(node)
@@ -516,9 +658,10 @@ class _Transformer(ast.NodeTransformer):
         return self.replace(node, lambda compare: self.contains(compare, read))
 
     def contains(self, node: ast.Compare, read: int) -> ast.expr:
-        call: ast.expr = self.call(
-            CONTAINS, node, node.left, node.comparators[0], ast.Constant(read)
+        parts = self.call(
+            SEEN_IN, node, node.left, node.comparators[0], ast.Constant(read)
         )
+        call: ast.expr = self.call(CONTAINS, node, self.starred(parts))
         if isinstance(node.ops[0], ast.NotIn):
             call = ast.copy_location(ast.UnaryOp(ast.Not(), call), node)
         return call
@@ -535,14 +678,28 @@ class _Transformer(ast.NodeTransformer):
             site = self.end(node, self.site(node))
         self.generic_visit(node)
         if site is not None and isinstance(function, ast.Attribute):
+            self.on_the_line_of(node, function)
             name, at = function.attr, site
             node.func = self.replace(
-                function,
-                lambda method: self.call(
-                    METHOD, method, method.value, ast.Constant(name), ast.Constant(at)
-                ),
+                function, lambda method: self.looked_up(method, name, at)
             )
         return node
+
+    def looked_up(self, method: ast.expr, name: str, site: int) -> ast.expr:
+        """`owner.name` of a call, still looked up by the program's own code."""
+        assert isinstance(method, ast.Attribute)
+        owner = self.call(
+            METHOD, method, method.value, ast.Constant(name), ast.Constant(site)
+        )
+        return ast.copy_location(ast.Attribute(owner, method.attr, method.ctx), method)
+
+    @staticmethod
+    def on_the_line_of(node: ast.Call, method: ast.Attribute) -> None:
+        """Python gives a call of a method the line of the method's name, not the one
+        that the call starts on. The call that replaces it should fail on the same."""
+        end, column = method.end_lineno, method.end_col_offset
+        if end is not None and column is not None and end != node.lineno:
+            node.lineno, node.col_offset = end, max(column - len(method.attr), 0)
 
     def under_construction(self, node: ast.Attribute) -> bool:
         """Whether this sets an attribute of `self` in `__init__`.
@@ -562,26 +719,28 @@ class _Transformer(ast.NodeTransformer):
         write: int,
         kept: int = UNUSED,
     ) -> ast.expr:
+        """An access that writes. The helper gives it what to write to."""
         self.generic_visit(node)
         name = self.current.mangle(node.attr) if isinstance(node, ast.Attribute) else ""
+        sites = [ast.Constant(read), ast.Constant(write)]
+        if kept != UNUSED:
+            sites.append(ast.Constant(kept))
 
         def build(access: ast.Attribute | ast.Subscript) -> ast.expr:
-            helper, key = (
-                (PLACE, ast.Constant(name))
-                if isinstance(access, ast.Attribute)
-                else (ITEM, access.slice)
-            )
-            call = self.call(
-                helper,
-                access,
-                access.value,
-                key,
-                ast.Constant(read),
-                ast.Constant(write),
-            )
-            if kept != UNUSED:
-                call.args.append(ast.copy_location(ast.Constant(kept), access))
-            return ast.copy_location(ast.Attribute(call, "value", access.ctx), access)
+            new: ast.expr
+            if isinstance(access, ast.Attribute):
+                owner = self.call(
+                    ATTRIBUTE, access, access.value, ast.Constant(name), *sites
+                )
+                new = ast.Attribute(owner, access.attr, access.ctx)
+            else:
+                deletes = isinstance(access.ctx, ast.Del)
+                method = "__delitem__" if deletes else "__setitem__"
+                owner = self.call(
+                    ITEM, access, access.value, ast.Constant(method), *sites
+                )
+                new = ast.Subscript(owner, access.slice, access.ctx)
+            return ast.copy_location(new, access)
 
         return self.replace(node, build)
 

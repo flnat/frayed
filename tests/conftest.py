@@ -1,11 +1,30 @@
 from collections.abc import Callable
 from textwrap import dedent
+from typing import Any
 
 import pytest
+
+from frayed import runtime
 
 pytest_plugins = ["pytester"]
 
 type Run = Callable[..., pytest.RunResult]
+
+
+# Built in and no `OSError`: only how it was raised tells that it isn't frayed's.
+class TimedOut(Exception):
+    pass
+
+
+TimedOut.__module__ = "builtins"
+
+
+def as_frayed(source: str) -> dict[str, Any]:
+    """Run `source` as if it were frayed's own code, to make faults that are its own."""
+    names: dict[str, Any] = {}
+    exec(compile(source, runtime.__file__, "exec"), names)
+    return names
+
 
 THREADS = '''
 import threading, time
@@ -23,10 +42,18 @@ def together(*targets, pause=0):
 
 @pytest.fixture
 def run(pytester: pytest.Pytester) -> Run:
-    """Run a test file against a module `app`, in a process of its own."""
+    """Run a test file against a module `app`, in a process of its own.
+
+    A run in which frayed did not start, or missed something, fails the test unless
+    that is what the test is about.
+    """
 
     def run(
-        app: str, test: str, *options: str, frayed: bool = True
+        app: str,
+        test: str,
+        *options: str,
+        frayed: bool = True,
+        incomplete: bool = False,
     ) -> pytest.RunResult:
         files = {
             "app": dedent(app),
@@ -34,6 +61,9 @@ def run(pytester: pytest.Pytester) -> Run:
         }
         pytester.makepyfile(**files)
         flags = ["--frayed"] if frayed else []
-        return pytester.runpytest_subprocess("-p", "no:xdist", *flags, *options)
+        result = pytester.runpytest_subprocess("-p", "no:xdist", *flags, *options)
+        if not incomplete:
+            result.stdout.no_fnmatch_line("*The analysis is incomplete*")
+        return result
 
     return run

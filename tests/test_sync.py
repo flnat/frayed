@@ -486,7 +486,7 @@ def test_own_fault_in_a_patch_does_not_change_results(
         assert app.use() == "used"
         assert {expected!r} <= faulted, {expected!r} - faulted
     """
-    result = run(USES, dedent(test))
+    result = run(USES, dedent(test), incomplete=True)
     result.assert_outcomes(passed=1)
     result.stdout.fnmatch_lines(["The analysis is incomplete: *", "*injected*"])
 
@@ -1920,7 +1920,7 @@ def test_own_fault_beside_an_event_does_not_change_results(
         assert app.use() == "used"
         assert faulted == {"tracked_init", "__new__", "_observe"}, faulted
     """
-    result = run(USES, dedent(test))
+    result = run(USES, dedent(test), incomplete=True)
     result.assert_outcomes(passed=1)
     result.stdout.fnmatch_lines(["The analysis is incomplete: *", "*injected*"])
 

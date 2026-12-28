@@ -5,6 +5,7 @@ and never raised. What isn't frayed's own, such as the exception of a signal han
 goes on as it would without frayed.
 """
 
+import operator
 import signal
 import sys
 import traceback
@@ -13,6 +14,7 @@ from _thread import _local
 from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from types import (
+    BuiltinMethodType,
     CodeType,
     FrameType,
     FunctionType,
@@ -22,18 +24,44 @@ from types import (
     ModuleType,
     WrapperDescriptorType,
 )
-from typing import Any
+from typing import Any, cast
 
 from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key, Weak
 
 _core: Core | None = None
 _faults: list[str] = []
 
+# What frayed calls while the program runs, as it was when frayed was imported. A test
+# can replace any of these, and its stand-in would then be called from here.
+_exception = sys.exception
+_format_exc = traceback.format_exc
+_getframe = sys._getframe
+_getsignal = signal.getsignal
+_valid_signals = signal.valid_signals
+_weak = weakref.ref
 
-def activate(core: Core) -> None:
-    global _core
-    _faults.clear()
-    _core = core
+
+def activate(core: Core) -> Callable[[], None]:
+    """Send events to `core` from now on. Returns what puts it back as it was.
+
+    A run can start inside another one, as with `pytest.main` in a test.
+    """
+    global _core, _faults
+    before = _core, _faults
+    _core, _faults = core, []
+
+    def restore() -> None:
+        global _core, _faults
+        _core, _faults = before
+        # It wasn't told what has put threads in order in the meantime, so it forgets
+        # what it knows.
+        if _core is not None:
+            try:
+                _core.end_test()
+            except Exception:
+                record_fault()
+
+    return restore
 
 
 def active() -> bool:
@@ -63,7 +91,7 @@ def describe_fault() -> str:
     """
     _reraise_foreign()
     try:
-        return traceback.format_exc()
+        return _format_exc()
     except Exception:
         _reraise_foreign()
         # The program may have replaced a builtin that describing an error needs.
@@ -71,11 +99,16 @@ def describe_fault() -> str:
 
 
 def _reraise_foreign() -> None:
-    error = sys.exception()
+    error = _exception()
     if error is not None:
         # What frayed can fail with is built in. Another thread can send any class into
-        # this one, and that leaves no frame behind.
-        if type(error).__module__ != "builtins" or _from_a_signal_handler(error):
+        # this one, and that leaves no frame behind. An `OSError`, such as
+        # `TimeoutError`, is never frayed's, which reads no more than Python would.
+        if (
+            type(error).__module__ != "builtins"
+            or isinstance(error, OSError)
+            or _from_a_signal_handler(error)
+        ):
             raise
 
 
@@ -106,8 +139,8 @@ def _from_a_signal_handler(error: BaseException) -> bool:
 def _handler_codes() -> list[CodeType]:
     """The code of each signal handler that is registered and is a function."""
     codes = []
-    for number in signal.valid_signals():
-        handler: object = signal.getsignal(number)
+    for number in _valid_signals():
+        handler: object = _getsignal(number)
         if type(handler) is MethodType:
             handler = handler.__func__
         if type(handler) is FunctionType:
@@ -161,91 +194,184 @@ def received(channel: Channel | None, start: bool = False) -> None:
             record_fault()
 
 
-def _is_plain(owner: object, name: str) -> bool:
-    """Whether `name` is stored on `owner` itself.
+# A class is read through these, so that no metaclass runs code of the program.
+_bases = type.__dict__["__mro__"].__get__
+_namespace = type.__dict__["__dict__"].__get__
+_class_name = type.__dict__["__name__"].__get__
+_ABSENT = object()
 
-    Thread-local objects, proxies and properties can lead to a different object in
-    every thread, so their accesses are left out.
-    """
-    cls = type(owner)
-    if cls.__setattr__ not in (object.__setattr__, type.__setattr__):
-        return False
-    if issubclass(cls, _local):
-        return False
-    for base in cls.__mro__:
-        if name in base.__dict__:
-            found = base.__dict__[name]
-            return type(found) is MemberDescriptorType or not hasattr(
-                type(found), "__set__"
-            )
-    return True
+
+def _class_attribute(cls: type, name: str) -> object:
+    """What `name` is in `cls` or one of its bases, or `_ABSENT`."""
+    for base in _bases(cls):
+        # In one step: another thread can remove the attribute at any time.
+        found = _namespace(base).get(name, _ABSENT)
+        if found is not _ABSENT:
+            return found
+    return _ABSENT
 
 
 _module_dict = vars(ModuleType)["__dict__"].__get__
+_ELSEWHERE = object()
 
 
-class Place:
-    """Stands in for one attribute: `x.n` becomes `Place(x, "n", ...).value`.
+def _plain_in(owner: object, name: str) -> object:
+    """What the class of `owner` has as `name`, where `owner.name` is stored on `owner`.
 
-    Python then evaluates everything around it in its usual order, whether the
-    attribute is read, assigned, updated, deleted, or a loop target.
+    That can be `_ABSENT` or a slot. `_ELSEWHERE` if it isn't stored there:
+    thread-local objects, proxies and properties can lead to a different object in
+    every thread, so their accesses are left out. So is what is read through `super`,
+    which stores nothing: the core would only keep its object alive.
     """
+    cls = type(owner)
+    # Through the cache that Python looks up a type's attributes with, so that a class
+    # with many bases costs no more. No code of a metaclass runs for this.
+    stored = type.__getattribute__(cls, "__setattr__")
+    if stored is not object.__setattr__ and stored is not type.__setattr__:
+        return _ELSEWHERE
+    if issubclass(cls, (_local, super)):
+        return _ELSEWHERE
+    found = _class_attribute(cls, name)
+    if found is _ABSENT or type(found) is MemberDescriptorType:
+        return found
+    if _class_attribute(type(found), "__set__") is _ABSENT:
+        return found
+    return _ELSEWHERE
 
-    __slots__ = ("_kept", "_name", "_owner", "_read", "_seen", "_write")
 
-    def __init__(
-        self, owner: object, name: str, read: int, write: int, kept: int = -1
-    ) -> None:
-        self._owner = owner
-        self._name = name
-        self._read = read
-        self._write = write
-        # The site of a write that stores what was read, in an augmented assignment.
-        self._kept = kept
+def _is_plain(owner: object, name: str) -> bool:
+    """Whether `name` is stored on `owner` itself."""
+    return _plain_in(owner, name) is not _ELSEWHERE
 
-    @property
-    def value(self) -> object:
+
+def _given_by_code(owner: object, name: str, found: object) -> bool:
+    """Whether code of the program can provide `owner.name`, where `found` is what
+    `_plain_in` returned.
+
+    Such code can wait for the thread that stores the value, or store it itself. A read
+    that was reported before it would then come before that write.
+    """
+    cls = type(owner)
+    if type(type.__getattribute__(cls, "__getattribute__")) is FunctionType:
+        return True
+    if issubclass(cls, ModuleType):
+        if "__getattr__" in _module_dict(owner):
+            return True
+    elif issubclass(cls, type):
+        # `found` is what the metaclass has. The class and its bases come first.
+        own = _class_attribute(cast(type, owner), name)
+        found = found if own is _ABSENT else own
+    if found is not _ABSENT and type(found) is not MemberDescriptorType:
+        return type(_class_attribute(type(found), "__get__")) is FunctionType
+    # Nothing in the class, or a slot, which can be empty: `__getattr__` is then asked.
+    if type(cls) is type:
+        # Through the cache, and without an exception where there is none.
+        return type(getattr(cls, "__getattr__", None)) is FunctionType
+    return type(_class_attribute(cls, "__getattr__")) is FunctionType
+
+
+# Accesses. A read that can start a sequence is reported first and then done by the
+# program's own code, unless code of the program can provide the value: that read goes
+# through a stand-in, which reports it once it is done. For a write, the program's own
+# code gets an object to write to: the owner itself where the write can run code of the
+# program, or else a stand-in that reports the write once it has worked. So a warning,
+# a traceback or `sys._getframe` in code of the program name the user's line, except for
+# what runs inside a stand-in: there frayed is the caller.
+#
+# Rewritten code can still run while Python shuts down, when the names in this module
+# are None. So what it calls looks at `_core` before anything else here, and finds that
+# there is nothing to do.
+
+
+def _attribute_read(owner: object, name: str, site: int) -> None:
+    core = _core
+    if core is not None and site >= 0:
+        try:
+            core.on_read(owner, name, site)
+        except Exception:
+            record_fault()
+
+
+def _attribute_written(owner: object, name: str, site: int, effect: Effect) -> None:
+    core = _core
+    if core is not None:
+        try:
+            core.on_write(owner, name, site, effect)
+        except Exception:
+            record_fault()
+
+
+def seen(owner: Any, name: str, site: int) -> Any:
+    """Stands in for `owner` in `owner.name`, a read that can start a sequence."""
+    if _core is not None:
+        try:
+            found = _plain_in(owner, name)
+            if found is _ELSEWHERE:
+                _untracked_read(site)
+            elif _given_by_code(owner, name, found):
+                return _Attribute((owner, site, -1, -1, []))
+            else:
+                _attribute_read(owner, name, site)
+        except Exception:
+            record_fault()
+    return owner
+
+
+# An augmented assignment can write the very object that it read, as `+=` on a list
+# does. It is reported as `Effect.SAME`, at a site of its own, `kept`. The stand-ins
+# hold what was read in `held` to tell.
+
+
+class _Attribute(tuple[Any, int, int, int, list[object]]):
+    """Stands in for an object while an attribute that is stored on it is written, or
+    while code of the program provides it."""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str) -> Any:
+        # The read of an augmented assignment, or one that code of the program provides.
         __tracebackhide__ = True
-        value = getattr(self._owner, self._name)
-        if self._kept >= 0:
-            self._seen: object = value
-        core = _core
-        if core is not None:
-            try:
-                if _is_plain(self._owner, self._name):
-                    core.on_read(self._owner, self._name, self._read)
-                else:
-                    core.on_untracked_read(self._read)
-            except Exception:
-                record_fault()
+        owner, read, _, kept, held = self
+        try:
+            value = getattr(owner, name)
+        finally:
+            # Also where it fails: one that isn't there counts as read too.
+            _attribute_read(owner, name, read)
+        if kept >= 0:
+            held.append(value)
         return value
 
-    @value.setter
-    def value(self, value: object) -> None:
+    def __setattr__(self, name: str, value: object) -> None:
         __tracebackhide__ = True
-        setattr(self._owner, self._name, value)
-        if self._kept >= 0 and value is self._seen:
-            self._written(self._kept, Effect.SAME)
-        else:
-            self._written(self._write)
+        owner, _, write, kept, held = self
+        setattr(owner, name, value)
+        effect = Effect.SET
+        if held and value is held[0]:
+            write, effect = kept, Effect.SAME
+        _attribute_written(owner, name, write, effect)
 
-    @value.deleter
-    def value(self) -> None:
+    def __delattr__(self, name: str) -> None:
         __tracebackhide__ = True
-        delattr(self._owner, self._name)
-        self._written(self._write, Effect.REMOVE)
-
-    def _written(self, site: int, effect: Effect = Effect.SET) -> None:
-        core = _core
-        if core is not None:
-            try:
-                if _is_plain(self._owner, self._name):
-                    core.on_write(self._owner, self._name, site, effect)
-            except Exception:
-                record_fault()
+        owner, _, write, _, _ = self
+        delattr(owner, name)
+        _attribute_written(owner, name, write, Effect.REMOVE)
 
 
-_BY_VALUE = frozenset({str, bytes, int, bool, float, type(None)})
+def attribute(owner: Any, name: str, read: int, write: int, kept: int = -1) -> Any:
+    """Stands in for `owner` where `owner.name` is assigned, updated or deleted."""
+    if _core is not None:
+        try:
+            if _is_plain(owner, name):
+                return _Attribute((owner, read, write, kept, []))
+        except Exception:
+            record_fault()
+        # The read of an augmented assignment is now left to the program.
+        _untracked_read(read)
+    return owner
+
+
+# By address, because a metaclass decides how its classes compare.
+_BY_VALUE = frozenset(map(id, (str, bytes, int, bool, float, type(None))))
 
 
 class _Identity:
@@ -255,7 +381,7 @@ class _Identity:
 
     def __init__(self, key: object, get: Callable[[], object]) -> None:
         self._address = id(key)
-        self._type = type(key).__name__
+        self._type = _class_name(type(key))
         self._get = get
 
     def __hash__(self) -> int:
@@ -276,12 +402,12 @@ class _WeakIdentity(_Identity, Weak):
 
 
 def _by_value(key: object) -> Key:
-    if type(key) in _BY_VALUE:
+    if id(type(key)) in _BY_VALUE:
         return key
     if type(key) is tuple:
         return tuple([_by_value(part) for part in key])
     try:
-        return _WeakIdentity(key, weakref.ref(key))
+        return _WeakIdentity(key, _weak(key))
     except TypeError:
         return _Identity(key, lambda: key)
 
@@ -292,7 +418,11 @@ def _is_builtin(owner: object, method: str) -> bool:
     Other containers can keep their items anywhere. If their code is analysed, the
     places it uses are tracked themselves.
     """
-    return issubclass(type(owner), dict) and type(getattr(type(owner), method)) in (
+    cls = type(owner)
+    # Nobody can replace a method of `dict` itself, so nothing is looked up for it.
+    if cls is dict:
+        return True
+    return issubclass(cls, dict) and type(_class_attribute(cls, method)) in (
         MethodDescriptorType,
         WrapperDescriptorType,
     )
@@ -312,7 +442,7 @@ def _item_read(owner: object, key: object, site: int, method: str) -> None:
 
 def _untracked_read(site: int) -> None:
     core = _core
-    if core is not None:
+    if core is not None and site >= 0:
         try:
             core.on_untracked_read(site)
         except Exception:
@@ -331,80 +461,114 @@ def _item_written(
             record_fault()
 
 
-class Item:
-    """Stands in for one item: `x[k]` becomes `Item(x, k, ...).value`."""
+def _has_own_missing(owner: object) -> bool:
+    """Whether `owner` is a dict that runs code of the program for a missing item."""
+    cls = type(owner)
+    if cls is dict:
+        return False
+    return issubclass(cls, dict) and (
+        type(_class_attribute(cls, "__missing__")) is FunctionType
+    )
 
-    __slots__ = ("_kept", "_key", "_owner", "_read", "_seen", "_write")
 
-    def __init__(
-        self, owner: Any, key: object, read: int, write: int, kept: int = -1
-    ) -> None:
-        self._owner = owner
-        self._key = key
-        self._read = read
-        self._write = write
-        self._kept = kept
-
-    @property
-    def value(self) -> object:
-        __tracebackhide__ = True
+def seen_item(owner: Any, key: object, site: int) -> tuple[Any, object]:
+    """Stands in for the two parts of `owner[key]`, a read that can start a sequence."""
+    if _core is not None:
         try:
-            value = self._owner[self._key]
+            if _has_own_missing(owner):
+                # It can wait for a thread that stores the item, so the read is
+                # reported once it is done, as that of an augmented assignment is.
+                return _Items((owner, site, -1, -1, [])), key
+        except Exception:
+            record_fault()
+        _item_read(owner, key, site, "__getitem__")
+    return owner, key
+
+
+def seen_in(key: object, owner: Any, site: int) -> tuple[Any, object]:
+    """Stands in for the two parts of `key in owner`, turned around."""
+    if _core is not None:
+        _item_read(owner, key, site, "__contains__")
+    return owner, key
+
+
+class _Items(tuple[Any, int, int, int, list[object]]):
+    """Stands in for a dict while one of its items is written."""
+
+    __slots__ = ()
+
+    def __getitem__(self, key: object) -> Any:
+        # The read of an augmented assignment.
+        __tracebackhide__ = True
+        owner, read, _, kept, held = self
+        try:
+            value = owner[key]
         finally:  # also if there is no such item
-            _item_read(self._owner, self._key, self._read, "__getitem__")
-        if self._kept >= 0:
-            self._seen: object = value
+            _item_read(owner, key, read, "__getitem__")
+        if kept >= 0:
+            held.append(value)
         return value
 
-    @value.setter
-    def value(self, value: object) -> None:
+    def __setitem__(self, key: object, value: object) -> None:
         __tracebackhide__ = True
-        self._owner[self._key] = value
-        site, effect = self._write, Effect.SET
-        if self._kept >= 0 and value is self._seen:
-            site, effect = self._kept, Effect.SAME
-        _item_written(self._owner, self._key, site, effect, "__setitem__")
+        owner, _, write, kept, held = self
+        owner[key] = value
+        effect = Effect.SET
+        if held and value is held[0]:
+            write, effect = kept, Effect.SAME
+        _item_written(owner, key, write, effect, "__setitem__")
 
-    @value.deleter
-    def value(self) -> None:
+    def __delitem__(self, key: object) -> None:
         __tracebackhide__ = True
-        del self._owner[self._key]
-        _item_written(self._owner, self._key, self._write, Effect.REMOVE, "__delitem__")
+        owner, _, write, _, _ = self
+        del owner[key]
+        _item_written(owner, key, write, Effect.REMOVE, "__delitem__")
 
 
-def contains(key: object, owner: Any, site: int) -> bool:
-    """Stands in for `key in owner`."""
-    __tracebackhide__ = True
-    try:
-        found = key in owner
-    finally:
-        _item_read(owner, key, site, "__contains__")
-    return found
+def item(owner: Any, method: str, read: int, write: int, kept: int = -1) -> Any:
+    """Stands in for `owner` where `owner[key]` is assigned, updated or deleted.
+
+    `method` is what does that. A dict that has replaced it, or another container, is
+    left to the program.
+    """
+    if _core is not None:
+        try:
+            if _is_builtin(owner, method):
+                return _Items((owner, read, write, kept, []))
+        except Exception:
+            record_fault()
+        # The read of an augmented assignment is now left to the program.
+        _untracked_read(read)
+    return owner
 
 
 def method(owner: Any, name: str, site: int) -> Any:
-    """Stands in for `owner.name` where that is called, such as `cache.pop(key)`."""
+    """Stands in for `owner` where `owner.name` is called, such as `cache.pop(key)`.
+
+    What is not a dict looks the method up and calls it itself, so that what code of
+    its own does there happens in its own frame. A dict's method is looked up here,
+    once, also if the dict has a `__getattribute__` of its own.
+    """
     __tracebackhide__ = True
-    bound = getattr(owner, name)
     if _core is None:
-        return bound
+        return owner
     try:
-        tracked = (
-            issubclass(type(owner), dict)
-            and _is_builtin(owner, name)
-            and getattr(bound, "__self__", None) is owner
-        )
+        tracked = issubclass(type(owner), dict) and _is_builtin(owner, name)
     except Exception:
         record_fault()
         tracked = False
-    # Of these methods only `get` reads in a way that can start a sequence.
-    reads = name == "get"
     if not tracked:
-        if reads:
+        # Of these methods only `get` reads in a way that can start a sequence.
+        if name == "get":
             _untracked_read(site)
-        return bound
-
-    return _Method(owner, bound, name, site)
+        return owner
+    bound = getattr(owner, name)
+    # Something else than the method, such as a function on the object itself.
+    if type(bound) is not BuiltinMethodType or bound.__self__ is not owner:
+        if name == "get":
+            _untracked_read(site)
+        return _Callee((bound,))
+    return _Callee((_Method(owner, bound, name, site),))
 
 
 class _Method:
@@ -435,6 +599,15 @@ class _Method:
     def __repr__(self) -> str:
         # pytest shows the method in the message of a failed assert.
         return repr(self._bound)
+
+
+class _Callee(tuple[Any]):
+    """Stands in for a dict with what was looked up on it, for the program to call."""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str) -> Any:
+        return self[0]
 
 
 def _called(
@@ -485,7 +658,7 @@ def read[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
     core = _core
     if core is not None:
         try:
-            frame = sys._getframe(1)
+            frame = _getframe(1)
             # As for writes: a check that is recorded would count against other threads.
             if cell is None and _is_being_imported(frame.f_globals):
                 return value
@@ -497,7 +670,8 @@ def read[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
 
 def written(cell: FunctionType | None, name: str, site: int) -> None:
     """Call after assigning a variable."""
-    _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
+    if _core is not None:
+        _variable_written(cell, _getframe(1), name, site, Effect.SET)
 
 
 # The addresses of the objects that variables had before augmented assignments, by
@@ -514,8 +688,8 @@ def held(
     core = _core
     if core is not None:
         try:
-            _held[kept, id(sys._getframe(1))] = id(value)
-            core.on_read(_variables(cell, sys._getframe(1)), name, site)
+            _held[kept, id(_getframe(1))] = id(value)
+            core.on_read(_variables(cell, _getframe(1)), name, site)
         except Exception:
             record_fault()
 
@@ -524,21 +698,25 @@ def updated(
     value: object, cell: FunctionType | None, name: str, site: int, kept: int
 ) -> None:
     """Call after an augmented assignment to a variable."""
+    if _core is None:
+        return
     effect = Effect.SET
-    if _held.pop((kept, id(sys._getframe(1))), None) == id(value):
+    if _held.pop((kept, id(_getframe(1))), None) == id(value):
         site, effect = kept, Effect.SAME
-    _variable_written(cell, sys._getframe(1), name, site, effect)
+    _variable_written(cell, _getframe(1), name, site, effect)
 
 
 def deleted(cell: FunctionType | None, name: str, site: int) -> None:
     """Call after deleting a variable."""
-    _variable_written(cell, sys._getframe(1), name, site, Effect.REMOVE)
+    if _core is not None:
+        _variable_written(cell, _getframe(1), name, site, Effect.REMOVE)
 
 
 def assigned[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
     """Stands in for `(name := value)`."""
     __tracebackhide__ = True
-    _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
+    if _core is not None:
+        _variable_written(cell, _getframe(1), name, site, Effect.SET)
     return value
 
 
@@ -587,10 +765,15 @@ def _variable_written(
             record_fault()
 
 
-# What rewritten modules call, by names that user code can't clash with.
-PLACE = "@frayed_place"
-ITEM = "@frayed_item"
+# What rewritten code calls, by names that user code can't clash with. The names are
+# only in the tree: compiling puts the helpers themselves into the code.
+SEEN = "@frayed_seen"
+SEEN_ITEM = "@frayed_seen_item"
+SEEN_IN = "@frayed_seen_in"
+GETITEM = "@frayed_getitem"
 CONTAINS = "@frayed_contains"
+ATTRIBUTE = "@frayed_attribute"
+ITEM = "@frayed_item"
 METHOD = "@frayed_method"
 READ = "@frayed_read"
 WRITTEN = "@frayed_written"
@@ -599,9 +782,14 @@ HELD = "@frayed_held"
 UPDATED = "@frayed_updated"
 ASSIGNED = "@frayed_assigned"
 HELPERS: dict[str, object] = {
-    PLACE: Place,
-    ITEM: Item,
-    CONTAINS: contains,
+    SEEN: seen,
+    SEEN_ITEM: seen_item,
+    SEEN_IN: seen_in,
+    # Written in C, so that they add no frame.
+    GETITEM: operator.getitem,
+    CONTAINS: operator.contains,
+    ATTRIBUTE: attribute,
+    ITEM: item,
     METHOD: method,
     READ: read,
     WRITTEN: written,

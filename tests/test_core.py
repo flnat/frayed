@@ -1028,14 +1028,15 @@ def test_only_get_is_told_as_a_read_that_is_not_tracked() -> None:
     core = Listener()
     runtime.activate(core)
     try:
-        runtime.method([1], "pop", 1)()
-        runtime.method({1}, "update", 2)(())
-        runtime.method(deque([1]), "clear", 3)()
+        # As rewritten code calls them: on what stands in for the owner.
+        runtime.method([1], "pop", 1).pop()
+        runtime.method({1}, "update", 2).update(())
+        runtime.method(deque([1]), "clear", 3).clear()
         with pytest.raises(KeyError):
-            runtime.method({}, "pop", 4)("k")
-        runtime.method(UserDict(k=1), "get", 5)("k")
+            runtime.method({}, "pop", 4).pop("k")
+        runtime.method(UserDict(k=1), "get", 5).get("k")
         with pytest.raises(TypeError):
-            runtime.method({}, "get", 6)([])
+            runtime.method({}, "get", 6).get([])
     finally:
         runtime.deactivate()
     assert core.untracked == [5, 6]

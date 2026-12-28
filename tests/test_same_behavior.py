@@ -11,7 +11,8 @@ import pytest
 
 from frayed import runtime
 from frayed.core.events import Core, Effect
-from frayed.rewrite.transform import rewrite
+from frayed.rewrite.transform import compile_rewritten, rewrite
+from tests.conftest import TimedOut
 
 PRELUDE = """
 import dataclasses, enum
@@ -570,10 +571,12 @@ def outcome(source: str, rewritten: bool) -> tuple[list[str], str]:
     names: dict[str, Any] = {"__name__": "program"}
     if rewritten:
         rewrite(tree, "program.py")
-        names.update(runtime.HELPERS)
+        code = compile_rewritten(tree, "program.py")
+    else:
+        code = compile(tree, "program.py", "exec")
     error = ""
     try:
-        exec(compile(tree, "program.py", "exec"), names)
+        exec(code, names)
     except Exception as raised:
         error = f"{type(raised).__name__}: {raised}"
     return [repr(value) for value in names["log"]], error
@@ -758,11 +761,11 @@ class Failing(Recorder):
 
 class Alarm:
     def handle(self, number: int, frame: object) -> None:
-        raise TimeoutError
+        raise TimedOut
 
 
 def time_out(number: int, frame: object) -> None:
-    raise TimeoutError
+    raise TimedOut
 
 
 def broken() -> None:
@@ -791,7 +794,7 @@ def test_what_a_signal_handler_raises_is_not_swallowed(
     try:
         # The signal arrives while frayed is at work.
         runtime.activate(cast(Core, Failing(lambda: signal.raise_signal(number))))
-        with pytest.raises(TimeoutError):
+        with pytest.raises(TimedOut):
             helper()
         assert not runtime.faults()
         # With the handler in place, frayed's own failures are still only recorded.
@@ -809,9 +812,10 @@ def test_a_signal_while_a_fault_is_described(monkeypatch: pytest.MonkeyPatch) ->
         runtime.activate(cast(Core, Failing(broken)))
         with monkeypatch.context() as patch:
             patch.setattr(
-                "traceback.format_exc", lambda: signal.raise_signal(signal.SIGINT)
+                "frayed.runtime._format_exc",
+                lambda: signal.raise_signal(signal.SIGINT),
             )
-            with pytest.raises(TimeoutError):
+            with pytest.raises(TimedOut):
                 runtime.written(None, "x", 0)
     finally:
         runtime.deactivate()
