@@ -53,6 +53,9 @@ from frayed.core.events import (
 type Clock = dict[object, int]
 # lock -> number of the acquisition
 type Held = dict[_Channel, int]
+# Who started a thread: the id of that thread, its step at the start, and who started
+# it. Empty for a thread that was there already.
+type Started = tuple[object, int, Started] | tuple[()]
 
 SHARDS = 64
 # Leftovers of dead objects are removed when a collection has grown to this size, or to
@@ -106,8 +109,8 @@ class _Thread:
         self.test_began = 0
         self.full: Clock = {}
         self.handed: Clock = {}
-        # What was handed to this thread when it started. None before its first event.
-        self.born: Clock | None = None
+        # None until an event tells how this thread came to be.
+        self.born: Started | None = None
         self.held: Held = {}
         # How often each held lock was acquired, for `RLock`.
         self.depths: dict[_Channel, int] = {}
@@ -163,13 +166,16 @@ class _Clocks:
 
 
 class _Channel:
-    __slots__ = ("clocks", "holder")
+    __slots__ = ("clocks", "holder", "sender")
 
     def __init__(self) -> None:
         # Can lag behind. `later` leads to the newest.
         self.clocks = _Clocks(0, {}, {})
         # The thread that holds this, while it is a lock.
         self.holder: object = None
+        # Who handed something over here last. A thread that has done nothing before it
+        # receives this was started by it.
+        self.sender: Started = ()
 
     def newest(self) -> _Clocks:
         clocks = self.clocks
@@ -222,10 +228,10 @@ class _Location:
 
     def __init__(self) -> None:
         # Each by (thread id, site), with only the latest one there.
-        self.writes: dict[tuple[object, int], tuple[int, Clock, Held, Effect]] = {}
+        self.writes: dict[tuple[object, int], tuple[int, Started, Held, Effect]] = {}
         self.sequences: dict[tuple[object, int], _Sequence] = {}
         # The reads that can start a check-then-act sequence.
-        self.checks: dict[tuple[object, int], tuple[int, Clock]] = {}
+        self.checks: dict[tuple[object, int], tuple[int, Started]] = {}
 
 
 class _Owner:
@@ -340,6 +346,8 @@ class PythonCore:
             return
         try:
             thread.busy = True
+            if thread.born is None:
+                thread.born = ()  # it was at work before anything was handed to it
             self._read(test, thread, owner, key, site, _call(sys._getframe(1)))
             if self._dead:
                 self._tidy()
@@ -355,6 +363,8 @@ class PythonCore:
             return
         try:
             thread.busy = True
+            if thread.born is None:
+                thread.born = ()
             call = _call(sys._getframe(1)) if site in self._starts else None
             sequence = self._sequence(thread, owner, key, site, call)
             reads = thread.reads.get((id(owner), key))
@@ -415,7 +425,12 @@ class PythonCore:
         busy = thread.busy
         try:
             thread.busy = True
-            self._send(thread, cast(_Channel, channel), hand_off=True)
+            target = cast(_Channel, channel)
+            # A finalizer can send from inside the event that a new thread starts with.
+            if thread.born is None and not busy:
+                thread.born = ()
+            target.sender = (thread.id, thread.step, thread.born or ())
+            self._send(thread, target, hand_off=True)
         finally:
             thread.busy = busy
 
@@ -424,11 +439,12 @@ class PythonCore:
         busy = thread.busy
         try:
             thread.busy = True
-            clocks = cast(_Channel, channel).newest()
+            source = cast(_Channel, channel)
+            clocks = source.newest()
             if clocks.generation == thread.generation:
                 _learn(thread, clocks.full, clocks.handed)
-            if thread.born is None:
-                thread.born = thread.handed
+            if thread.born is None and not busy:
+                thread.born = source.sender
         finally:
             thread.busy = busy
 
@@ -503,6 +519,8 @@ class PythonCore:
         thread.reads, thread.latest = {}, {}
         thread.full, thread.handed = {}, {}
         thread.cleanup_size = CLEANUP_SIZE
+        # It was there when the test began. This also keeps the chain of starts short.
+        thread.born = ()
         # Last, so that all of this is done again if an exception cuts it short.
         thread.generation = generation
         # `end_test` has emptied these, unless the thread was in an event just then.
@@ -714,14 +732,13 @@ class PythonCore:
             if location is None:
                 location = entry.locations.setdefault(key, _Location())
             here = (thread.id, site)
-            if thread.born is None:
-                thread.born = {}  # its first event was not a hand-off
+            born = thread.born or ()
             if sequence is not None:
                 location.sequences[here] = sequence
             if effect is not None:
-                location.writes[here] = (thread.step, thread.born, thread.held, effect)
+                location.writes[here] = (thread.step, born, thread.held, effect)
             elif site in self._checks:
-                location.checks[here] = (thread.step, thread.born)
+                location.checks[here] = (thread.step, born)
         found = list(self._races_of(entry, thread, key, site, sequence, effect))
         if found:
             self._report(found, owner, key, test.races)
@@ -831,14 +848,22 @@ def _call(sender: FrameType) -> int | None:
 
 
 def _was_helper(
-    thread: _Thread, read: _Read, other: object, step: int, born: Clock
+    thread: _Thread, read: _Read, other: object, step: int, born: Started
 ) -> bool:
     """Whether `other` was started after `read`, and has since handed back its access.
 
     A thread that this one started and joined in the middle of a sequence did what it
-    was asked to do, such as loading what was missing.
+    was asked to do, such as loading what was missing. So did the threads that such a
+    one started. Threads that others started, or that were there already, are not
+    helpers, even if this one has handed them something since.
     """
-    return born.get(thread.id, 0) >= read.step and thread.handed.get(other, 0) >= step
+    if thread.handed.get(other, 0) < step:
+        return False
+    while born:
+        starter, started_at, born = born
+        if starter is thread.id:
+            return started_at >= read.step
+    return False
 
 
 def _holds_a_lock(thread: _Thread, since: int) -> bool:

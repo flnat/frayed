@@ -613,6 +613,44 @@ def test_counter(run):
     run_in_time(HELPER_AS_A_CALL, test).assert_outcomes(passed=RUNS)
 
 
+@pytest.mark.parametrize("second", ["the main thread", "a thread that it starts"])
+def test_an_update_by_a_thread_that_the_reader_did_not_start_is_reported(
+    run_in_time: Run, second: str
+) -> None:
+    app = """
+    class Account:
+        def __init__(self):
+            self.balance = 0
+        def add(self, amount, pause=lambda: None):
+            balance = self.balance
+            pause()
+            self.balance = balance + amount
+    """
+    test = f"""
+    import queue
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_lost_update(run):
+        account, asked, answered = app.Account(), queue.Queue(), queue.Queue()
+
+        def pause():
+            asked.put(1)
+            answered.get()
+
+        first = threading.Thread(target=account.add, args=(1, pause))
+        first.start()
+        asked.get()  # `first` has read the balance, and waits
+        if {second == "the main thread"}:
+            account.add(10)
+        else:
+            together(lambda: account.add(10))
+        answered.put(1)
+        first.join()
+        assert account.balance == 1  # the update of 10 is lost
+    """
+    run_in_time(app, test).assert_outcomes(failed=RUNS)
+
+
 # The read and the write belong to one call, however much happens in between.
 ONE_CALL = """
 import threading
