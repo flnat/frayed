@@ -1,8 +1,9 @@
 """Every core has to give the verdicts in `traces/`.
 
 A trace is a list of steps, `[thread, action, ...]`, run one after the other. Reads and
-writes name a location ("object.key") and a site. A sequence is listed by the site it
-ends at, with its possible starts: a list for read-modify-write, or start and kind.
+writes name a location and a site: "object.key" is an item, "object@name" an attribute.
+A sequence is listed by the site it ends at, with its possible starts: a list for
+read-modify-write, or start and kind.
 
 A read or a write can name the call of the program it is part of, after its site. A read
 that is not tracked, such as of a property, has only the site and that call:
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from _thread import _count
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -31,7 +33,7 @@ from typing import Any
 import pytest
 
 from frayed.core import python
-from frayed.core.events import ALL_ITEMS, Core, Effect, SequenceKind
+from frayed.core.events import ALL_ITEMS, Core, Effect, Key, SequenceKind
 from frayed.core.python import PythonCore
 
 CORES: list[Callable[[], Core]] = [PythonCore]
@@ -71,6 +73,15 @@ class Threads:
             inbox.put(None)
 
 
+def location(place: str) -> tuple[str, Key]:
+    """Split "object.key" or "object@name" into the object and the key."""
+    if "@" in place:
+        name, _, attribute = place.partition("@")
+        return name, attribute
+    name, _, item = place.partition(".")
+    return name, (item,)
+
+
 def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
     sequences = {
         int(end): {int(start): SequenceKind(kind) for start, kind in starts.items()}
@@ -90,16 +101,16 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
             core.on_untracked_read(*details)
         elif action in ("read", "write", "remove", "clear"):
             place, site, *call = details
-            name, _, key = place.partition(".")
+            name, key = location(place)
             # A class of its own, because a race names the class of its object.
             thing = things.setdefault(name, type(name, (Thing,), {})())
             if action == "read":
-                core.on_read(thing, (key,), site, *call)
+                core.on_read(thing, key, site, *call)
             elif action == "clear":
                 core.on_write(thing, ALL_ITEMS, site, Effect.REMOVE, *call)
             else:
                 effect = Effect.SET if action == "write" else Effect.REMOVE
-                core.on_write(thing, (key,), site, effect, *call)
+                core.on_write(thing, key, site, effect, *call)
         else:
             name = details[0]
             if name not in channels:
@@ -111,8 +122,8 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
         for thread, action, *details in trace["steps"]:
             threads.run(thread, partial(perform, action, *details))
             for race in core.take_races():
-                name, _, key = details[0].partition(".")
-                items = ALL_ITEMS if action == "clear" else (key,)
+                name, key = location(details[0])
+                items = ALL_ITEMS if action == "clear" else key
                 assert (race.owner, race.key) == (name, items)
                 assert race.kind is sequences[race.end][race.start]
                 assert race.split_lock == trace.get("split_lock", False)
@@ -134,17 +145,39 @@ def test_there_are_traces() -> None:
     assert len(TRACES) >= 8
 
 
+class Nosy:
+    """A key that does something while the core looks it up, as a finalizer or a
+    signal handler does that runs while its thread is in there.
+    """
+
+    def __init__(self, action: Callable[[], None]) -> None:
+        self.action = action
+
+    def __hash__(self) -> int:
+        self.action()
+        return 1
+
+
 def test_events_from_a_finalizer_inside_the_core_are_ignored() -> None:
     core = PythonCore()
-
-    class Nosy:
-        def __hash__(self) -> int:
-            core.on_write(thing, "n", 2)
-            return 1
-
-    thing = Thing()
-    core.on_write(thing, Nosy(), 1)
-    assert core.take_races() == []
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing, other = Thing(), Thing()
+    threads = Threads()
+    try:
+        # A read from in there starts no sequence.
+        read = Nosy(partial(core.on_read, thing, "n", 1))
+        threads.run("a", partial(core.on_write, other, read, 4))
+        threads.run("b", partial(core.on_write, thing, "n", 3))
+        threads.run("a", partial(core.on_write, thing, "n", 2))
+        assert core.take_races() == []
+        # A write from in there interrupts none.
+        write = Nosy(partial(core.on_write, thing, "m", 3))
+        threads.run("b", partial(core.on_read, thing, "m", 1))
+        threads.run("a", partial(core.on_write, other, write, 4))
+        threads.run("b", partial(core.on_write, thing, "m", 2))
+        assert core.take_races() == []
+    finally:
+        threads.stop()
 
 
 def test_dead_dicts_are_forgotten_during_a_test() -> None:
@@ -280,6 +313,8 @@ def raise_at(point: int) -> bool:
     core = PythonCore()
     core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
     lock, channel, thing = core.new_channel(), core.new_channel(), Thing()
+    raced = Thing()
+    in_thread(partial(core.on_write, raced, "n", 3))
 
     def events() -> None:
         core.on_acquire(lock)
@@ -287,6 +322,10 @@ def raise_at(point: int) -> bool:
         core.on_release(lock)
         core.on_send(channel)
         core.on_receive(channel)
+        for _ in range(3):  # enough to clean up what is kept, and what has died
+            increment(core, {})
+            increment(core, Thing())
+        increment(core, raced)  # a race to report
         core.take_races()
         core.end_test()
 
@@ -312,6 +351,7 @@ def raise_at(point: int) -> bool:
 
 def raise_at_every_point() -> None:
     few_shards()
+    python.CLEANUP_SIZE = 2  # so that a few objects make it clean up
     with another_thread():
         for point in itertools.count(1):
             if not raise_at(point):
@@ -791,17 +831,63 @@ def test_keys_are_freed_with_their_test_and_not_by_a_later_collection() -> None:
         gc.enable()
 
 
-def test_the_keys_of_a_dead_object_wait_for_the_end_of_the_test() -> None:
+@pytest.mark.parametrize("nested", [False, True], ids=["object", "in a tuple"])
+def test_the_keys_of_a_dead_object_wait_for_the_end_of_the_test(nested: bool) -> None:
     core = PythonCore()
     owner, freed = Thing(), list[int]()
 
     with another_thread():
-        core.on_write(owner, (Noisy(freed),), 2)
+        core.on_write(owner, ((1, Noisy(freed)) if nested else Noisy(freed),), 2)
         del owner
         core.on_write(Thing(), "n", 2)  # the entry of the dead one is tidied away here
         assert not freed
         core.end_test()
     assert freed
+
+
+def test_the_keys_of_reads_that_are_forgotten_wait_for_the_end_of_the_test() -> None:
+    core = PythonCore()
+    owner, freed = Thing(), list[int]()
+    others = [Thing() for _ in range(200)]
+
+    core.on_read(owner, (Noisy(freed),), 1)
+    del owner
+    for other in others:  # enough for the reads of the dead one to be dropped
+        core.on_read(other, "n", 1)
+    assert not freed
+    core.end_test()
+    assert freed
+
+
+def test_a_call_keeps_its_read_while_it_reads_much_else() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing = Thing()
+    others = [Thing() for _ in range(200)]
+
+    with another_thread():
+        core.on_read(thing, "n", 1, "outer")
+        for other in others:
+            core.on_read(other, "n", 1, "inner")
+        in_thread(partial(core.on_write, thing, "n", 3))
+        core.on_write(thing, "n", 2, call="outer")
+    assert len(core.take_races()) == 1
+
+
+def compare_with_a_thread_that_has_ended() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing = Thing()
+    core.on_read(thing, "n", 1)
+    in_thread(partial(core.on_write, thing, "n", 3))
+    while _count():  # until this thread is the only one again
+        time.sleep(0.001)
+    core.on_write(thing, "n", 2)
+    assert len(core.take_races()) == 1
+
+
+def test_a_thread_that_is_alone_is_compared_with_those_that_have_ended() -> None:
+    in_time(compare_with_a_thread_that_has_ended)
 
 
 def test_an_idle_thread_keeps_nothing_of_an_ended_test_alive() -> None:
