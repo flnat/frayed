@@ -10,7 +10,8 @@ that is not tracked, such as of a property, has only the site and that call:
 `[thread, "untracked", site, call]`.
 
 A race is found by the step that completes it, and is named after the object and the key
-of that step. Its kind is that of the sequence.
+of that step. Its kind is that of the sequence. `races` lists each with each step that
+finds it, as `[start, end, other, step]`, with the steps counted from 1.
 """
 
 import dis
@@ -117,9 +118,9 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
                 channels[name] = core.new_channel()
             getattr(core, f"on_{action}")(channels[name])
 
-    found = set[tuple[int, int, int]]()
+    found = set[tuple[int, int, int, int]]()
     try:
-        for thread, action, *details in trace["steps"]:
+        for number, (thread, action, *details) in enumerate(trace["steps"], 1):
             threads.run(thread, partial(perform, action, *details))
             for race in core.take_races():
                 name, key = location(details[0])
@@ -127,8 +128,8 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
                 assert (race.owner, race.key) == (name, items)
                 assert race.kind is sequences[race.end][race.start]
                 assert race.split_lock == trace.get("split_lock", False)
-                # Both threads can notice the same race, so repeats don't count.
-                found.add((race.start, race.end, race.other))
+                # A step can notice a race from both sides.
+                found.add((race.start, race.end, race.other, number))
     finally:
         threads.stop()
     return [list(race) for race in sorted(found)]

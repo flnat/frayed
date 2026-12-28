@@ -7,5 +7,5 @@
     ["b", "write", "settings.k", 4],
     ["a", "write", "settings.k", 2, "outer"]
   ],
-  "races": [[1, 2, 4]]
+  "races": [[1, 2, 4, 5]]
 }
