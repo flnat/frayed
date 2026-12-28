@@ -126,7 +126,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04
 - **Prevents:** deadlocks and endless recursion inside the detector.
-- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, or by rebinding one attribute, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends or the session stops, and nowhere else. What a test drops while it leaves its thread holding a lock waits until that thread holds none, and is never freed if that does not happen. Above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
+- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, or by rebinding one attribute, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends or the session stops, and nowhere else. What a test drops while it leaves its thread holding a lock waits until that thread holds none, and is never freed if that does not happen. A lock that no longer exists holds nothing back. Above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
 
 ### AD-12 — Races fail tests
 
@@ -199,20 +199,20 @@ CI runs ruff, mypy and the tests on 3.14 and 3.15, both builds, on Linux, plus f
 ```python
 class Core(Protocol):
     def register(self, sequences: Mapping[int, Starts]) -> None: ...
-    def new_channel(self) -> Channel: ...
+    def new_channel(self, lock: object | None = None) -> Channel: ...  # `lock` for the channel of a lock
     def on_read(self, owner: object, key: Key, site: int, call: Hashable | None = None) -> None: ...  # after the real read
     def on_untracked_read(self, site: int, call: Hashable | None = None) -> None: ...  # that line read something untracked
     def on_write(self, owner: object, key: Key, site: int, effect: Effect = Effect.SET, call: Hashable | None = None) -> None: ...  # after the real write
     def on_acquire(self, lock: Channel) -> None: ...     # after the real acquire
     def on_release(self, lock: Channel) -> None: ...     # before the real release
     def on_send(self, channel: Channel) -> None: ...     # before start, put
-    def on_receive(self, channel: Channel) -> None: ...  # after join, get
+    def on_receive(self, channel: Channel, start: bool = False) -> None: ...  # after join, get; `start` in a new thread
     def take_races(self) -> list[Race]: ...              # after each phase of a test
     def end_test(self) -> None: ...                      # forgets every access
     def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 
-This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A thread whose first event is an `on_receive` counts as started by whoever sent there last. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets or removes, and the key `ALL_ITEMS` stands for a whole container.
+This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets or removes, and the key `ALL_ITEMS` stands for a whole container.
 
 ## Capability map
 
