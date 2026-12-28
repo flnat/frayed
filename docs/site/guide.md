@@ -93,6 +93,8 @@ self.hits += 1  # frayed: ignore
 - **Lists, sets and other containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked.
 - **A dict that changes during iteration.**
 - **Checks in another function**, such as `if self.has(key): ...`.
+- **An attribute that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
+- **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
 - **Properties, thread-local objects and classes with their own `__setattr__`.** Their data can live somewhere else, so frayed leaves them out.
 - **Code that your tests never run from several threads.**
@@ -102,6 +104,8 @@ self.hits += 1  # frayed: ignore
 frayed knows `Lock`, `RLock`, `Thread` and `queue.Queue`. If your code relies on something else, such as a future, an `Event`, a semaphore, or the order that `Condition.notify` gives, frayed can report a race that isn't one. Support for these is planned.
 
 Some code releases a lock between a check and a write on purpose, because computing a value twice does no harm. frayed can't tell, so mark such a line with `# frayed: ignore`.
+
+An object that only one thread uses at a time, such as a connection from a pool, can be reported too. This happens if threads pass it on through a list with a lock, and the object updates itself in two locked steps. Passing it on through a `queue.Queue` avoids this.
 
 ## Side effects
 
