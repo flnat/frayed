@@ -5,7 +5,7 @@ title: "Tracked locks and queues differ from the real ones"
 parent: epic-accuracy
 covers: []
 invariants: [INV-1, INV-4, INV-5]
-context: [_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md, _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md]
+context: [_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md, _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md, _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md]
 after: ["1.2", 1]
 refined: true
 hitl: false
@@ -17,33 +17,43 @@ severity: P1
 
 ## Description
 
-Classes that frayed puts in place of the standard library's behave differently in a few cases. Every `trio.run` fails, a lock can stay locked for good after a `RecursionError`, and handlers that run under one of the `logging` locks are reported.
+Classes that frayed puts in place of the standard library's behave differently in a few cases. Every `trio.run` fails, a lock can stay locked for good after a `RecursionError`, and handlers that run under one of the `logging` locks are reported. In the other direction, a mock hides every race around it, because all mocks of a process share one lock.
 
 ## Reproduction
 
 Findings F2, F6, F28 and F29 in the review hold a program each. The orchestrator ran the core of F2 again: `threading.Lock().__class__.__module__` is not `_thread`.
 
+The review of the detector found the same four as C27, C4 and C10, with more cases. It adds three:
+
+- **C15:** `Queue.shutdown` orders nothing, so code that runs after `queue.ShutDown` is reported.
+- **C16:** objects in `threading.local()` are finalized after frayed's last event of the thread, so they seem to belong to a stranger.
+- **C18:** `unittest.mock` takes a shared `RLock` on every call. An unlocked `self.n += 1` between two calls of a `MagicMock` was reported in 0 of 30 runs, and in 30 of 30 with a plain class.
+
 ## Cause Hypothesis
 
-`src/frayed/sync/`. F2: the replacement lock shows its own class. F6: an exception can arrive between the real acquire or release and the end of frayed's own code. F29: locks made inside `logging` and `queue` are ignored completely, although user code runs while they are held.
+`src/frayed/sync/`. F2: the replacement lock shows its own class. F6: an exception can arrive between the real acquire or release and the end of frayed's own code. F29: locks made inside `logging` and `queue` are ignored completely, although user code runs while they are held. C18: locks made in all other standard-library modules count as locks of the program.
 
 ## Acceptance Criteria
 
 - **BUG-01 — Same class:** A tracked lock shall name the same class and module as the original, and pass the same `isinstance` checks in both directions.
 - **BUG-02 — Never left locked:** IF an exception arrives while frayed's part of an acquire or release runs, THEN the real lock shall be in the state that the program would find without frayed.
 - **BUG-03 — Same calls:** Locks, threads and queues shall accept the same calls, overrides, copies and pickles as the originals.
-- **BUG-04 — Library locks protect:** WHILE a lock of `logging` or `queue` is held for a whole sequence, frayed shall report nothing.
-- **BUG-05 — Library locks do not order:** frayed shall still not let such a lock order threads that merely use the same handler or queue.
+- **BUG-04 — Library locks protect:** WHILE a lock made in a standard-library module, such as `logging` or `queue`, is held for a whole sequence, frayed shall report nothing.
+- **BUG-05 — Library locks do not order:** frayed shall not let such a lock order threads that merely use the same handler, queue or mock.
 - **BUG-06 — Regression tests:** WHEN the test suite runs, a new test for each finding shall fail without its fix and pass with it.
 - **BUG-07 — Nothing lost:** The verdicts of all existing scenarios and traces shall stay the same.
 - **BUG-08 — No-change proof:** IF a finding does not reproduce on current code, THEN the implementer shall record the proof in the result file.
+- **BUG-09 — Queue shutdown:** WHEN a queue method raises `queue.ShutDown`, frayed shall order the earlier `shutdown` before it.
+- **BUG-10 — Thread-local objects:** WHEN a thread's local objects are finalized as it ends, frayed shall not report those accesses against the same thread or one that joined it.
 
 ## References
 
 - parent — _bmad-output/initiative-frayed/tickets/epic-accuracy/epic-accuracy.md
-- review — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md
+- review of the rewriter — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md
+- review of the detector — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md
 - architecture — _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md
 
 ## Notes
 
+- Decision: 2026-12-28 — Locks made in any standard-library module protect but do not order (CD2 in the review of the detector). Nobody has tried it yet, and it changes AD-8. IF it costs an existing verdict, THEN `unittest.mock` joins the list in `sync/locks.py`, which found the race in 60 of 60 runs, and the false alarms under library locks go into the guide.
 - Decision: 2026-12-28 — The same questions apply to the classes that story 3.1 adds, so this bug covers them as well.

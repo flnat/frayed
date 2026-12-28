@@ -79,7 +79,7 @@ The wording is in the parent ticket.
 
 ## Notes
 
-- Decision: 2026-12-28 — An independent review of the released alpha found programs that hang, fail or are wrongly reported. The fixes (tickets 4 to 8) come before new stories, and before the benchmark scores anything.
+- Decision: 2026-12-28 — An independent review of the released alpha found programs that hang, fail or are wrongly reported. The fixes (tickets 4 to 9, and ticket 3 in E03) come before new stories, and before the benchmark scores anything.
 - Decision: 2026-12-28 — The user agreed to publish an alpha before E03, mainly to secure the name on PyPI.
 - Decision: 2026-12-27 — The stories run in order, because all three change the rewriter and the core.
 - Decision: 2026-12-27 — No separate epic PRD or design. The brief and the architecture spine settle enough.

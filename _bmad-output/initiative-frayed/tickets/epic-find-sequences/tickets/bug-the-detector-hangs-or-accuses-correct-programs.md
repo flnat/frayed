@@ -5,7 +5,7 @@ title: "The detector hangs or accuses correct programs"
 parent: epic-find-sequences
 covers: []
 invariants: [INV-1, INV-4, INV-5]
-context: [_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md, _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md]
+context: [_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md, _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md, _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md]
 after: [2]
 refined: true
 hitl: false
@@ -23,7 +23,7 @@ With `--frayed`, some correct programs never finish, and code that holds one loc
 
 Findings F1, F13, F14 and F19 in the review hold a program each. The orchestrator ran F1, F13 and F14 again on commit 9ab04c0: F1 hung until a 25 second limit, F13 was reported in 5 of 5 runs, and in F14 27 of 200 unrelated tests failed. All pass without `--frayed`.
 
-The review of the detector (`review-detector.md`, in the epic's folder once it is finished) adds five more, numbered D1 to D5 here:
+The review of the detector adds five more, numbered D1 to D5 here. In that review they are C1, C5, C9, C11 and C14:
 
 - **D1:** a signal handler that raises just after frayed took a mutex leaves it locked, and the next access waits forever. pytest-timeout's signal method does this. The orchestrator ran it twice: frayed stopped after 13 and 16 tests.
 - **D2:** a signal handler or finalizer that writes a tracked attribute during `end_test` or `take_races` blocks its own thread.
@@ -49,15 +49,20 @@ The review of the detector (`review-detector.md`, in the epic's folder once it i
 - **BUG-10 — Regression tests:** WHEN the test suite runs, a new test for each finding shall fail without its fix and pass with it.
 - **BUG-11 — Nothing lost:** The verdicts of all existing scenarios and traces shall stay the same.
 - **BUG-12 — No-change proof:** IF a finding does not reproduce on current code, THEN the implementer shall record the proof in the result file.
+- **BUG-13 — Stronger traces:** The 47 traces proposed in the review of the detector shall belong to the shared set, and a replayed trace shall also compare the kind, the owner and the key of each race.
 
 ## References
 
 - parent — _bmad-output/initiative-frayed/tickets/epic-find-sequences/epic-find-sequences.md
-- review — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md
+- review of the rewriter — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md
+- review of the detector — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md
 - architecture — _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md
 
 ## Notes
 
+- Decision: 2026-12-28 — Objects that frayed kept alive are freed only when a test ends, and above a limit no more are kept (CD1 in the review of the detector). Freeing them in a thread that holds no lock is not enough: the orchestrator found a correct program that still hangs, because another thread waits for that thread.
+- Decision: 2026-12-28 — The core may work without locks of its own, which changes AD-11. Conditions: only operations that CPython documents as atomic, and a stress test in which every race between two threads that arrive at the same moment is found.
+- Decision: 2026-12-28 — The stronger traces moved here from E04, because this ticket rewrites much of the core. The present 35 traces pass on many cores that were broken on purpose.
 - Decision: 2026-12-28 — High risk, so one check beyond the criteria: a stress run with many threads, finalizers and forced garbage collections, each run under a time limit, on 3.14t and 3.15t.
 - Decision: 2026-12-28 — Split locks on an object that threads take from a locked list stay reported, although only one thread has it at a time. AD-2 accepts this, because the core can't tell it from a real split lock. The guide says so, and E03 decides after the real-project runs.
 - Decision: 2026-12-28 — If F19 can't be fixed without a risk of deadlock, F1 comes first and F19 is documented.
