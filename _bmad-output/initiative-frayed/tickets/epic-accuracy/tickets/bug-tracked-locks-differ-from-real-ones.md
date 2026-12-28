@@ -29,12 +29,13 @@ The review of the detector found the same four as C27, C4 and C10, with more cas
 - **C16:** objects in `threading.local()` are finalized after frayed's last event of the thread, so they seem to belong to a stranger.
 - **C18:** `unittest.mock` takes a shared `RLock` on every call. An unlocked `self.n += 1` between two calls of a `MagicMock` was reported in 0 of 30 runs, and in 30 of 30 with a plain class.
 
-Stories 1.3 and 3.1 left four more, numbered S1 to S4 here:
+Stories 1.3 and 3.1 left five more, numbered S1 to S5 here:
 
 - **S1:** a `queue.Queue.put` that raises `Full` still orders what came before it, against E03-REQ-08.
 - **S2:** `queue.Queue.get` loses the item that it took if frayed's own event raises. `queue.SimpleQueue` already returns it.
 - **S3:** Python 3.15's `threading.serialize_iterator` and its relatives make their lock inside `threading`, so correct code that uses them is reported.
 - **S4:** three of CPython's own tests in `test_threading` fail only with `--frayed`: `CRLockTests.test_signature`, `MiscTestCase.test__all__` and `ThreadTests.test_lock_no_subclass`.
+- **S5:** a subclass of `queue.Queue` with a `get_all` that waits on `self.not_empty` and empties `self.queue` is reported, 8 of 8 on every build, also on the released alpha (F5 in the second look at story 3.1).
 
 ## Cause Hypothesis
 
@@ -55,6 +56,7 @@ Stories 1.3 and 3.1 left four more, numbered S1 to S4 here:
 - **BUG-11 — Failed put:** IF `Queue.put` raises, THEN frayed shall not order anything by it.
 - **BUG-12 — No lost item:** IF frayed's own part of a queue method fails, THEN the program shall still get the item.
 - **BUG-13 — CPython's tests:** CPython's `test_threading` and `test_queue` shall give the same results with and without `--frayed`. Where a difference can't be avoided, the guide shall name it.
+- **BUG-14 — A queue's own lock:** WHEN the program itself takes the lock of a `queue.Queue`, directly or through one of its conditions, frayed shall order every earlier `put` and `task_done` of that queue before it.
 
 ## References
 
