@@ -155,6 +155,44 @@ def test_reference_counts_stay(run: Run, frayed: bool) -> None:
     run(REFERENCES, test, frayed=frayed).assert_outcomes(passed=1)
 
 
+USES_WHAT_FRAYED_WATCHES = """
+import queue, threading
+
+class Counter:
+    def __init__(self):
+        self.n = 0
+
+    def add(self):
+        n = self.n
+        self.n = n + 1
+
+def use():
+    Counter().add()
+    with threading.Lock(), threading.RLock(), threading.Semaphore():
+        queue.Queue()
+        queue.SimpleQueue()
+"""
+
+
+@pytest.mark.parametrize("frayed", [False, True], ids=["plain", "frayed"])
+def test_what_a_test_replaces_is_not_called(run: Run, frayed: bool) -> None:
+    test = """
+    import sys, weakref
+
+    def test_one(monkeypatch):
+        calls = []
+        def replaced(*args):
+            calls.append(args)
+            raise AssertionError("called")
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "_getframe", replaced)
+            patch.setattr(weakref, "ref", replaced)
+            app.use()
+        assert calls == []
+    """
+    run(USES_WHAT_FRAYED_WATCHES, test, frayed=frayed).assert_outcomes(passed=1)
+
+
 def test_compiling_rewritten_code_draws_no_warning(run: Run) -> None:
     app = """
     count = 0

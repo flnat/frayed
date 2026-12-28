@@ -7,7 +7,6 @@ which hides a race, but never invents one.
 
 import _queue
 import queue
-import sys
 from concurrent.futures import process
 from functools import wraps
 from typing import Any, Final
@@ -17,6 +16,7 @@ from frayed.sync import (
     Clocks,
     Patches,
     channel_of,
+    getframe,
     made_internally,
     receive,
     send,
@@ -53,7 +53,7 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
         if cls._frayed_tracking:
             try:
                 # A thread pool has a queue of its own, which orders nothing.
-                if made_internally(sys._getframe(1)):
+                if made_internally(getframe(1)):
                     self._frayed_clocks[ITEMS] = None
             except Exception:
                 runtime.record_fault()
@@ -110,7 +110,7 @@ def _install_queue(patches: Patches) -> None:
         __tracebackhide__ = True
         init(self, *args, **kwargs)
         # The queue in which a process pool keeps its tasks orders nothing.
-        if sys._getframe(1).f_globals.get("__name__") == process.__name__:
+        if getframe(1).f_globals.get("__name__") == process.__name__:
             set_clock(self.not_empty, ITEMS, None)
             set_clock(self.not_empty, TASKS, None)
         # A program can wait on `all_tasks_done` itself, as a `join` with a time limit

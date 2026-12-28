@@ -8,7 +8,6 @@ An `Event`, `Barrier` or semaphore keeps its clock with the condition that it is
 on. That one is made by `threading` itself, so it orders nothing on top of them.
 """
 
-import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import _base, process
@@ -20,6 +19,7 @@ from frayed.sync import (
     Patches,
     Waiters,
     forget_clock,
+    getframe,
     has_clock,
     made_internally,
     receive,
@@ -53,7 +53,7 @@ def _skip_internal(
         __tracebackhide__ = True
         init(self, *args, **kwargs)
         try:
-            made_by = sys._getframe(1)
+            made_by = getframe(1)
             if made_by.f_code is not _FUTURE and made_internally(made_by):
                 set_clock(holder(self), name, None)
         except Exception:
@@ -73,7 +73,7 @@ def _told_by_the_pool(condition: object) -> bool:
     ):
         return False
     # A done callback of the program runs in that thread too, and can cancel tasks.
-    caller = sys._getframe(1)
+    caller = getframe(1)
     while caller.f_back and caller.f_globals.get("__name__") in _ENDS_A_FUTURE:
         caller = caller.f_back
     return caller.f_globals.get("__name__") == process.__name__

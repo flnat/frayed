@@ -54,6 +54,12 @@ from frayed.core.events import (
     Starts,
 )
 
+# What the core calls while the program runs, as it was when frayed was imported. A
+# test can replace any of these, and its stand-in would then be called from here.
+_getframe = sys._getframe
+_refcount = sys.getrefcount
+_weak = weakref.ref
+
 # Neither is changed once shared, so taking a snapshot is just keeping a reference.
 type Clock = dict[object, int]
 # lock -> number of the acquisition
@@ -180,7 +186,7 @@ class _Channel:
         # The thread that holds this, while it is a lock.
         self.holder: object = None
         # The lock that this stands for. One that no longer exists is held by nobody.
-        self.lock = None if lock is None else weakref.ref(lock)
+        self.lock = None if lock is None else _weak(lock)
         # Who handed something over here last. For the channel of a start, that is who
         # started the thread.
         self.sender: Started = ()
@@ -361,7 +367,7 @@ class PythonCore:
         try:
             thread.busy = True
             if call is None:
-                call = _call(sys._getframe(1))
+                call = _call(_getframe(1))
             self._read(test, thread, owner, key, site, call)
             if self._dead:
                 self._tidy()
@@ -371,7 +377,7 @@ class PythonCore:
     def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
         thread = self._thread(self._test)
         if call is None:
-            call = _call(sys._getframe(1))
+            call = _call(_getframe(1))
         # One operation, on what only this thread uses, so it needs no `busy`.
         thread.latest.pop((call, site), None)
 
@@ -390,7 +396,7 @@ class PythonCore:
         try:
             thread.busy = True
             if call is None and site in self._starts:
-                call = _call(sys._getframe(1))
+                call = _call(_getframe(1))
             sequence = self._sequence(thread, owner, key, site, call)
             if sequence is not None:
                 sequence.same = effect is Effect.SAME
@@ -538,7 +544,7 @@ class PythonCore:
             new = _Thread(test.number, self._threads, self._waiting)
             # A finalizer can run just before this and make one first.
             thread = cast(_Thread, self._local.__dict__.setdefault("thread", new))
-            self._threads[thread.id] = weakref.ref(thread)
+            self._threads[thread.id] = _weak(thread)
         elif thread.generation != test.number and not thread.busy:
             self._start_over(thread, test.number)
         return thread
@@ -637,7 +643,7 @@ class PythonCore:
         None if it would have to keep `owner` alive, but too much waits to be freed.
         """
         try:
-            return weakref.ref(owner)
+            return _weak(owner)
         except TypeError:
             return self._keep_alive(test.shard(id(owner)), owner)
 
@@ -659,7 +665,7 @@ class PythonCore:
             # One reference is in `strong`, one is the argument of `getrefcount`. If the
             # count is off because other threads are using the object, the worst
             # outcome is that some accesses are forgotten.
-            if sys.getrefcount(strong.target) <= 2:
+            if _refcount(strong.target) <= 2:
                 self._waiting.append(strong.target)
                 self._drop(shard.owners, address)
                 shard.strong.pop(address, None)
@@ -674,7 +680,7 @@ class PythonCore:
             # Takes the entry out when the object dies, before its address can be used
             # again. Made of C functions only, so that nothing can interrupt it.
             popped = map(owners.pop, (address,), (None,), strict=True)
-            get = weakref.ref(owner, partial(next, map(self._dead.append, popped)))
+            get = _weak(owner, partial(next, map(self._dead.append, popped)))
         except TypeError:
             get = self._keep_alive(shard, owner)
             if get is None:

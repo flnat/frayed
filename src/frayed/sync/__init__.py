@@ -1,14 +1,19 @@
 """Replaces synchronization in the standard library with versions that send events."""
 
+import sys
 import threading
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import thread
 from types import FrameType
-from typing import Any
+from typing import Any, Final
 
 from frayed import runtime
 from frayed.core.events import Channel
+
+# As it was when frayed was imported: a test can replace it, and its stand-in would
+# then be called whenever the program makes a lock or a queue.
+getframe: Final = sys._getframe
 
 # What these modules make for themselves is a detail of a queue, a future and so on.
 # Tracking it would order threads that merely use the same one.
