@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from frayed import runtime
-from frayed.rewrite.transform import PLACE, rewrite
+from frayed.rewrite.transform import rewrite
 
 PRELUDE = """
 import dataclasses, enum
@@ -143,6 +143,112 @@ PROGRAMS = {
                 return self.n
         show(B().f())
     """,
+    "order of item access": """
+        d = {}
+        def at(name, value): show(name); return value
+        at("d", d)[at("k", 1)] = at("v", 2)
+        at("d", d)[at("k", 1)] += at("v", 3)
+        at("d", d)[at("k", 5)], x = at("v", (1, 2))
+        def f(d, k):
+            if at("k", k) in at("d", d): return at("d", d)[at("k", k)]
+            at("d", d)[at("k", k)] = 9
+        f(d, 1); f(d, 2)
+        show(at("d", d).pop(at("k", 1), at("default", 0)))
+        del at("d", d)[at("k", 2)]
+        show(d)
+    """,
+    "every kind of item": """
+        l = [1, 2, 3, 4]
+        l[0] += 1; l[1:3] = [7]; l[-1:] += [8]; del l[0]; l.pop(); l.clear()
+        l[:] = "abc"
+        show(l)
+        class Grid:
+            def __getitem__(self, k): show(("get", k)); return 1
+            def __setitem__(self, k, v): show(("set", k, v))
+            def __delitem__(self, k): show(("del", k))
+            def __contains__(self, k): return "yes"
+        g = Grid()
+        g[1, 2] += 1; g[1:2, ...] = 3; g[*l] = 4; del g[0], g[1:]
+        if 1 in g: g[1] = g[1]
+        if 1 not in g: show("never")
+        for g[7] in range(2): pass
+        d = {}
+        d["n"]: int = 3
+        d["m"]: int
+        show(d)
+        import contextlib
+        with contextlib.nullcontext(9) as d["w"]: show(d)
+        d |= {1: 2}
+        show(d)
+    """,
+    "dict methods": """
+        import collections
+        for d in ({}, collections.OrderedDict(), collections.Counter()):
+            d.update({"a": 1}, b=2); d.update([("c", 3)]); d.update()
+            show((d.setdefault("d", 4), d.setdefault("a", 5)))
+            show((d.pop("a"), d.pop("z", 6)))
+            show((d.get("b"), d.get("z"), d.popitem(), d))
+            if "b" in d: del d["b"]
+            show((d.clear(), d))
+        o = collections.OrderedDict(a=1)
+        show((o.setdefault(key="b", default=2), o.pop(key="a"), o))
+        dd = collections.defaultdict(list)
+        dd["x"].append(1); dd["y"] += [2]
+        show(dd)
+        update = dd.update; update(z=1); show(dd)
+    """,
+    "checks": """
+        d = {1: None, 2: "x"}
+        def f(d, k, flag):
+            if flag and k not in d: d[k] = 0
+            if not (k in d) or d[k] is None: d[k] = 1
+            v = d.get(k)
+            if (w := d.get(k, 5)) and v: d[k] = w * 2
+            try: return d[k + 1]
+            except (KeyError, IndexError) as error: d[k] = repr(error)
+            return d[k] if k in d else None
+        show([f(d, k, flag) for k in (0, 1, 2, 9) for flag in (0, 1)])
+        show(d)
+        show([k for k in d if k in d and d[k]])
+    """,
+    "missing key": """
+        def f(d, k):
+            if k not in d: show("missing")
+            d[k] += 1
+        f({}, "k")
+    """,
+    "unhashable key": """
+        def f(d, k):
+            if k not in d: d[k] = 1
+        f({}, [])
+    """,
+    "keys that raise": """
+        class Bad:
+            def __hash__(self): show("hash"); return 1
+            def __eq__(self, other): show("eq"); raise ValueError("no")
+        def f(d, k):
+            if k not in d: d[k] = 1
+        d = {}
+        f(d, Bad()); f(d, Bad())
+    """,
+    "proxies": """
+        class Proxy:
+            @property
+            def __class__(self): show("class"); raise RuntimeError("unbound")
+            def pop(self): return 1
+            def __getitem__(self, k): return 2
+            def __setitem__(self, k, v): show((k, v))
+        p = Proxy()
+        show(p.pop()); p[1] += 1
+    """,
+    "overridden methods": """
+        class Loud(dict):
+            def __setitem__(self, k, v): show(("set", k)); super().__setitem__(k, v)
+            def pop(self, k): show(("pop", k)); return super().pop(k)
+            def __missing__(self, k): self[k] = 0; return 0
+        d = Loud()
+        d["a"] += 1; show(d.pop("a")); show(d)
+    """,
     "locals": """
         def f(b):
             v = b.n
@@ -158,7 +264,7 @@ def outcome(source: str, rewritten: bool) -> tuple[list[str], str]:
     names: dict[str, Any] = {"__name__": "program"}
     if rewritten:
         rewrite(tree, "program.py")
-        names[PLACE] = runtime.Place
+        names.update(runtime.HELPERS)
     error = ""
     try:
         exec(compile(tree, "program.py", "exec"), names)

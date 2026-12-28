@@ -24,6 +24,27 @@ It does not say that the write landed there during this run. It says that nothin
 
 A single write such as `self.done = True` is not reported by itself, because Python already keeps single reads and writes intact.
 
+There are three kinds of sequence:
+
+| Kind | Example | What can go wrong |
+|---|---|---|
+| read-modify-write | `self.count += 1` | An update is lost. |
+| check-then-act | `if key not in cache: cache[key] = make()` | Both threads find nothing, and both act. |
+| check-then-use | `if key in cache: return cache[key]` | The key is removed after the check. |
+
+For check-then-act, one thread that writes is enough. If another thread only made the same check, because it found a value already, frayed reports that too: the other thread could have come first.
+
+**split-lock** in front of the kind means that both steps hold the same lock, but it is released in between:
+
+```python
+with self.lock:
+    value = self.cache.get(key)
+if value is None:
+    value = make()
+    with self.lock:
+        self.cache[key] = value  # another thread may have stored one by now
+```
+
 ## Fix the bug
 
 Hold one lock for the whole sequence, and the same lock for the other write:
@@ -32,6 +53,15 @@ Hold one lock for the whole sequence, and the same lock for the other write:
 def hit(self):
     with self.lock:
         self.count += 1
+```
+
+For a cache with a slow `make`, check again once you hold the lock. `dict.setdefault` is fine too:
+
+```python
+if key not in self.cache:
+    with self.lock:
+        if key not in self.cache:
+            self.cache[key] = make()
 ```
 
 frayed also accepts an order that comes from `Thread.start`, `Thread.join`, or handing an object over through a `queue.Queue`.
@@ -59,15 +89,20 @@ self.hits += 1  # frayed: ignore
 ## What frayed can't see yet
 
 - **Test files.** Only modules that your tests import are analysed.
-- **Checks before writes**, such as `if key not in cache: cache[key] = ...`.
-- **Global variables, items and mutating methods**, such as `d[k] += 1`.
+- **Global and `nonlocal` variables**, such as `global count; count += 1`. A dict in a global variable is tracked.
+- **Lists, sets and other containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked.
+- **A dict that changes during iteration.**
+- **Checks in another function**, such as `if self.has(key): ...`.
+- **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
 - **Properties, thread-local objects and classes with their own `__setattr__`.** Their data can live somewhere else, so frayed leaves them out.
 - **Code that your tests never run from several threads.**
 
 ## False alarms
 
-frayed knows `Lock`, `RLock`, `Thread` and `queue.Queue`. If your code relies on something else, such as a future, an `Event`, a semaphore, or a `Condition` that creates its own lock, frayed can report a race that isn't one. Support for these is planned.
+frayed knows `Lock`, `RLock`, `Thread` and `queue.Queue`. If your code relies on something else, such as a future, an `Event`, a semaphore, or the order that `Condition.notify` gives, frayed can report a race that isn't one. Support for these is planned.
+
+Some code releases a lock between a check and a write on purpose, because computing a value twice does no harm. frayed can't tell, so mark such a line with `# frayed: ignore`.
 
 ## Side effects
 
-Results stay the same under frayed, but tests run slower, and an object without weak-reference support can be freed later, at the latest when its test ends.
+Results stay the same under frayed, but tests run slower. An object without weak-reference support, such as a `dict`, can be freed later, together with everything in it, at the latest when its test ends.

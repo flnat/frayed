@@ -143,6 +143,18 @@ ORDERED = {
                     break
         shared[0].hit()
     together(first, second)""",
+    "condition with its own lock": """
+    condition, ready = threading.Condition(), []
+    def first():
+        with condition:
+            c.hit()
+            ready.append(1)
+            condition.notify()
+    def second():
+        with condition:
+            condition.wait_for(lambda: ready)
+            c.hit()
+    together(second, first)""",
     "condition on a user lock": """
     condition, ready = threading.Condition(threading.RLock()), []
     def first():
@@ -169,8 +181,24 @@ def test_using_the_same_queue_does_not_order_threads(run: Run) -> None:
     import queue
     q = queue.Queue()
     def work():
+        q.put(1)
         c.hit()
         q.put(1)
+    together(work, work, pause=0.005)"""
+    result = run(counter("self.n += 1"), repeated(body.strip()))
+    result.assert_outcomes(failed=RUNS)
+
+
+def test_using_the_same_future_or_event_does_not_order_threads(run: Run) -> None:
+    body = """
+    from concurrent.futures import Future
+    future, event = Future(), threading.Event()
+    def work():
+        future.done()
+        event.set()
+        c.hit()
+        future.done()
+        event.set()
     together(work, work, pause=0.005)"""
     result = run(counter("self.n += 1"), repeated(body.strip()))
     result.assert_outcomes(failed=RUNS)

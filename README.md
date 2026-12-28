@@ -4,7 +4,7 @@ Find thread-safety bugs in Python with the tests you already have: `pytest --fra
 
 **[Documentation](https://flnat.github.io/frayed/)**
 
-> **Early development.** frayed is not on PyPI yet. It finds unlocked updates such as `self.count += 1`. Caches and other checks come next.
+> **Early development.** frayed is not on PyPI yet. It finds unlocked updates such as `self.count += 1` and unsafe caches such as `if key not in cache: cache[key] = ...`.
 
 Without the GIL, code such as `self.count += 1` loses updates when two threads run it at once. A normal test rarely fails because of it. frayed watches which thread reads and writes what, and reports the bug even if the threads never overlapped during the run.
 

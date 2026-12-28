@@ -3,7 +3,7 @@
 import _thread
 import sys
 import threading
-from types import TracebackType
+from types import FrameType, TracebackType
 from typing import Any, ClassVar, NoReturn
 
 from frayed import runtime
@@ -20,11 +20,22 @@ def _is_internal(module: object) -> bool:
     )
 
 
+def _made_internally(caller: FrameType) -> bool:
+    if caller.f_code is threading.Condition.__init__.__code__:
+        # `Condition()` makes the lock that its user then holds. What matters is who
+        # made the condition.
+        outer: FrameType | None = caller
+        while outer and outer.f_globals.get("__name__") == "threading":
+            outer = outer.f_back
+        caller = outer or caller
+    return _is_internal(caller.f_globals.get("__name__"))
+
+
 class _LockType(type):
     original: Any
 
     def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        if _is_internal(sys._getframe(1).f_globals.get("__name__")):
+        if _made_internally(sys._getframe(1)):
             return cls.original(*args, **kwargs)
         return super().__call__(*args, **kwargs)
 
@@ -90,12 +101,16 @@ class RLock(_Tracked, metaclass=_LockType):
     # `threading.Condition` uses these to let go of the lock while it waits.
 
     def _release_save(self) -> object:
-        runtime.releasing(self._channel)
-        return self._lock._release_save()
+        depth = self._recursion_count()
+        for _ in range(depth):
+            runtime.releasing(self._channel)
+        return depth, self._lock._release_save()
 
-    def _acquire_restore(self, state: object) -> None:
+    def _acquire_restore(self, saved: tuple[int, object]) -> None:
+        depth, state = saved
         self._lock._acquire_restore(state)
-        runtime.acquired(self._channel)
+        for _ in range(depth):
+            runtime.acquired(self._channel)
 
     def _is_owned(self) -> bool:
         owned: bool = self._lock._is_owned()

@@ -5,33 +5,44 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-# Hashing or comparing a key must not run user code.
+# An attribute is its name. An item is a tuple with one value, which keeps `x["a"]`
+# apart from `x.a`. Hashing or comparing a key must not run user code.
 type Key = Hashable
+
+# Every item of a container at once, for `clear`.
+ALL_ITEMS: Key = ()
 
 
 class SequenceKind(Enum):
     READ_MODIFY_WRITE = "read-modify-write"
+    CHECK_THEN_ACT = "check-then-act"
+    CHECK_THEN_USE = "check-then-use"
 
 
-@dataclass(frozen=True, slots=True)
-class SequenceInfo:
-    """What ends at a write site: the reads that the write depends on."""
+# The reads that can start a sequence, by site, and what each of them would make it.
+type Starts = Mapping[int, SequenceKind]
 
-    kind: SequenceKind
-    reads: frozenset[int]
+
+class Effect(Enum):
+    """What a write does to its location."""
+
+    SET = "set"
+    REMOVE = "remove"
 
 
 @dataclass(frozen=True, slots=True)
 class Race:
     """A sequence, and a write in another thread that can interrupt it.
 
-    `read`, `write` and `other` are site ids.
+    `start`, `end` and `other` are site ids.
     """
 
     kind: SequenceKind
-    read: int
-    write: int
+    start: int
+    end: int
     other: int
+    # Both ends hold the same lock, but it is released in between.
+    split_lock: bool
     owner: str
     key: Key
 
@@ -41,14 +52,18 @@ class Channel(Protocol):
 
 
 class Core(Protocol):
-    def register(self, sequences: Mapping[int, SequenceInfo]) -> None:
-        """Add the sequences found in one module, by the site of their write."""
+    def register(self, sequences: Mapping[int, Starts]) -> None:
+        """Add the sequences found in one module, by the site they end at."""
 
     def new_channel(self) -> Channel: ...
 
-    def on_read(self, owner: object, key: Key, site: int) -> None: ...
+    def on_read(self, owner: object, key: Key, site: int) -> None:
+        """Call after the real read, also if it found nothing."""
 
-    def on_write(self, owner: object, key: Key, site: int) -> None: ...
+    def on_write(
+        self, owner: object, key: Key, site: int, effect: Effect = Effect.SET
+    ) -> None:
+        """Call after the real write."""
 
     def on_acquire(self, lock: Channel) -> None:
         """Call after the real acquire."""

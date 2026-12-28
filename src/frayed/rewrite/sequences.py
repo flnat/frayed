@@ -1,31 +1,69 @@
-"""Finds the writes in a function that depend on an earlier read of the same attribute.
+"""Finds the sequences in a function: a read, and an access that depends on it.
 
-The analysis follows values through local variables. It pairs a read with a write only
-if the read has run on *every* path to the write. Otherwise a read left over from an
+A write can depend on a read in two ways. Its value comes from the read, or the read
+decided whether the write runs. A use such as `cache[key]` depends on the check that the
+key is there.
+
+The analysis follows values through local variables. It pairs a read with a later access
+only if the read has run on *every* path there. Otherwise a read left over from an
 earlier call could be taken for the start of the sequence.
 
-Reads and writes are paired by attribute name. Whether both used the same object is
-checked at run time.
+Accesses are paired by the text of the attribute name or item key. Whether both used the
+same object is checked at run time, so `d = self.cache` in between does no harm.
 """
 
 import ast
 from collections.abc import Iterable, Sequence
 
-# attribute name -> the reads the value can come from
-type Origins = dict[str, frozenset[ast.Attribute]]
+from frayed.core.events import SequenceKind
+
+# attribute name or item key -> the reads a value can come from
+type Origins = dict[str, frozenset[ast.expr]]
 # local variable -> where its value comes from. None after a return, raise or break.
 type State = dict[str, Origins] | None
 
 type Scope = ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
-_NEW_SCOPE = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+# The entry of a state for the reads that decided that this code runs. No variable can
+# have this name.
+CONTROL = "if"
 
 
-def find_updates(scope: Scope) -> dict[ast.Attribute, frozenset[ast.Attribute]]:
-    """Map each dependent write directly in `scope` to the reads that can start it."""
+def find_sequences(scope: Scope) -> dict[ast.expr, dict[ast.expr, SequenceKind]]:
+    """Map each dependent access directly in `scope` to the reads that can start it."""
     analysis = _Analysis()
     analysis.block(scope.body, {})
     return analysis.found
+
+
+def _key(node: ast.expr) -> str | None:
+    if any(isinstance(part, ast.Slice) for part in ast.walk(node)):
+        return None
+    return f"[{ast.unparse(node)}]"
+
+
+def item_key(node: ast.expr) -> str | None:
+    """Return the key of `x[key]`, `key in x`, `x.get(key)` or `x.pop(key)`."""
+    match node:
+        case ast.Subscript():
+            return _key(node.slice)
+        case ast.Compare(ops=[ast.In() | ast.NotIn()]):
+            return _key(node.left)
+        case (
+            ast.Call(func=ast.Attribute(attr="get"), args=[key] | [key, _], keywords=[])
+            | ast.Call(func=ast.Attribute(attr="pop"), args=[key], keywords=[])
+        ):
+            # `pop` with a default is safe without a check.
+            return None if isinstance(key, ast.Starred) else _key(key)
+    return None
+
+
+def _catches_key_error(handler: ast.ExceptHandler) -> bool:
+    kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any(
+        isinstance(kind, ast.Name) and kind.id in ("KeyError", "LookupError")
+        for kind in kinds
+    )
 
 
 def _add(into: Origins, origins: Origins) -> None:
@@ -33,14 +71,52 @@ def _add(into: Origins, origins: Origins) -> None:
         into[name] = into.get(name, frozenset()) | reads
 
 
+def _owner(node: ast.expr) -> str:
+    match node:
+        case (
+            ast.Attribute(value=owner)
+            | ast.Subscript(value=owner)
+            | ast.Compare(comparators=[owner, *_])
+            | ast.Call(func=ast.Attribute(value=owner))
+        ):
+            return ast.unparse(owner)
+    raise TypeError(node)
+
+
 def _either(a: Origins, b: Origins) -> Origins:
-    return {name: a[name] | b[name] for name in a.keys() & b.keys()}
+    """Return what is read on both of two paths, with the reads of either."""
+    both = {}
+    for name in a.keys() & b.keys():
+        reads = a[name]
+        if reads != b[name]:
+            # `x[k]` on one path and `y[k]` on the other have nothing in common.
+            owners = {_owner(read) for read in a[name]}
+            owners &= {_owner(read) for read in b[name]}
+            reads = frozenset(r for r in a[name] | b[name] if _owner(r) in owners)
+        if reads:
+            both[name] = reads
+    return both
+
+
+def _under(state: dict[str, Origins], checks: Origins) -> dict[str, Origins]:
+    """Return a copy of `state` for code that runs only because of `checks`."""
+    control = dict(state.get(CONTROL, {}))
+    _add(control, checks)
+    return {**state, CONTROL: control}
 
 
 def _join(a: State, b: State) -> State:
     if a is None or b is None:
         return b if a is None else a
     return {name: _either(a[name], b[name]) for name in a.keys() & b.keys()}
+
+
+def _after(before: dict[str, Origins], a: State, b: State) -> State:
+    """Join two branches. If both go on, the check no longer matters after them."""
+    joined = _join(a, b)
+    if a is None or b is None or joined is None:
+        return joined
+    return {**joined, CONTROL: before.get(CONTROL, {})}
 
 
 def _assigned(nodes: Iterable[ast.AST]) -> set[str]:
@@ -66,9 +142,34 @@ class _Loop:
 
 class _Analysis:
     def __init__(self) -> None:
-        self.found: dict[ast.Attribute, frozenset[ast.Attribute]] = {}
+        self.found: dict[ast.expr, dict[ast.expr, SequenceKind]] = {}
         self.loops: list[_Loop] = []
         self.recording = True
+
+    def end(
+        self, node: ast.expr, name: str, origins: Origins, state: dict[str, Origins]
+    ) -> None:
+        """Record the sequences that end with the write `node`."""
+        checks = dict.fromkeys(
+            state.get(CONTROL, {}).get(name, ()), SequenceKind.CHECK_THEN_ACT
+        )
+        reads = dict.fromkeys(origins.get(name, ()), SequenceKind.READ_MODIFY_WRITE)
+        self._record(node, {**checks, **reads})
+
+    def use(self, node: ast.expr, name: str, state: dict[str, Origins]) -> None:
+        """Record the sequences that end with reading the item `node`."""
+        checks = state.get(CONTROL, {}).get(name, frozenset())
+        # `d[k]` doesn't ask whether the key is there.
+        starts = {
+            check: SequenceKind.CHECK_THEN_USE
+            for check in checks
+            if not isinstance(check, ast.Subscript)
+        }
+        self._record(node, starts)
+
+    def _record(self, node: ast.expr, starts: dict[ast.expr, SequenceKind]) -> None:
+        if starts and self.recording:
+            self.found.setdefault(node, {}).update(starts)
 
     # Expressions
 
@@ -83,24 +184,38 @@ class _Analysis:
             case ast.Attribute(ctx=ast.Load()):
                 _add(origins, self.value(node.value, state))
                 _add(origins, {node.attr: frozenset([node])})
+            case ast.Subscript(ctx=ast.Load()) if key := item_key(node):
+                _add(origins, self.value(node.value, state))
+                _add(origins, self.value(node.slice, state))
+                self.use(node, key, state)
+                _add(origins, {key: frozenset([node])})
+            case ast.Call() if key := item_key(node):
+                for child in ast.iter_child_nodes(node):
+                    _add(origins, self.value(child, state))
+                if isinstance(node.func, ast.Attribute) and node.func.attr == "pop":
+                    self.end(node, key, {}, state)
+                else:
+                    _add(origins, {key: frozenset([node])})
             case ast.NamedExpr():
                 origins = self.value(node.value, state)
                 state[node.target.id] = origins
             case ast.IfExp():
-                _add(origins, self.value(node.test, state))
-                yes, no = dict(state), dict(state)
+                if_true, if_false = self.test(node.test, state)
+                _add(origins, _either(if_true, if_false))
+                yes, no = _under(state, if_true), _under(state, if_false)
                 _add(
                     origins,
                     _either(self.value(node.body, yes), self.value(node.orelse, no)),
                 )
-                self._replace(state, _join(yes, no))
+                self._replace(state, _after(state, yes, no))
             case ast.BoolOp():
-                _add(origins, self.value(node.values[0], state))
-                self._maybe(node.values[1:], state)
+                _add(origins, _either(*self.test(node, state)))
             case ast.Compare():
                 _add(origins, self.value(node.left, state))
                 _add(origins, self.value(node.comparators[0], state))
                 self._maybe(node.comparators[1:], state)
+                if key := item_key(node):
+                    _add(origins, {key: frozenset([node])})
             case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
                 _add(origins, self.value(node.generators[0].iter, state))
                 self._maybe([node], state)
@@ -108,6 +223,32 @@ class _Analysis:
                 for child in ast.iter_child_nodes(node):
                     _add(origins, self.value(child, state))
         return origins
+
+    def test(
+        self, node: ast.expr, state: dict[str, Origins]
+    ) -> tuple[Origins, Origins]:
+        """Return the reads that surely ran if `node` is true, and if it is false."""
+        match node:
+            case ast.UnaryOp(op=ast.Not()):
+                if_true, if_false = self.test(node.operand, state)
+                return if_false, if_true
+            case ast.BoolOp():
+                first, *rest = node.values
+                if_true, if_false = self.test(first, state)
+                goes_on = isinstance(node.op, ast.And)
+                inner = dict(state)
+                for operand in rest:
+                    # It runs only if the operands before it did not settle the result.
+                    checks = if_true if goes_on else if_false
+                    more = self.test(operand, inner := _under(inner, checks))
+                    if goes_on:
+                        _add(if_true, more[0])
+                    else:
+                        _add(if_false, more[1])
+                self._maybe(rest, state)
+                return if_true, if_false
+        origins = self.value(node, state)
+        return dict(origins), dict(origins)
 
     @staticmethod
     def _replace(state: dict[str, Origins], new: State) -> None:
@@ -132,10 +273,12 @@ class _Analysis:
                 state[name] = origins
             case ast.Attribute():
                 self.value(target.value, state)
-                reads = origins.get(target.attr)
-                if reads and self.recording:
-                    known = self.found.get(target, frozenset())
-                    self.found[target] = known | reads
+                self.end(target, target.attr, origins, state)
+            case ast.Subscript():
+                self.value(target.value, state)
+                self.value(target.slice, state)
+                if key := item_key(target):
+                    self.end(target, key, origins, state)
             case ast.Tuple(elts=targets) | ast.List(elts=targets):
                 parts: list[tuple[Origins, ast.expr | None]]
                 if (
@@ -200,9 +343,11 @@ class _Analysis:
                 loop.at_continue = _join(loop.at_continue, state)
                 return None
             case ast.If():
-                self.value(node.test, state)
-                return _join(
-                    self.block(node.body, state), self.block(node.orelse, state)
+                if_true, if_false = self.test(node.test, state)
+                return _after(
+                    state,
+                    self.block(node.body, _under(state, if_true)),
+                    self.block(node.orelse, _under(state, if_false)),
                 )
             case ast.While() | ast.For() | ast.AsyncFor():
                 return self.loop(node, state)
@@ -222,6 +367,9 @@ class _Analysis:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 state.pop(node.name, None)
             case ast.Delete():
+                for target in node.targets:
+                    if isinstance(target, ast.Attribute | ast.Subscript):
+                        self.store(target, {}, state)
                 self._maybe(node.targets, state)
             case _:
                 for child in ast.iter_child_nodes(node):
@@ -261,8 +409,8 @@ class _Analysis:
         loop = _Loop()
         self.loops.append(loop)
         if isinstance(node, ast.While):
-            self.value(node.test, top)
-            body = dict(top)
+            if_true, _ = self.test(node.test, top)
+            body = _under(top, if_true)
         else:
             body = dict(top)
             self.store(node.target, items, body)
@@ -273,9 +421,12 @@ class _Analysis:
     def try_(self, node: ast.Try | ast.TryStar, state: dict[str, Origins]) -> State:
         # An exception can come from any point of the body.
         interrupted = _without(state, _assigned(node.body))
+        lookups = self.first_lookups(node.body, state)
         end = self.block(node.orelse, self.block(node.body, state))
         for handler in node.handlers:
             caught = _without(interrupted, {handler.name} if handler.name else set())
+            if caught is not None and _catches_key_error(handler):
+                caught = _under(caught, lookups)
             end = _join(end, self.block(handler.body, caught))
         if node.finalbody:
             parts = [*node.body, *node.orelse, *node.handlers]
@@ -287,6 +438,34 @@ class _Analysis:
             end = self.block(node.finalbody, end)
             self.recording = recording
         return end
+
+    def first_lookups(
+        self, body: Sequence[ast.stmt], state: dict[str, Origins]
+    ) -> Origins:
+        """Return the reads of `x[key]` that a `KeyError` from `body` can come from.
+
+        Only the first statement counts. Later ones may not have run.
+        """
+        first = body[0]
+        while isinstance(first, ast.With):
+            first = first.body[0]
+        if not isinstance(first, ast.Assign | ast.AnnAssign | ast.Return | ast.Expr):
+            return {}
+        recording, self.recording = self.recording, False
+        origins = self.value(first.value, dict(state))
+        self.recording = recording
+        inside = set(ast.walk(first))
+        return {
+            name: found
+            for name, reads in origins.items()
+            if (
+                found := frozenset(
+                    read
+                    for read in reads
+                    if isinstance(read, ast.Subscript) and read in inside
+                )
+            )
+        }
 
     def match(self, node: ast.Match, state: dict[str, Origins]) -> State:
         self.value(node.subject, state)

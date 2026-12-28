@@ -6,7 +6,7 @@ Without the GIL, code such as `self.count += 1` loses updates when two threads r
 
 !!! warning "Early development"
 
-    frayed is not on PyPI yet. It finds unlocked updates of attributes. Caches and other checks come next. See [what it can't see yet](guide.md#what-frayed-cant-see-yet).
+    frayed is not on PyPI yet. It finds unlocked updates and unsafe caches. See [what it can't see yet](guide.md#what-frayed-cant-see-yet).
 
 ## Install
 
