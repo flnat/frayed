@@ -11,6 +11,7 @@ on. That one is made by `threading` itself, so it orders nothing on top of them.
 import sys
 import threading
 from collections.abc import Callable
+from concurrent.futures import _base
 from functools import wraps
 from typing import Any
 
@@ -30,6 +31,10 @@ CONDITION = "condition"
 SEMAPHORE = "semaphore"
 BARRIER = "barrier"
 
+# The condition of a future is how its end is handed over, so it orders also where the
+# standard library makes the future for itself.
+_FUTURE = _base.Future.__init__.__code__
+
 
 def _skip_internal(
     patches: Patches, cls: Any, holder: Callable[[Any], object], name: str
@@ -42,12 +47,28 @@ def _skip_internal(
         __tracebackhide__ = True
         init(self, *args, **kwargs)
         try:
-            if made_internally(sys._getframe(1)):
+            made_by = sys._getframe(1)
+            if made_by.f_code is not _FUTURE and made_internally(made_by):
                 order_nothing_by(holder(self), name)
         except Exception:
             runtime.record_fault()
 
     patches.set(cls, "__init__", tracked_init)
+
+
+class _Answer:
+    """What the predicate of a `wait_for` returned. Keeps how that asked for its truth,
+    so that nobody has to ask again."""
+
+    __slots__ = ("true", "value")
+
+    def __init__(self, value: object) -> None:
+        self.value = value
+        self.true = False
+
+    def __bool__(self) -> bool:
+        self.true = bool(self.value)
+        return self.true
 
 
 def _install_event(patches: Patches) -> None:
@@ -104,12 +125,12 @@ def _install_condition(patches: Patches) -> None:
         self: Any, predicate: Callable[[], Any], timeout: float | None = None
     ) -> Any:
         __tracebackhide__ = True
-        result = wait_for(self, predicate, timeout)
+        answer: _Answer = wait_for(self, lambda: _Answer(predicate()), timeout)
         # Also if there was nothing to wait for any more. Whether the notification came
         # before this call or during it is a matter of timing.
-        if result:
+        if answer.true:
             receive(self, CONDITION)
-        return result
+        return answer.value
 
     @wraps(notify)
     def tracked_notify(self: Any, n: int = 1) -> None:
@@ -117,7 +138,12 @@ def _install_condition(patches: Patches) -> None:
         notify(self, n)
         # Afterwards, because `notify` raises without the lock. No waiter returns before
         # this thread has let go of it.
-        send(self, CONDITION)
+        try:
+            send(self, CONDITION)
+        except RecursionError:
+            # A future and a queue notify halfway through their own calls, which must
+            # not stop there.
+            pass
 
     patches.set(condition, "__init__", tracked_init)
     _skip_internal(patches, condition, lambda self: self, CONDITION)

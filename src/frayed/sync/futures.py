@@ -1,8 +1,9 @@
 """Submitting a task comes before the task, and its end before anyone learns of it.
 
-A future has one clock for the thread that set its result, and one for the thread that
-cancelled it. Only what has happened to the future is received, so a call that times out
-or reports "not yet" orders nothing. Cancelling and adding a callback are hand-offs too.
+Setting a result or an exception and cancelling all notify the condition of the future,
+and that is where the hand-over is sent. Only what has happened to the future is
+received, so a call that times out or reports "not yet" orders nothing. Adding a
+callback is a hand-off too.
 
 What an executor uses for its own bookkeeping, such as the queue of its workers, is made
 by `concurrent.futures` and orders nothing.
@@ -11,26 +12,27 @@ by `concurrent.futures` and orders nothing.
 from collections.abc import Callable, Iterable, Iterator
 from concurrent import futures
 from concurrent.futures import _base, thread
-from functools import wraps
+from functools import partial, wraps
 from typing import Any
 
 from frayed import runtime
 from frayed.sync import Patches, receive, send
+from frayed.sync.handoffs import CONDITION
 
-# A future keeps these clocks on its `_condition`.
-DONE = "done"
-CANCELLED = "cancelled"
+# On the condition of a future, next to the condition's own clock
 SUBMITTED = "submitted"
+
+_ENDED = (_base.FINISHED, _base.CANCELLED, _base.CANCELLED_AND_NOTIFIED)
 
 
 def _observe(future: Any) -> None:
     """Receive from whoever ended `future`, if anyone has."""
     try:
-        state = future._state
-        if state == _base.FINISHED:
-            receive(future._condition, DONE)
-        elif state in (_base.CANCELLED, _base.CANCELLED_AND_NOTIFIED):
-            receive(future._condition, CANCELLED)
+        if future._state in _ENDED:
+            # Whoever ends a future holds this lock until it has notified. Those who
+            # wait for one of several futures are woken before that.
+            with future._condition:
+                receive(future._condition, CONDITION)
     except Exception:
         runtime.record_fault()
 
@@ -40,49 +42,11 @@ def _observed(future: Any) -> Any:
     return future
 
 
-def _install_ends(patches: Patches, future_class: Any) -> None:
-    """The calls that end a future."""
-    set_result = future_class.set_result
-    set_exception = future_class.set_exception
-    cancel = future_class.cancel
-    unfinished = (_base.PENDING, _base.RUNNING)
-
-    @wraps(set_result)
-    def tracked_set_result(self: Any, result: object) -> None:
-        __tracebackhide__ = True
-        # Otherwise it raises, and hands nothing over.
-        if self._state in unfinished:
-            send(self._condition, DONE)
-        set_result(self, result)
-
-    @wraps(set_exception)
-    def tracked_set_exception(self: Any, exception: BaseException | None) -> None:
-        __tracebackhide__ = True
-        if self._state in unfinished:
-            send(self._condition, DONE)
-        set_exception(self, exception)
-
-    @wraps(cancel)
-    def tracked_cancel(self: Any) -> bool:
-        __tracebackhide__ = True
-        # Only a pending future can still be cancelled. Should it start right now, its
-        # clock is never received.
-        if self._state == _base.PENDING:
-            send(self._condition, CANCELLED)
-        cancelled: bool = cancel(self)
-        if cancelled:
-            _observe(self)  # it may have been cancelled before
-        return cancelled
-
-    patches.set(future_class, "set_result", tracked_set_result)
-    patches.set(future_class, "set_exception", tracked_set_exception)
-    patches.set(future_class, "cancel", tracked_cancel)
-
-
 def _install_queries(patches: Patches, future_class: Any) -> None:
     """The calls that tell how a future ended."""
     result = future_class.result
     exception = future_class.exception
+    cancel = future_class.cancel
     done, cancelled = future_class.done, future_class.cancelled
     start_or_drop = future_class.set_running_or_notify_cancel
 
@@ -125,6 +89,14 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
             _observe(self)
         return wanted
 
+    @wraps(cancel)
+    def tracked_cancel(self: Any) -> bool:
+        __tracebackhide__ = True
+        gone: bool = cancel(self)
+        if gone:
+            _observe(self)  # it may have been cancelled before
+        return gone
+
     @wraps(done)
     def tracked_done(self: Any) -> bool:
         finished: bool = done(self)
@@ -141,6 +113,7 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
 
     patches.set(future_class, "result", tracked_result)
     patches.set(future_class, "exception", tracked_exception)
+    patches.set(future_class, "cancel", tracked_cancel)
     patches.set(future_class, "done", tracked_done)
     patches.set(future_class, "cancelled", tracked_cancelled)
     patches.set(future_class, "set_running_or_notify_cancel", tracked_start_or_drop)
@@ -161,19 +134,25 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
 def _install_callbacks(patches: Patches, future_class: Any) -> None:
     add_done_callback = future_class.add_done_callback
 
+    # Runs in the thread that ends the future, just before the callback it stands for.
+    def callback(added: Any, future: object) -> None:
+        runtime.received(added)
+
     @wraps(add_done_callback)
     def tracked_add_done_callback(self: Any, fn: Callable[[Any], object]) -> None:
         __tracebackhide__ = True
         added = runtime.new_channel()
         runtime.sending(added)
-
-        # Runs here or in the thread that ends the future, whichever comes later.
-        def callback(future: Any) -> None:
-            runtime.received(added)
-            _observe(future)
-            fn(future)
-
-        add_done_callback(self, callback)
+        # `fn` runs in the thread that ends the future, or right here if that has
+        # happened. It is called as it is, so that a chain of callbacks gets no deeper.
+        with self._condition:
+            ended = self._state in _ENDED
+            if not ended:
+                self._done_callbacks.append(partial(callback, added))
+                add_done_callback(self, fn)
+        if ended:
+            _observe(self)
+            add_done_callback(self, fn)
 
     patches.set(future_class, "add_done_callback", tracked_add_done_callback)
 
@@ -198,8 +177,10 @@ def _install_waiting(patches: Patches) -> None:
         fs: Iterable[Any], timeout: float | None = None
     ) -> Iterator[Any]:
         __tracebackhide__ = True
-        # `map` keeps no reference to a future that has been handed out.
-        yield from map(_observed, as_completed(fs, timeout))
+        # Neither this frame nor `map` keeps a future that has been handed out.
+        ended = as_completed(fs, timeout)
+        del fs
+        yield from map(_observed, ended)
 
     for module in (futures, _base):
         patches.set(module, "wait", tracked_wait)
@@ -212,15 +193,15 @@ def _install_submission(patches: Patches) -> None:
     init, run = work_item.__init__, work_item.run
 
     @wraps(init)
-    def tracked_init(self: Any, *args: Any) -> None:
-        init(self, *args)
+    def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
         send(self.future._condition, SUBMITTED)  # before `submit` puts it in the queue
 
     @wraps(run)
-    def tracked_run(self: Any, *args: Any) -> None:
+    def tracked_run(self: Any, *args: Any, **kwargs: Any) -> None:
         receive(self.future._condition, SUBMITTED)
         try:
-            run(self, *args)
+            run(self, *args, **kwargs)
         finally:
             # The task's exception can reach this frame, and `run` breaks the same
             # reference cycle.
@@ -232,7 +213,6 @@ def _install_submission(patches: Patches) -> None:
 
 def install(patches: Patches) -> None:
     future_class: Any = _base.Future
-    _install_ends(patches, future_class)
     _install_queries(patches, future_class)
     _install_callbacks(patches, future_class)
     _install_waiting(patches)

@@ -19,45 +19,38 @@ TASKS = "tasks"
 _ORIGINAL: Final = _queue.SimpleQueue
 
 
-class _SimpleQueueType(type):
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        # A thread pool has a queue of its own, which orders nothing.
-        if cls is SimpleQueue and made_internally(sys._getframe(1)):
-            return _ORIGINAL(*args, **kwargs)
-        return super().__call__(*args, **kwargs)
-
-    # Queues made before, or for the standard library, are of the original type.
-    def __instancecheck__(cls, instance: object) -> bool:
-        if cls is SimpleQueue:
-            return isinstance(instance, _ORIGINAL)
-        return super().__instancecheck__(instance)
-
-    def __subclasscheck__(cls, subclass: type) -> bool:
-        if cls is SimpleQueue:
-            return issubclass(subclass, _ORIGINAL)
-        return super().__subclasscheck__(subclass)
-
-
-class SimpleQueue(_queue.SimpleQueue[Any], metaclass=_SimpleQueueType):
+class SimpleQueue(_queue.SimpleQueue[Any]):
     """`queue.SimpleQueue` is written in C and takes no other methods, so this stands
-    in for it."""
+    in for it. It has no metaclass, which would not go together with that of another
+    base class.
+
+    Its objects can outlive frayed, down to the end of the interpreter, when this module
+    has been emptied under them. So once frayed stops, they need nothing from it.
+    """
 
     # It shows itself as the original, and is found as that by `pickle`.
     __module__ = "_queue"
     __slots__ = ("_frayed_clocks",)
     _frayed_clocks: Clocks
+    _frayed_clocks_type = Clocks
+    _frayed_tracking = False  # on while frayed runs
 
     def __new__(cls, *args: Any, **kwargs: Any) -> SimpleQueue:
         self = super().__new__(cls, *args, **kwargs)
-        self._frayed_clocks = Clocks()
+        self._frayed_clocks = cls._frayed_clocks_type()
+        # A thread pool has a queue of its own, which orders nothing.
+        if cls._frayed_tracking and made_internally(sys._getframe(1)):
+            self._frayed_clocks[ITEMS] = None
         return self
 
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
-        send(self, ITEMS)
+        if self._frayed_tracking:
+            send(self, ITEMS)
         super().put(item, block, timeout)
 
     def put_nowait(self, item: Any) -> None:
-        send(self, ITEMS)
+        if self._frayed_tracking:
+            send(self, ITEMS)
         super().put_nowait(item)
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
@@ -65,10 +58,11 @@ class SimpleQueue(_queue.SimpleQueue[Any], metaclass=_SimpleQueueType):
         item = super().get(block, timeout)
         # The item is taken and cannot go back to the front, so it has to arrive,
         # even without stack left for frayed.
-        try:
-            receive(self, ITEMS)
-        except RecursionError:
-            pass
+        if self._frayed_tracking:
+            try:
+                receive(self, ITEMS)
+            except RecursionError:
+                pass
         return item
 
     def get_nowait(self) -> Any:
@@ -76,10 +70,11 @@ class SimpleQueue(_queue.SimpleQueue[Any], metaclass=_SimpleQueueType):
         item = super().get_nowait()
         # The item is taken and cannot go back to the front, so it has to arrive,
         # even without stack left for frayed.
-        try:
-            receive(self, ITEMS)
-        except RecursionError:
-            pass
+        if self._frayed_tracking:
+            try:
+                receive(self, ITEMS)
+            except RecursionError:
+                pass
         return item
 
     # A subclass keeps the usual message.
@@ -123,5 +118,6 @@ def _install_queue(patches: Patches) -> None:
 
 def install(patches: Patches) -> None:
     _install_queue(patches)
+    patches.set(SimpleQueue, "_frayed_tracking", True)
     patches.set(queue, "SimpleQueue", SimpleQueue)
     patches.set(_queue, "SimpleQueue", SimpleQueue)

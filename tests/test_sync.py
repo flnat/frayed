@@ -382,6 +382,9 @@ def use():
     assert not gone.set_running_or_notify_cancel()
     assert done.done() and done.result() == 3 and failed.exception()
     done.add_done_callback(lambda _: None)
+    later = futures.Future()
+    later.add_done_callback(lambda _: None)
+    later.set_result(1)
     assert futures.wait([done]).done == {done}
     assert list(futures.as_completed([done])) == [done]
     with futures.ThreadPoolExecutor(1) as pool:
@@ -407,8 +410,6 @@ PATCHES = {
     "put_nowait",
     "get",
     "get_nowait",
-    "tracked_set_result",
-    "tracked_set_exception",
     "tracked_cancel",
     "tracked_start_or_drop",
     "tracked_result",
@@ -822,6 +823,147 @@ def test_objects_show_nothing_of_their_clocks(run: Run) -> None:
         assert b"frayed" not in pickle.dumps(waiters)
     """
     run(app, test).assert_outcomes(passed=2)
+
+
+# A class of one's own can bring a metaclass, which one of the standard library's must
+# not stand in the way of.
+MIXED = """
+import abc, queue, typing
+
+class Source(abc.ABC):
+    @abc.abstractmethod
+    def read(self): ...
+
+class Named(typing.Protocol):
+    name: str
+
+class Singleton(type):
+    made = {}
+
+    def __call__(cls):
+        return cls.made.setdefault(cls, super().__call__())
+
+class Inbox(queue.SimpleQueue, Source):
+    def read(self):
+        return self.get()
+
+class Outbox(queue.SimpleQueue, Named):
+    name = "out"
+
+class Bus(queue.SimpleQueue, metaclass=Singleton):
+    pass
+"""
+
+
+def test_a_simple_queue_takes_a_metaclass_along(run: Run) -> None:
+    test = """
+    def test_classes():
+        for cls in (app.Inbox, app.Outbox, app.Bus):
+            box = cls()
+            box.put(1)
+            assert box.get() == 1
+        assert app.Bus() is app.Bus()
+    """
+    run(MIXED, test).assert_outcomes(passed=1)
+
+
+def test_a_simple_queue_works_while_the_interpreter_shuts_down(
+    pytester: pytest.Pytester,
+) -> None:
+    result = pytester.runpython_c(
+        dedent("""
+        import os, queue, sys
+        from frayed import sync
+
+        patches = sync.install()
+
+        class Box(queue.SimpleQueue):
+            pass
+
+        class Client:
+            def __init__(self):
+                self.jobs, self.kind = queue.SimpleQueue(), queue.SimpleQueue
+
+            def __del__(self, write=os.write, box=Box):
+                for jobs in (self.jobs, self.kind(), box()):
+                    jobs.put(1)
+                    jobs.put_nowait(2)
+                    write(2, b"got %d%d\\n" % (jobs.get(), jobs.get_nowait()))
+
+        sys.client = Client()
+        patches.undo()
+        """)
+    )
+    assert result.ret == 0
+    assert result.errlines == ["got 12"] * 3
+
+
+def test_results_of_as_completed_are_not_kept(run: Run) -> None:
+    test = """
+    import gc, weakref
+    from concurrent import futures
+
+    class Big:
+        pass
+
+    def test_freed():
+        kept = []
+        with futures.ThreadPoolExecutor(2) as pool:
+            for future in futures.as_completed([pool.submit(Big) for _ in range(5)]):
+                kept.append(weakref.ref(future.result()))
+                del future
+                gc.collect()
+                assert [ref() for ref in kept[:-1]] == [None] * (len(kept) - 1)
+    """
+    run("", test).assert_outcomes(passed=1)
+
+
+# Each callback ends the next future, which runs that one's callback, and so on. What
+# frayed adds to each link shortens the longest chain that fits on the stack.
+CHAINS = """
+from concurrent import futures
+
+def chain(end, length=200):
+    links = [futures.Future() for _ in range(length)]
+    for this, following in zip(links, links[1:]):
+        this.add_done_callback(lambda _, following=following: end(following))
+    end(links[0])
+    return sum(link.done() for link in links)
+
+class Truth:
+    asked = 0
+
+    def __bool__(self):
+        self.asked += 1
+        return True
+"""
+
+
+def test_nothing_of_frayed_shows_in_what_a_program_does(run: Run) -> None:
+    test = """
+    import threading
+    from concurrent import futures
+    from concurrent.futures import thread
+
+    @pytest.mark.parametrize("end", [
+        lambda future: future.set_result(1),
+        lambda future: future.set_exception(OSError()),
+        futures.Future.cancel,
+    ])
+    def test_chain(end):
+        assert app.chain(end) == 200
+
+    def test_predicate():
+        truth, changed = app.Truth(), threading.Condition()
+        with changed:
+            assert changed.wait_for(lambda: truth) is truth
+        assert truth.asked == 1
+
+    def test_arguments_by_name():
+        item = thread._WorkItem(futures.Future(), task=None)
+        assert item.task is None
+    """
+    run(CHAINS, test).assert_outcomes(passed=5)
 
 
 def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
