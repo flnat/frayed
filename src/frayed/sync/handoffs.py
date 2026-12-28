@@ -21,10 +21,11 @@ from frayed.sync import (
     Waiters,
     forget_clock,
     made_internally,
-    order_nothing_by,
     receive,
     send,
+    set_clock,
 )
+from frayed.sync.locks import send_again_on_release
 
 EVENT = "event"
 CONDITION = "condition"
@@ -49,7 +50,7 @@ def _skip_internal(
         try:
             made_by = sys._getframe(1)
             if made_by.f_code is not _FUTURE and made_internally(made_by):
-                order_nothing_by(holder(self), name)
+                set_clock(holder(self), name, None)
         except Exception:
             runtime.record_fault()
 
@@ -139,7 +140,10 @@ def _install_condition(patches: Patches) -> None:
         # Afterwards, because `notify` raises without the lock. No waiter returns before
         # this thread has let go of it.
         try:
-            send(self, CONDITION)
+            if channel := send(self, CONDITION):
+                # Also what this thread still does under the lock comes before every
+                # waiter's return.
+                send_again_on_release(self._lock, channel)
         except RecursionError:
             # A future and a queue notify halfway through their own calls, which must
             # not stop there.

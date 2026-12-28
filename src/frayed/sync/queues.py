@@ -8,9 +8,19 @@ which hides a race, but never invents one.
 import _queue
 import queue
 import sys
+from functools import wraps
 from typing import Any, Final
 
-from frayed.sync import Clocks, Patches, made_internally, receive, send
+from frayed.sync import (
+    Clocks,
+    Patches,
+    channel_of,
+    made_internally,
+    receive,
+    send,
+    set_clock,
+)
+from frayed.sync.handoffs import CONDITION
 
 # A `queue.Queue` keeps these clocks on its `not_empty`.
 ITEMS = "items"
@@ -86,8 +96,16 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
 
 def _install_queue(patches: Patches) -> None:
     queue_class: Any = queue.Queue
-    put, get = queue_class.put, queue_class.get
+    init, put, get = queue_class.__init__, queue_class.put, queue_class.get
     task_done, join = queue_class.task_done, queue_class.join
+
+    @wraps(init)
+    def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        __tracebackhide__ = True
+        init(self, *args, **kwargs)
+        # A program can wait on `all_tasks_done` itself, as a `join` with a time limit
+        # does. Such a wait receives from `task_done` like `join`.
+        set_clock(self.all_tasks_done, CONDITION, channel_of(self.not_empty, TASKS))
 
     def tracked_put(
         self: Any, item: object, block: bool = True, timeout: float | None = None
@@ -110,6 +128,7 @@ def _install_queue(patches: Patches) -> None:
         join(self)
         receive(self.not_empty, TASKS)
 
+    patches.set(queue_class, "__init__", tracked_init)
     patches.set(queue_class, "put", tracked_put)
     patches.set(queue_class, "get", tracked_get)
     patches.set(queue_class, "task_done", tracked_task_done)

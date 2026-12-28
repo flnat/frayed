@@ -966,6 +966,167 @@ def test_nothing_of_frayed_shows_in_what_a_program_does(run: Run) -> None:
     run(CHAINS, test).assert_outcomes(passed=5)
 
 
+# What a thread does after `notify`, still under the lock, comes before every waiter's
+# return, which needs that lock.
+NOTIFIES = """
+import threading
+
+class Box:
+    def __init__(self, changed):
+        self.changed = changed
+        self.ready = self.done = False
+        self.n = 0
+
+    def put(self):
+        with self.changed:
+            self.changed.notify_all()
+            self.ready = True
+            self.n = 5
+
+    def put_by_hand(self):
+        self.changed.acquire()
+        self.changed.notify_all()
+        self.ready = True
+        self.n = 5
+        self.changed.release()
+
+    def put_nested(self):
+        with self.changed:
+            with self.changed:
+                self.changed.notify_all()
+            self.ready = True
+            self.n = 5
+
+    def put_and_wait(self):  # lets go of the lock by waiting
+        with self.changed:
+            self.changed.notify_all()
+            self.ready = True
+            self.n = 5
+            self.changed.wait_for(lambda: self.done)
+
+    def put_later(self):  # in a block of its own, which nothing hands over
+        with self.changed:
+            self.ready = True
+            self.changed.notify_all()
+        with self.changed:
+            self.n = 5
+
+    def take(self):
+        with self.changed:
+            self.changed.wait_for(lambda: self.ready)
+        with self.changed:
+            v = self.n
+        with self.changed:
+            self.n = v + 1
+            self.done = True
+            self.changed.notify_all()
+"""
+
+
+def test_a_notifier_hands_over_what_it_does_until_it_lets_go(run: Run) -> None:
+    test = """
+    import threading
+
+    def lock():
+        return threading.Condition(threading.Lock())
+
+    @pytest.mark.parametrize("make,put", [
+        (threading.Condition, "put"),
+        (lock, "put"),
+        (threading.Condition, "put_by_hand"),
+        (lock, "put_by_hand"),
+        (threading.Condition, "put_nested"),
+        (threading.Condition, "put_and_wait"),
+        (lock, "put_and_wait"),
+    ])
+    def test_correct(make, put):
+        box = app.Box(make())
+        together(box.take, getattr(box, put))
+
+    @pytest.mark.parametrize("make", [threading.Condition, lock])
+    def test_racy(make):
+        box = app.Box(make())
+        together(box.take, box.put_later)
+    """
+    result = run(NOTIFIES, test)
+    result.assert_outcomes(passed=7, failed=2)
+    result.stdout.fnmatch_lines(["*FAILED*test_racy*", "*FAILED*test_racy*"])
+
+
+def test_a_result_that_raises_a_class_of_exception_is_received(run: Run) -> None:
+    test = """
+    import _thread
+    from concurrent import futures
+
+    def test_correct():
+        counter, future = app.Counter(), futures.Future()
+        ended = _thread.allocate_lock()  # unknown to frayed, so it orders nothing
+        ended.acquire()
+        def first():
+            counter.hit()
+            future.set_exception(ValueError)
+            ended.release()
+        def second():
+            ended.acquire()  # so that `result` has nothing to wait for
+            try:
+                future.result()
+            except ValueError:
+                counter.hit()
+        together(second, first)
+    """
+    run(SHARED, test).assert_outcomes(passed=1)
+
+
+def test_what_a_task_makes_is_not_the_librarys_own(run: Run) -> None:
+    test = """
+    import threading
+    from concurrent import futures
+
+    def test_correct():
+        with futures.ThreadPoolExecutor(1) as pool:
+            event = pool.submit(threading.Event).result()
+            lock = pool.submit(threading.Lock).result()
+        counter = app.Counter()
+        def first():
+            counter.hit()
+            event.set()
+        def second():
+            event.wait()
+            counter.hit()
+        together(second, first)
+        def locked():
+            with lock:
+                counter.hit()
+        together(locked, locked)
+    """
+    run(SHARED, test).assert_outcomes(passed=1)
+
+
+def test_a_wait_for_all_tasks_of_a_queue_receives_them(run: Run) -> None:
+    test = """
+    import _thread, queue
+
+    def test_correct():
+        counter, jobs = app.Counter(), queue.Queue()
+        jobs.put(1)
+        waiting = _thread.allocate_lock()  # unknown to frayed, so it orders nothing
+        waiting.acquire()
+        def work():
+            waiting.acquire()  # the queue's lock is free once the other thread waits
+            jobs.get()
+            counter.hit()
+            jobs.task_done()
+        def wait():
+            with jobs.all_tasks_done:
+                waiting.release()
+                while jobs.unfinished_tasks:
+                    jobs.all_tasks_done.wait(5)
+            counter.hit()
+        together(wait, work)
+    """
+    run(SHARED, test).assert_outcomes(passed=1)
+
+
 def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
     result = pytester.runpython_c(
         dedent("""

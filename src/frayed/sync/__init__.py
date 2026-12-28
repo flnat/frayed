@@ -3,6 +3,7 @@
 import threading
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import thread
 from types import FrameType
 from typing import Any
 
@@ -23,6 +24,10 @@ _PART_OF_ANOTHER = (
     threading.Timer.__init__.__code__,
 )
 
+# Here a thread pool calls a task. What that makes is the user's, also if the task is a
+# class of the standard library, as in `pool.submit(threading.Event)`.
+_CALLS_A_TASK = thread.WorkerContext.run.__code__
+
 
 def made_internally(frame: FrameType | None) -> bool:
     """Whether the standard library makes an object for itself, called from `frame`."""
@@ -32,6 +37,8 @@ def made_internally(frame: FrameType | None) -> bool:
             break
         ours = module.startswith(f"{__name__}.")
         if not ours and all(frame.f_code is not code for code in _PART_OF_ANOTHER):
+            if frame.f_code is _CALLS_A_TASK:
+                break
             return any(
                 module == name or module.startswith(f"{name}.") for name in INTERNAL
             )
@@ -91,9 +98,10 @@ def channel_of(holder: object, name: str) -> Channel | None:
         return None
 
 
-def order_nothing_by(holder: object, name: str) -> None:
+def set_clock(holder: object, name: str, clock: Channel | None) -> None:
+    """Use `clock` as `name` on `holder`. With None, nothing is ordered by it."""
     try:
-        _clocks_of(holder)[name] = None
+        _clocks_of(holder)[name] = clock
     except Exception:
         runtime.record_fault()
 
@@ -110,10 +118,13 @@ def forget_clock(holder: object, name: str) -> None:
 # the parent may have been in the middle of adding one.
 
 
-def send(holder: Any, name: str) -> None:
-    """Call before the real hand-off."""
-    if runtime.active():
-        runtime.sending(channel_of(holder, name))
+def send(holder: Any, name: str) -> Channel | None:
+    """Call before the real hand-off. Returns the clock it went to."""
+    if not runtime.active():
+        return None
+    channel = channel_of(holder, name)
+    runtime.sending(channel)
+    return channel
 
 
 def receive(holder: Any, name: str, start: bool = False) -> None:

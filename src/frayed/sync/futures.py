@@ -59,7 +59,9 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
             except BaseException as error:
                 # The task's own `TimeoutError` arrives here as well, which is not the
                 # same as giving up on waiting.
-                if error is self._exception or isinstance(error, _base.CancelledError):
+                # `raise` makes an instance of an exception that was given as a class.
+                raised = error is self._exception or type(error) is self._exception
+                if raised or isinstance(error, _base.CancelledError):
                     _observe(self)
                 raise
             _observe(self)
