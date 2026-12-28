@@ -1,0 +1,607 @@
+"""The patched classes behave like the originals, also when frayed itself fails."""
+
+from textwrap import dedent
+
+import pytest
+
+from tests.conftest import Run
+
+# Each function returns what a program can see. `log` collects side effects.
+PROGRAM = """
+import _queue, copy, gc, logging, pickle, queue, re, threading, weakref
+from concurrent import futures
+
+def outcome(call):
+    try:
+        value = repr(call())
+    except BaseException as error:
+        value = f"raised {type(error).__name__}: {error}"
+    return re.sub("0x[0-9a-f]+", "0x?", value)
+
+def subclasses():
+    log = []
+
+    class Ready(threading.Event):
+        def set(self):
+            log.append("set")
+            super().set()
+
+    class Gate(threading.Condition):
+        def notify(self, n=1):
+            log.append(f"notify {n}")
+            super().notify(n)
+
+    class Slots(threading.Semaphore):
+        def acquire(self, *args):
+            log.append("acquire")
+            return super().acquire(*args)
+
+    class Bounded(threading.BoundedSemaphore):
+        def release(self, n=1):
+            log.append("release")
+            super().release(n)
+
+    class Meet(threading.Barrier):
+        def wait(self, timeout=None):
+            log.append("meet")
+            return super().wait(timeout)
+
+    class Mail(queue.SimpleQueue):
+        def put(self, item):
+            log.append("put")
+            super().put(item)
+
+    class Later(futures.Future):
+        def result(self, timeout=None):
+            log.append("result")
+            return super().result(timeout)
+
+    class Pool(futures.ThreadPoolExecutor):
+        def submit(self, fn, /, *args):
+            log.append("submit")
+            return super().submit(fn, *args)
+
+    ready = Ready()
+    ready.set()
+    gate = Gate()
+    with gate:
+        gate.notify_all()
+    slots = Slots()
+    with slots:  # the class itself calls the original `acquire`
+        log.append(slots.acquire(False))
+    with Bounded():
+        pass
+    log.append(Meet(1).wait())
+    mail = Mail()
+    mail.put(1)
+    mail.put_nowait(2)
+    log.append((mail.get(), mail.get_nowait()))
+    later = Later()
+    later.set_result(3)
+    log.append((later.result(), ready.wait(), ready.isSet()))
+    with Pool(1) as pool:
+        log.append(list(pool.map(abs, [-1, -2])))
+    return log
+
+def instances():
+    class Mail(queue.SimpleQueue):
+        pass
+
+    # A pool makes its queue for itself, so that one is of the original type.
+    ours, theirs = queue.SimpleQueue(), futures.ThreadPoolExecutor(1)._work_queue
+    return [
+        queue.SimpleQueue is _queue.SimpleQueue,
+        ours.__class__ is _queue.SimpleQueue,
+        queue.SimpleQueue.__module__,
+        type(ours).__module__,
+        repr(queue.SimpleQueue),
+        isinstance(ours, queue.SimpleQueue),
+        isinstance(theirs, queue.SimpleQueue),
+        isinstance(ours, _queue.SimpleQueue),
+        isinstance(Mail(), queue.SimpleQueue),
+        isinstance(ours, Mail),
+        isinstance(theirs, Mail),
+        isinstance(1, queue.SimpleQueue),
+        issubclass(_queue.SimpleQueue, queue.SimpleQueue),
+        issubclass(type(theirs), queue.SimpleQueue),
+        issubclass(type(theirs), Mail),
+        issubclass(Mail, queue.SimpleQueue),
+        issubclass(int, queue.SimpleQueue),
+        type(ours) is queue.SimpleQueue,
+        queue.SimpleQueue.__name__,
+        type(queue.SimpleQueue[int]()).__name__,
+        isinstance(threading.Semaphore(), threading.BoundedSemaphore),
+        isinstance(threading.BoundedSemaphore(), threading.Semaphore),
+    ]
+
+def texts():
+    class Mail(queue.SimpleQueue):
+        pass
+
+    ready, gate = threading.Event(), threading.Condition()
+    broken = threading.Barrier(2)
+    broken.abort()
+    pending, done, failed, gone = [futures.Future() for _ in range(4)]
+    done.set_result(1)
+    failed.set_exception(OSError("x"))
+    gone.cancel()
+    shown = [ready, gate, threading.Semaphore(), threading.BoundedSemaphore(2)]
+    shown += [threading.Barrier(2), broken, pending, done, failed, gone]
+    text = [repr(thing) for thing in shown]
+    ready.set()
+    text += [repr(ready), repr(queue.SimpleQueue()), repr(Mail()).split()[0][-4:]]
+    return text
+
+def copies():
+    class Mail(queue.SimpleQueue):
+        pass
+
+    things = [threading.Event(), threading.Condition(), threading.Semaphore()]
+    things += [threading.BoundedSemaphore(), threading.Barrier(1), futures.Future()]
+    things += [queue.SimpleQueue(), Mail()]
+    seen = []
+    for thing in things:
+        for copier in (pickle.dumps, copy.copy, copy.deepcopy):
+            try:
+                copier(thing)
+                seen.append("copied")
+            except Exception as error:
+                seen.append(f"{type(error).__name__}: {error}")
+    seen.append(pickle.loads(pickle.dumps(queue.SimpleQueue)) is queue.SimpleQueue)
+    return seen
+
+def attributes():
+    ready, changed = threading.Event(), threading.Condition()
+    slots, meet = threading.BoundedSemaphore(), threading.Barrier(1)
+    later, mail = futures.Future(), queue.Queue()
+    ready.set()
+    ready.wait()
+    with changed:
+        changed.notify()
+        changed.wait_for(lambda: True)
+    with slots:
+        pass
+    meet.wait()
+    later.set_result(1)
+    later.result()
+    mail.put(1)
+    mail.get()
+    mail.task_done()
+    mail.join()
+    # A subclass may copy or pickle all of this, so there is nothing of frayed's in it.
+    return [sorted(vars(t)) for t in (ready, changed, slots, meet, later, mail)]
+
+def arguments():
+    mail, semaphore = queue.SimpleQueue(), threading.Semaphore()
+    changed = threading.Condition()
+    calls = [
+        lambda: threading.Semaphore(-1),
+        lambda: semaphore.acquire(False, 1),
+        lambda: semaphore.release(0),
+        lambda: semaphore.release("1"),
+        lambda: threading.BoundedSemaphore().release(),
+        lambda: threading.BoundedSemaphore().release(0),
+        changed.wait,
+        changed.notify,
+        changed.notify_all,
+        lambda: threading.Barrier(0),
+        mail.get_nowait,
+        lambda: mail.get(timeout=-1),
+        lambda: mail.get(False),
+        lambda: queue.SimpleQueue(1),
+        lambda: threading.Event().wait("soon"),
+        lambda: futures.Future().result(timeout=0),
+        lambda: futures.Future().exception(timeout=0),
+        lambda: futures.wait([futures.Future()], return_when="soon"),
+        lambda: list(futures.as_completed([futures.Future()], timeout=0)),
+        lambda: futures.ThreadPoolExecutor(0),
+    ]
+    # The text of a missing argument is Python's here and C's there.
+    missing = outcome(mail.put).split(":")[0]
+    return [outcome(call) for call in calls] + [missing]
+
+def broken_barriers():
+    log = []
+
+    def fail():
+        raise OSError("action")
+
+    barrier = threading.Barrier(2)
+    log += [outcome(lambda: barrier.wait(timeout=0.001)), barrier.broken]
+    log.append(outcome(barrier.wait))
+    barrier.reset()
+    log.append(barrier.broken)
+    failing = threading.Barrier(1, action=fail)
+    log += [outcome(failing.wait), failing.broken, outcome(failing.wait)]
+    for stop in ("reset", "abort"):
+        barrier = threading.Barrier(2)
+        thread = threading.Thread(target=lambda: log.append(outcome(barrier.wait)))
+        thread.start()
+        while not barrier.n_waiting:
+            pass
+        getattr(barrier, stop)()
+        thread.join()
+        log.append(barrier.broken)
+    return log
+
+def cancelled():
+    log = []
+    future = futures.Future()
+    future.add_done_callback(lambda f: log.append(("first", f.cancelled())))
+    log += [future.cancel(), future.cancel(), future.done(), future.running()]
+    future.add_done_callback(lambda f: log.append(("later", f.done())))
+    log += [outcome(future.result), outcome(future.exception)]
+    log += [outcome(lambda: future.set_result(1)).split(":")[0]]
+    log.append(future.set_running_or_notify_cancel())
+    done, rest = futures.wait([future])
+    log.append((len(done), len(rest)))
+    return log
+
+def failures():
+    log = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            error = record.exc_info[1] if record.exc_info else None
+            log.append((record.getMessage().split(" for ")[0], type(error).__name__))
+
+    handler, logger = Keep(), logging.getLogger("concurrent.futures")
+    logger.addHandler(handler)
+    try:
+        future = futures.Future()
+        future.add_done_callback(lambda _: 1 / 0)
+        future.set_result(1)
+        future.add_done_callback(None)
+
+        def broken():
+            raise OSError("initializer")
+
+        pool = futures.ThreadPoolExecutor(1, initializer=broken)
+        log.append(outcome(lambda: pool.submit(int).result()).split(":")[0])
+        pool.shutdown()
+        log.append(outcome(lambda: pool.submit(int)).split(":")[0])
+        closed = futures.ThreadPoolExecutor(1)
+        closed.shutdown()
+        log.append(outcome(lambda: closed.submit(int)))
+        with futures.ThreadPoolExecutor(1) as pool:
+            task = pool.submit(int, "x")
+            log += [outcome(task.result), type(task.exception()).__name__]
+    finally:
+        logger.removeHandler(handler)
+    return log
+
+def laziness():
+    log = []
+
+    def numbers():
+        for number in range(4):
+            log.append(f"read {number}")
+            yield number
+
+    with futures.ThreadPoolExecutor(1) as pool:
+        results = pool.map(abs, numbers(), buffersize=2)
+        log.append("mapped")
+        for result in results:
+            log.append(f"got {result}")
+        ahead = futures.as_completed([pool.submit(int)])
+        log.append(type(ahead).__name__)
+        log += [future.result() for future in ahead]
+    return log
+
+def freed():
+    seen, held = [], []
+
+    # A traceback keeps its frames, so the one that catches must not hold the future.
+    def catch(call):
+        try:
+            getattr(held[0], call)()
+        except (OSError, ValueError):
+            pass
+
+    gc.disable()
+    try:
+        for call in ("result", "exception"):
+            held.append(futures.Future())
+            held[0].set_exception(OSError())
+            catch(call)
+            gone = weakref.ref(held.pop())
+            seen.append(gone() is None)
+        with futures.ThreadPoolExecutor(1) as pool:
+            held.append(pool.submit(int, "x"))
+        catch("result")
+        gone = weakref.ref(held.pop())
+        seen.append(gone() is None)
+    finally:
+        gc.enable()
+    return seen
+
+PROGRAMS = [
+    subclasses, instances, texts, copies, attributes, arguments, broken_barriers,
+    cancelled, failures, laziness, freed,
+]
+"""
+
+
+def test_classes_behave_the_same(run: Run, pytester: pytest.Pytester) -> None:
+    test = """
+    def test_record():
+        with open("outcomes", "w") as file:
+            for program in app.PROGRAMS:
+                print(program.__name__, app.outcome(program), file=file)
+    """
+    run(PROGRAM, test, frayed=False).assert_outcomes(passed=1)
+    expected = (pytester.path / "outcomes").read_text()
+    # A failed future goes away without the garbage collector.
+    assert "freed [True, True, True]" in expected
+    result = run(PROGRAM, test, "--frayed-report=warn")
+    result.assert_outcomes(passed=1)
+    result.stdout.no_fnmatch_line("*incomplete*")
+    assert (pytester.path / "outcomes").read_text() == expected
+    # None of the programs may end early, or there is little left to compare.
+    assert not [
+        line for line in expected.splitlines() if line.split()[1] == "raised"
+    ], expected
+
+
+# Uses every patch from one thread, apart from what a pool does in its own.
+USES = """
+import queue, threading
+from concurrent import futures
+
+def use():
+    ready = threading.Event()
+    ready.set()
+    assert ready.wait() and ready.is_set()
+    changed = threading.Condition()
+    with changed:
+        changed.notify()
+        assert changed.wait_for(lambda: True)
+        assert not changed.wait(0)
+    waker = threading.Condition()
+    woken = threading.Thread(target=lambda: _notify(waker))
+    with waker:
+        woken.start()
+        assert waker.wait()
+    woken.join()
+    for semaphore in (threading.Semaphore(), threading.BoundedSemaphore()):
+        with semaphore:
+            pass
+    meet = threading.Barrier(2)
+    other = threading.Thread(target=meet.wait)
+    other.start()
+    meet.wait()
+    other.join()
+    mail = queue.SimpleQueue()
+    mail.put(1)
+    mail.put_nowait(2)
+    assert (mail.get(), mail.get_nowait()) == (1, 2)
+    done, failed, gone = futures.Future(), futures.Future(), futures.Future()
+    done.set_result(3)
+    failed.set_exception(OSError())
+    assert gone.cancel() and gone.cancelled()
+    assert not gone.set_running_or_notify_cancel()
+    assert done.done() and done.result() == 3 and failed.exception()
+    done.add_done_callback(lambda _: None)
+    assert futures.wait([done]).done == {done}
+    assert list(futures.as_completed([done])) == [done]
+    with futures.ThreadPoolExecutor(1) as pool:
+        assert pool.submit(int).result() == 0
+    return "used"
+
+def _notify(condition):
+    with condition:
+        condition.notify()
+"""
+
+PATCHES = {
+    "tracked_init",
+    "tracked_set",
+    "tracked_wait",
+    "tracked_is_set",
+    "tracked_wait_for",
+    "tracked_notify",
+    "tracked_acquire",
+    "tracked_release",
+    "tracked_bounded_release",
+    "put",
+    "put_nowait",
+    "get",
+    "get_nowait",
+    "tracked_set_result",
+    "tracked_set_exception",
+    "tracked_cancel",
+    "tracked_start_or_drop",
+    "tracked_result",
+    "tracked_exception",
+    "tracked_done",
+    "tracked_cancelled",
+    "tracked_add_done_callback",
+    "callback",
+    "tracked_as_completed",
+    "tracked_run",
+}
+
+
+@pytest.mark.parametrize("broken", [["on_send", "on_receive"], ["new_channel"]])
+def test_own_fault_in_a_patch_does_not_change_results(
+    run: Run, pytester: pytest.Pytester, broken: list[str]
+) -> None:
+    pytester.makeconftest(
+        f"""
+        import builtins, sys
+        from pathlib import Path
+        from frayed.core.python import PythonCore
+
+        builtins.faulted = set()
+
+        def broken(self, *args):
+            frame = sys._getframe()
+            while frame:
+                if Path(frame.f_code.co_filename).parent.name == "sync":
+                    builtins.faulted.add(frame.f_code.co_name)
+                frame = frame.f_back
+            raise RuntimeError("injected")
+
+        for name in {broken}:
+            setattr(PythonCore, name, broken)
+        """
+    )
+    # `new_channel` is only asked for where a clock is first needed.
+    expected = PATCHES if "on_send" in broken else {"channel_of"}
+    test = f"""
+    def test_use():
+        assert app.use() == "used"
+        assert {expected!r} <= faulted, {expected!r} - faulted
+    """
+    result = run(USES, dedent(test))
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["The analysis is incomplete: *", "*injected*"])
+
+
+# A signal handler, or the stack running out, can end frayed's event after the real
+# operation is done. The object must not be left in a state the program cannot get into.
+INTERRUPTED = """
+import queue, threading
+
+class Stop(BaseException):
+    pass
+
+def stop(channel):
+    raise Stop
+
+def too_deep(channel):
+    raise RecursionError
+"""
+
+
+def test_interrupted_acquisition_keeps_the_permit(run: Run) -> None:
+    test = """
+    import pytest
+    from frayed import runtime
+
+    @pytest.mark.parametrize("make", ["Semaphore", "BoundedSemaphore"])
+    @pytest.mark.parametrize("fault", [app.stop, app.too_deep])
+    def test_acquire(make, fault, monkeypatch):
+        semaphore = getattr(app.threading, make)()
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime, "received", fault)
+            with pytest.raises((app.Stop, RecursionError)):
+                with semaphore:
+                    pass
+        assert semaphore.acquire(blocking=False)
+    """
+    run(INTERRUPTED, test).assert_outcomes(passed=4)
+
+
+@pytest.mark.parametrize("take", ["get()", "get_nowait()"])
+def test_item_taken_from_a_simple_queue_arrives(run: Run, take: str) -> None:
+    test = f"""
+    from frayed import runtime
+
+    def test_get(monkeypatch):
+        mail = app.queue.SimpleQueue()
+        mail.put(1)
+        monkeypatch.setattr(runtime, "received", app.too_deep)
+        assert mail.{take} == 1
+    """
+    run(INTERRUPTED, test).assert_outcomes(passed=1)
+
+
+# The same with a stack that really runs out, at whichever depth that happens.
+DEEP = """
+import queue, sys, threading
+
+def descend(depth, call):
+    return descend(depth - 1, call) if depth else call()
+
+def depths(make):
+    for depth in range(sys.getrecursionlimit()):
+        thing, got = make(), []
+        try:
+            descend(depth, lambda: got.append(thing.take()))
+        except RecursionError:
+            yield thing, got
+            if not got and depth > sys.getrecursionlimit() - 5:
+                return
+        else:
+            yield thing, got
+
+class Mail:
+    def __init__(self):
+        self.queue = queue.SimpleQueue()
+        self.queue.put(1)
+        self.take = self.queue.get
+
+class Permit:
+    def __init__(self):
+        self.semaphore = threading.Semaphore()
+        self.take = self.semaphore.acquire
+"""
+
+
+def test_nothing_is_lost_when_the_stack_runs_out(run: Run) -> None:
+    test = """
+    def test_item():
+        for mail, got in app.depths(app.Mail):
+            assert got == [1] or mail.queue.qsize() == 1
+
+    def test_permit():
+        for permit, got in app.depths(app.Permit):
+            assert got == [True] or permit.semaphore.acquire(blocking=False)
+    """
+    run(DEEP, test).assert_outcomes(passed=2)
+
+
+def test_clocks_die_with_their_objects(run: Run) -> None:
+    # Otherwise the next object at the same address is ordered by them.
+    test = """
+    import gc, queue, threading
+    from concurrent import futures
+    from frayed import sync
+
+    def use():
+        ready, mail = threading.Event(), queue.SimpleQueue()
+        ready.set()
+        mail.put(1)
+        with threading.Semaphore():
+            pass
+        future = futures.Future()
+        future.set_result(1)
+
+    def test_use():
+        gc.collect()
+        before = len(sync._clocks)
+        for _ in range(100):
+            use()
+        gc.collect()
+        assert len(sync._clocks) <= before
+    """
+    run("", test).assert_outcomes(passed=1)
+
+
+def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
+    result = pytester.runpython_c(
+        dedent("""
+        import _queue, queue, threading
+        from concurrent import futures
+        from concurrent.futures import _base, thread
+        from frayed import sync
+
+        targets = [
+            _queue, queue, queue.Queue, threading, threading.Thread, threading.Event,
+            threading.Condition, threading.Semaphore, threading.BoundedSemaphore,
+            threading.Barrier, futures, _base, _base.Future, thread._WorkItem,
+        ]
+        before = [dict(vars(target)) for target in targets]
+        patches = sync.install()
+        changed = [dict(vars(t)) != b for t, b in zip(targets, before)]
+        assert all(changed), changed
+        patches.undo()
+        for target, old in zip(targets, before):
+            new = dict(vars(target))
+            assert new.keys() == old.keys(), target
+            assert [n for n in old if new[n] is not old[n]] == [], target
+        print("all put back")
+        """)
+    )
+    result.stdout.fnmatch_lines(["all put back"])

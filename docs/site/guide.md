@@ -66,7 +66,20 @@ if key not in self.cache:
             self.cache[key] = make()
 ```
 
-frayed also accepts an order that comes from `Thread.start`, `Thread.join`, or handing an object over through a `queue.Queue`.
+frayed also accepts an order that comes from handing something over:
+
+- `Thread.start` and `Thread.join`
+- `put` before `get`, and `task_done` before `join`, of a `queue.Queue` or `queue.SimpleQueue`
+- futures and executors: what comes before `submit` also comes before the task, and the task comes before whatever tells of its end, such as `result`, `exception`, `done`, `wait`, `as_completed`, `map` or a done callback
+- the end of an executor's `with` block, or `shutdown()` if it waits, which comes after every task
+- `Event.set`, before `wait` or `is_set` returns true
+- `Condition.notify` or `notify_all`, before `wait` or `wait_for` returns
+- releasing a `Semaphore` or `BoundedSemaphore`, before a later `acquire`
+- a `Barrier`, where everyone arrives before anyone leaves
+
+A call that fails or times out hands nothing over.
+
+frayed sees threads, not tasks. Two tasks that run one after the other on the same worker of a pool count as ordered, and a pool often gives quick tasks to the same worker. A race between such tasks is usually missed, so a run without a report proves nothing there.
 
 ## Options
 
@@ -115,7 +128,9 @@ If frayed fails to analyse something, such as a single `assert` that it can't fi
 
 ## False alarms
 
-frayed knows `Lock`, `RLock`, `Thread` and `queue.Queue`. If your code relies on something else, such as a future, an `Event`, a semaphore, or the order that `Condition.notify` gives, frayed can report a race that isn't one. Support for these is planned.
+frayed knows the locks, threads, queues, futures, executors, events, conditions, semaphores and barriers of the standard library. It does not know `asyncio`, `multiprocessing`, the thread-safe iterators that Python 3.15 adds to `threading`, or synchronization that a library builds in C. If your code relies on one of these, frayed can report a race that isn't one.
+
+A `Condition` hands over when `wait` or `wait_for` returns. In `while not ready: condition.wait()`, a thread that finds `ready` true at once never calls `wait`, so only the lock orders it. If it then updates something in two locked steps, frayed can report a split lock. `condition.wait_for(lambda: ready)` does not have this gap.
 
 Some code releases a lock between a check and a write on purpose, because computing a value twice does no harm. frayed can't tell, so mark such a line with `# frayed: ignore`.
 

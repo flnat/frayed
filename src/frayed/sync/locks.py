@@ -3,39 +3,18 @@
 import _thread
 import sys
 import threading
-from types import FrameType, TracebackType
+from types import TracebackType
 from typing import Any, ClassVar, NoReturn
 
 from frayed import runtime
-from frayed.sync import Patches
-
-# Locks made in these modules are details of queues, futures and so on. Tracking them
-# would order threads that merely use the same queue.
-INTERNAL = ("threading", "queue", "concurrent.futures", "logging")
-
-
-def _is_internal(module: object) -> bool:
-    return isinstance(module, str) and any(
-        module == name or module.startswith(f"{name}.") for name in INTERNAL
-    )
-
-
-def _made_internally(caller: FrameType) -> bool:
-    if caller.f_code is threading.Condition.__init__.__code__:
-        # `Condition()` makes the lock that its user then holds. What matters is who
-        # made the condition.
-        outer: FrameType | None = caller
-        while outer and outer.f_globals.get("__name__") == "threading":
-            outer = outer.f_back
-        caller = outer or caller
-    return _is_internal(caller.f_globals.get("__name__"))
+from frayed.sync import Patches, made_internally
 
 
 class _LockType(type):
     original: Any
 
     def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        if _made_internally(sys._getframe(1)):
+        if made_internally(sys._getframe(1)):
             return cls.original(*args, **kwargs)
         return super().__call__(*args, **kwargs)
 
@@ -82,7 +61,7 @@ class _Tracked:
         return repr(self._lock)
 
     def __reduce__(self) -> NoReturn:
-        raise TypeError(f"cannot pickle '{type(self._lock).__qualname__}' object")
+        raise TypeError(f"cannot pickle '_thread.{type(self._lock).__name__}' object")
 
 
 class Lock(_Tracked, metaclass=_LockType):
