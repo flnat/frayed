@@ -56,6 +56,15 @@ CLOCKS = "_frayed_clocks"
 class Clocks(dict[str, Channel | None]):
     """The clocks of one object, by name. None where nothing is to be ordered."""
 
+    # A pickle has a plain dict in their place, which needs nothing from frayed. Clocks
+    # hold locks, and a condition can keep them in its attributes.
+    def __reduce__(self) -> tuple[Any, ...]:
+        return dict, ()
+
+
+# Taken now, before anything is replaced
+_REPLACING = threading.RLock()
+
 
 class Waiters(deque[Any]):
     """The waiters of a condition, with the clocks that are kept there."""
@@ -77,9 +86,14 @@ def _clocks_of(holder: Any) -> Clocks:
     if not isinstance(clocks, Clocks):
         clocks = getattr(getattr(holder, "_waiters", None), CLOCKS, None)
     if not isinstance(clocks, Clocks):
-        # A condition made before frayed started. In one step, so that all threads get
-        # the same ones.
+        # A condition made before frayed started, or one from a pickle. In one step, so
+        # that all threads get the same ones.
         clocks = holder.__dict__.setdefault(CLOCKS, Clocks())
+        if not isinstance(clocks, Clocks):
+            with _REPLACING:  # the empty dict that a pickle left
+                clocks = holder.__dict__[CLOCKS]
+                if not isinstance(clocks, Clocks):
+                    clocks = holder.__dict__[CLOCKS] = Clocks()
     return clocks
 
 

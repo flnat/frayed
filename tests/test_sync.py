@@ -1609,6 +1609,56 @@ def test_a_callback_can_be_added_whatever_lock_the_future_has(run: Run) -> None:
     run(RULES, test).assert_outcomes(passed=1)
 
 
+# Only a condition on a lock of one's own can be pickled at all. A copy has its clocks
+# in its attributes, which must not stand in the way of copying it again.
+def test_a_condition_can_be_copied_again_and_again(run: Run) -> None:
+    test = """
+    import _thread, copy, pickle, threading
+
+    class Lock:
+        def __init__(self):
+            self._lock = threading.Lock()
+        def __reduce__(self):
+            return Lock, ()
+        def acquire(self, *args):
+            return self._lock.acquire(*args)
+        def release(self):
+            self._lock.release()
+        def locked(self):
+            return self._lock.locked()
+        def __enter__(self):
+            return self.acquire()
+        def __exit__(self, *args):
+            self.release()
+
+    @pytest.mark.parametrize(
+        "again", [lambda c: pickle.loads(pickle.dumps(c)), copy.deepcopy]
+    )
+    def test_correct(again):
+        counter, changed, flag = app.Counter(), threading.Condition(Lock()), []
+        for _ in range(3):
+            with changed:
+                changed.notify_all()
+            changed = again(changed)
+        # The last copy still hands over.
+        notified = _thread.allocate_lock()  # unknown to frayed
+        notified.acquire()
+        def first():
+            counter.hit()
+            with changed:
+                flag.append(1)
+                changed.notify_all()
+            notified.release()
+        def second():
+            notified.acquire()
+            with changed:
+                changed.wait_for(lambda: flag)
+            counter.hit()
+        together(second, first)
+    """
+    run(RULES, test).assert_outcomes(passed=2)
+
+
 def test_notifying_nobody_hands_over_to_whoever_looks_later(run: Run) -> None:
     test = """
     import _thread, threading
