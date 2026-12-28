@@ -122,3 +122,29 @@ Rulings of this round. The first two replace the rulings above on the table and 
 - With tracked locks, `with lock:` in a `__del__` that runs while the interpreter shuts down raises inside frayed, and the message is lost. So does making a lock there. The same before 3.1. It belongs with ticket 3.3.
 - R1's hang and R2 need D's core, and their programs then become tests.
 - Not verified: Linux and Windows, the five project suites, speed.
+
+## Second look at 3.1 (2026-12-28)
+
+The verdict was "ready after small fixes" for `0b58e51..e46976d`. S is `tests/test_sync.py`.
+
+| ID | Finding | What happened | Commit, test |
+| --- | --- | --- | --- |
+| F1 | A done callback that cancels other process tasks is reported | Fixed. The pool's thread counts as the pool only if the pool itself ends the future. The test has a callback that really races next to the correct one | `3b296cf`, S `test_a_done_callback_hands_over_the_tasks_it_cancels` |
+| F2 | `add_done_callback` hangs if the future's condition has a plain lock | Fixed | `3b296cf`, S `test_a_callback_can_be_added_whatever_lock_the_future_has` |
+| F3 | A condition can be pickled or deep-copied only once | Fixed | `22409e9`, S `test_a_condition_can_be_copied_again_and_again` |
+| F4 | Stored methods fail while the interpreter shuts down | Coordinator's decision: with ticket 3.3, next to the tracked locks at shutdown | |
+| F5 | A wait with a time limit on `all_tasks_done` is reported if the work was done first | In the guide, which names `wait_for` | `a9f31a6` |
+| F6 | `shutdown(cancel_futures=True)` hides a race with a running task | Fixed. `kill_workers` and `terminate_workers` hand over every task | `3b296cf`, S `test_a_shutdown_of_a_process_pool_hands_over_what_it_ends` |
+| F7 | Five rules, and a smaller sixth, can break unnoticed | Each has a test, checked by breaking the rule | `d379552`; for the plain `shutdown`, `3b296cf` |
+
+The guide also says that a `SimpleQueue` made before frayed started is not an instance of `queue.SimpleQueue` (`a9f31a6`). The ruling above stands.
+
+Rulings of this round.
+
+- Ruling: A pickle or deep copy has an empty dict where a condition keeps clocks in its attributes, and frayed puts clocks there again when it first needs them. `Clocks` itself in a pickle would need frayed to load it - cost if wrong: a copy of a copy has `_frayed_clocks` in its `vars()`.
+- Ruling: A future that has not ended gets frayed's callback and the program's in one step, without the original `add_done_callback` - cost if wrong: a Python whose original does more than append there.
+- Ruling: A shutdown that cancels leaves out running tasks, and `_force_shutdown`, a private name of CPython, hands over all of them - cost if wrong: a task that starts between that look and the cancellation is handed over although it goes on, and a race can be missed.
+
+**Verified.** `tests/` passes on 3.14.10 free-threaded and 3.14.1 (432 tests) and on 3.15.2, both builds (434). `ruff format --check`, `ruff check`, `mypy` and `zensical build --strict` are clean. The new tests, and the two that were extended, gave the same verdict in 30 of 30 runs. In the reviewer's process pool programs, each of the three racy kinds is reported 8 of 8, and each correct one is quiet apart from the order of callbacks with one worker, which a ruling gave up.
+
+**Open.** A `Queue` subclass whose `get_all` waits on `not_empty` and empties `self.queue` is reported, also before this story (F5 of the review). No ticket has it.
