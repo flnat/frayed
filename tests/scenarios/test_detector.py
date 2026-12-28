@@ -69,7 +69,9 @@ def test_finalizer_of_a_collection_takes_a_lock_that_is_in_use(
     import threading
     class Pool:
         def __init__(self):
-            self.lock = threading.Lock()
+            # Reentrant: a collection can start in the thread that holds the lock,
+            # also while frayed makes its own objects there. Then a `Lock` hangs.
+            self.lock = threading.RLock()
             self.used = 0
             self.made = 0
     class Connection:
