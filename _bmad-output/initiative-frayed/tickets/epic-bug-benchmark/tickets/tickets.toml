@@ -2,12 +2,12 @@
 id = 1
 type = "story"
 title = "Real bugs are collected and frozen"
-description = "The repository holds a frozen list of 18 real, fixed thread-safety bugs, each with a multi-threaded test that runs on the versions before and after its fix. The user looks at the list before frayed runs on it."
+description = "The repository holds a frozen list of 18 real, fixed thread-safety bugs from established projects, each with a multi-threaded test that runs on the versions before and after its fix. The user looks at the list before frayed runs on it."
 verify = "One command runs any listed bug's test on both commits in a container without network, and the search log accounts for every candidate checked."
-covers = ["E02-REQ-01", "E02-REQ-02", "E02-REQ-03", "E02-REQ-04", "E02-REQ-05", "E02-REQ-06"]
+covers = ["E02-REQ-01", "E02-REQ-02", "E02-REQ-03", "E02-REQ-04", "E02-REQ-05", "E02-REQ-06", "E02-REQ-13", "E02-REQ-14", "E02-REQ-15"]
 after = []
 hitl = false
-risk = "medium"
+risk = "high"
 refine = true
 done_checkpoint = true
 
