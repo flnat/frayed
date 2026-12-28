@@ -65,7 +65,11 @@ class Core(Protocol):
     def register(self, sequences: Mapping[int, Starts]) -> None:
         """Add the sequences found in one module, by the site they end at."""
 
-    def new_channel(self) -> Channel: ...
+    def new_channel(self, lock: object | None = None) -> Channel:
+        """Return a channel for a hand-off, or for `lock`.
+
+        A core keeps no lock alive. It can ask later whether `lock` still exists.
+        """
 
     def on_read(
         self, owner: object, key: Key, site: int, call: Hashable | None = None
@@ -102,8 +106,12 @@ class Core(Protocol):
     def on_send(self, channel: Channel) -> None:
         """Call before the real hand-off, such as `Thread.start` or `Queue.put`."""
 
-    def on_receive(self, channel: Channel) -> None:
-        """Call after the real hand-off, such as `Thread.join` or `Queue.get`."""
+    def on_receive(self, channel: Channel, start: bool = False) -> None:
+        """Call after the real hand-off, such as `Thread.join` or `Queue.get`.
+
+        `start` is true for the event with which a thread that was just started takes
+        over from the thread that started it. No other event tells who started a thread.
+        """
 
     def take_races(self) -> list[Race]:
         """Return the races found since the last call."""

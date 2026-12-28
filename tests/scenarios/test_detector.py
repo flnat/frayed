@@ -576,14 +576,6 @@ def attach(parent, child):
     with lock:
         child.depth = parent.depth + 1
 
-def attach_new(parent, child):
-    with lock:
-        try:
-            above = parent.level
-        except LookupError:
-            above = 0
-        child.level = above + 1
-
 def copy(source, target, key):
     with lock:
         value = source[key]
@@ -607,14 +599,6 @@ def take(source, target, key):
             value = 0
         target[key] = value
 
-class Plain:
-    pass
-
-class Broken(Plain):
-    @property
-    def level(self):
-        raise LookupError
-
 def copy_in_two_steps(target, key):
     with lock:
         value = target[key]
@@ -628,12 +612,6 @@ QUIET_UNTRACKED = {
     def work():
         app.attach(b, a)
         app.attach(root, b)
-    """,
-    "a property that raises": """
-    a, b, root = app.Node(level=0), app.Node(level=0), app.Broken()
-    def work():
-        app.attach_new(b, a)
-        app.attach_new(root, b)
     """,
     "a mapping that is no dict": """
     defaults, settings, backup = app.MappingProxyType({"k": 1}), {"k": 0}, {}
@@ -1003,3 +981,179 @@ def test_unlocked(run):
 {indent(dedent(REPORTED[name]), "    ")}
 """
     run_in_time(ONE_CALL, test).assert_outcomes(failed=RUNS)
+
+
+@pytest.mark.parametrize("lock", ["gone", "still there"])
+def test_only_a_lock_that_still_exists_holds_back_what_a_test_dropped(
+    run_in_time: Run, lock: str
+) -> None:
+    app = """
+    import threading
+
+    KEPT = threading.Lock()
+    closed = []
+
+    class Handle:
+        def __del__(self):
+            with KEPT:
+                closed.append(1)
+
+    class Worker:
+        def __init__(self, lock):
+            self.lock = lock
+
+        def try_run(self):
+            if not self.lock.acquire(blocking=False):
+                return False
+            self.lock.release()
+            return True
+
+    def job():
+        context = {"handle": Handle(), "n": 0}
+        context["n"] += 1
+    """
+    # A lock of the test's own is garbage after the test. `KEPT` is not, and the
+    # finalizer needs it.
+    made = "threading.Lock()" if lock == "gone" else "app.KEPT"
+    closed = 50 if lock == "gone" else 0
+    test = f"""
+    def test_busy():
+        worker = app.Worker({made})
+        worker.lock.acquire()  # somebody else is at work
+        assert not worker.try_run()
+        for _ in range(50):
+            app.job()
+
+    def test_after():
+        assert len(app.closed) == {closed}
+    """
+    run_in_time(app, test).assert_outcomes(passed=2)
+
+
+@pytest.mark.parametrize("join", [True, False])
+def test_what_a_helper_does_before_its_start_is_seen_does_not_count_against_it(
+    run_in_time: Run, join: bool
+) -> None:
+    app = """
+    import threading
+
+    class Node:
+        def __init__(self):
+            self.me = self
+
+        def drop(self):
+            self.me = None
+
+    class Job:
+        def __init__(self):
+            self.state = "new"
+
+        def load(self):
+            self.state = "loading"
+
+        def run(self, join):
+            if self.state == "new":
+                helper = threading.Thread(target=self.load)
+                helper.start()
+                if join:
+                    helper.join()
+                self.state = "ready"
+                helper.join()
+    """
+    test = f"""
+    @pytest.fixture(autouse=True)
+    def work_before_the_start_is_seen(monkeypatch):
+        bootstrap = threading.Thread._bootstrap_inner
+
+        def early(thread):
+            app.Node().drop()  # as a finalizer that a collection runs here would
+            bootstrap(thread)
+
+        monkeypatch.setattr(threading.Thread, "_bootstrap_inner", early)
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_job(run):
+        together(lambda: app.Job().run({join}))
+    """
+    result = run_in_time(app, test)
+    result.assert_outcomes(**({"passed": RUNS} if join else {"failed": RUNS}))
+
+
+def test_a_read_of_an_object_that_is_not_kept_ends_an_earlier_read(
+    run_in_time: Run,
+) -> None:
+    app = """
+    import threading
+
+    lock = threading.Lock()
+
+    def copy(source, target, key):
+        with lock:  # one lock from start to end: correct
+            value = source[key]
+            target[key] = value
+
+    def job():
+        context = {"n": 0}
+        context["n"] += 1
+
+    def copy_in_two_steps(target, key):
+        with lock:
+            value = target[key]
+        with lock:
+            target[key] = value + 1
+    """
+    test = """
+    def test_locked():
+        settings, backup = {"k": 0}, {}
+
+        def work():
+            for _ in range(200):
+                app.copy(settings, backup, "k")
+                app.copy({"k": 1}, settings, "k")
+
+        together(work)
+        # Above the limit of what waits, so that the new `dict`s are not kept
+        together(lambda: [app.job() for _ in range(13_000)])
+        together(work, work)
+
+    def test_unlocked():
+        settings = {"k": 0}
+        together(
+            lambda: app.copy_in_two_steps(settings, "k"),
+            lambda: app.copy_in_two_steps(settings, "k"),
+        )
+    """
+    run_in_time(app, test).assert_outcomes(passed=1, failed=1)
+
+
+def test_the_keys_of_a_dead_object_wait_while_a_lock_is_left_held(
+    run_in_time: Run,
+) -> None:
+    app = """
+    import threading
+
+    LOCK = threading.Lock()
+
+    class Key:
+        __slots__ = ()  # no weak references, so frayed keeps it
+
+        def __del__(self):
+            with LOCK:
+                pass
+
+    def fill():
+        seen = {}
+        key = Key()
+        seen[key] = 1
+        del seen[key]
+    """
+    test = """
+    def test_first():
+        together(app.fill)
+        app.fill()
+        app.LOCK.acquire()  # left held
+
+    def test_second():
+        pass
+    """
+    run_in_time(app, test).assert_outcomes(passed=2)

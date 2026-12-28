@@ -9,6 +9,10 @@ A read or a write can name the call of the program it is part of, after its site
 that is not tracked, such as of a property, has only the site and that call:
 `[thread, "untracked", site, call]`.
 
+The other actions name a lock or a hand-off: `acquire`, `release`, `send` and `receive`.
+A thread that was just started takes over from its starter with `start`, which is the
+only one to tell who started it.
+
 A race is found by the step that completes it, and is named after the object and the key
 of that step. Its kind is that of the sequence. `races` lists each with each step that
 finds it, as `[start, end, other, step]`, with the steps counted from 1.
@@ -24,7 +28,8 @@ import sys
 import threading
 import time
 from _thread import _count
-from collections.abc import Callable, Iterator
+from collections import UserDict, deque
+from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -33,6 +38,7 @@ from typing import Any
 
 import pytest
 
+from frayed import runtime
 from frayed.core import python
 from frayed.core.events import ALL_ITEMS, Core, Effect, Key, SequenceKind
 from frayed.core.python import PythonCore
@@ -116,7 +122,10 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
             name = details[0]
             if name not in channels:
                 channels[name] = core.new_channel()
-            getattr(core, f"on_{action}")(channels[name])
+            if action == "start":
+                core.on_receive(channels[name], start=True)
+            else:
+                getattr(core, f"on_{action}")(channels[name])
 
     found = set[tuple[int, int, int, int]]()
     try:
@@ -1002,3 +1011,47 @@ def meet_at_every_location(rounds: int = 9_000) -> None:
 
 def test_two_threads_at_the_same_moment_find_their_race() -> None:
     in_time(meet_at_every_location)
+
+
+class Listener(PythonCore):
+    """Notes which reads were told as not tracked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.untracked = list[int]()
+
+    def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
+        self.untracked.append(site)
+
+
+def test_only_get_is_told_as_a_read_that_is_not_tracked() -> None:
+    core = Listener()
+    runtime.activate(core)
+    try:
+        runtime.method([1], "pop", 1)()
+        runtime.method({1}, "update", 2)(())
+        runtime.method(deque([1]), "clear", 3)()
+        with pytest.raises(KeyError):
+            runtime.method({}, "pop", 4)("k")
+        runtime.method(UserDict(k=1), "get", 5)("k")
+        with pytest.raises(TypeError):
+            runtime.method({}, "get", 6)([])
+    finally:
+        runtime.deactivate()
+    assert core.untracked == [5, 6]
+
+
+@pytest.mark.parametrize("ctypes", ["missing", "there"])
+def test_a_missing_ctypes_is_told_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ctypes: str
+) -> None:
+    if ctypes == "missing":
+        monkeypatch.setitem(sys.modules, "ctypes", None)  # importing it now fails
+    core = PythonCore()
+    lock = core.new_channel()
+
+    with another_thread():
+        core.on_acquire(lock)
+        core.on_write(Noisy(list[int]()), "n", 2)
+        core.close()
+    assert ("without ctypes" in capsys.readouterr().err) is (ctypes == "missing")

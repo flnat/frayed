@@ -41,11 +41,11 @@ def record_fault() -> None:
         _faults.append(text)
 
 
-def new_channel() -> Channel | None:
+def new_channel(lock: object | None = None) -> Channel | None:
     core = _core
     if core is not None:
         try:
-            return core.new_channel()
+            return core.new_channel(lock)
         except Exception:
             record_fault()
     return None
@@ -78,11 +78,11 @@ def sending(channel: Channel | None) -> None:
             record_fault()
 
 
-def received(channel: Channel | None) -> None:
+def received(channel: Channel | None, start: bool = False) -> None:
     core = _core
     if core is not None and channel is not None:
         try:
-            core.on_receive(channel)
+            core.on_receive(channel, start)
         except Exception:
             record_fault()
 
@@ -125,18 +125,16 @@ class Place:
     @property
     def value(self) -> object:
         __tracebackhide__ = True
-        try:
-            value = getattr(self._owner, self._name)
-        finally:  # a read that raises found nothing
-            core = _core
-            if core is not None:
-                try:
-                    if _is_plain(self._owner, self._name):
-                        core.on_read(self._owner, self._name, self._read)
-                    else:
-                        core.on_untracked_read(self._read)
-                except Exception:
-                    record_fault()
+        value = getattr(self._owner, self._name)
+        core = _core
+        if core is not None:
+            try:
+                if _is_plain(self._owner, self._name):
+                    core.on_read(self._owner, self._name, self._read)
+                else:
+                    core.on_untracked_read(self._read)
+            except Exception:
+                record_fault()
         return value
 
     @value.setter
@@ -305,8 +303,11 @@ def method(owner: Any, name: str, site: int) -> Any:
     except Exception:
         record_fault()
         tracked = False
+    # Of these methods only `get` reads in a way that can start a sequence.
+    reads = name == "get"
     if not tracked:
-        _untracked_read(site)
+        if reads:
+            _untracked_read(site)
         return bound
 
     def call(*args: Any, **kwargs: Any) -> Any:
@@ -314,7 +315,8 @@ def method(owner: Any, name: str, site: int) -> Any:
         try:
             result = bound(*args, **kwargs)
         except BaseException:
-            _untracked_read(site)
+            if reads:
+                _untracked_read(site)
             raise
         try:
             _called(owner, name, site, args, kwargs, result)

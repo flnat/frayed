@@ -114,8 +114,8 @@ class _Thread:
         self.test_began = 0
         self.full: Clock = {}
         self.handed: Clock = {}
-        # None until an event tells how this thread came to be.
-        self.born: Started | None = None
+        # Who started this thread. Empty if nothing that frayed saw did.
+        self.born: Started = ()
         self.held: Held = {}
         # How often each held lock was acquired, for `RLock`.
         self.depths: dict[_Channel, int] = {}
@@ -172,15 +172,17 @@ class _Clocks:
 
 
 class _Channel:
-    __slots__ = ("clocks", "holder", "sender")
+    __slots__ = ("clocks", "holder", "lock", "sender")
 
-    def __init__(self) -> None:
+    def __init__(self, lock: object | None = None) -> None:
         # Can lag behind. `later` leads to the newest.
         self.clocks = _Clocks(0, {}, {})
         # The thread that holds this, while it is a lock.
         self.holder: object = None
-        # Who handed something over here last. A thread that has done nothing before it
-        # receives this was started by it.
+        # The lock that this stands for. One that no longer exists is held by nobody.
+        self.lock = None if lock is None else weakref.ref(lock)
+        # Who handed something over here last. For the channel of a start, that is who
+        # started the thread.
         self.sender: Started = ()
 
     def newest(self) -> _Clocks:
@@ -341,8 +343,8 @@ class PythonCore:
                 if kind is SequenceKind.CHECK_THEN_ACT:
                     self._checks.add(site)
 
-    def new_channel(self) -> _Channel:
-        return _Channel()
+    def new_channel(self, lock: object | None = None) -> _Channel:
+        return _Channel(lock)
 
     # In every event, `busy` is set inside the `try`, so that an exception raised at any
     # point leaves the thread as it was.
@@ -356,8 +358,6 @@ class PythonCore:
             return
         try:
             thread.busy = True
-            if thread.born is None:
-                thread.born = ()  # it was at work before anything was handed to it
             if call is None:
                 call = _call(sys._getframe(1))
             self._read(test, thread, owner, key, site, call)
@@ -387,8 +387,6 @@ class PythonCore:
             return
         try:
             thread.busy = True
-            if thread.born is None:
-                thread.born = ()
             if call is None and site in self._starts:
                 call = _call(sys._getframe(1))
             sequence = self._sequence(thread, owner, key, site, call)
@@ -449,15 +447,12 @@ class PythonCore:
         try:
             thread.busy = True
             target = cast(_Channel, channel)
-            # A finalizer can send from inside the event that a new thread starts with.
-            if thread.born is None and not busy:
-                thread.born = ()
-            target.sender = (thread.id, thread.step, thread.born or ())
+            target.sender = (thread.id, thread.step, thread.born)
             self._send(thread, target, hand_off=True)
         finally:
             thread.busy = busy
 
-    def on_receive(self, channel: events.Channel) -> None:
+    def on_receive(self, channel: events.Channel, start: bool = False) -> None:
         thread = self._thread(self._test)
         busy = thread.busy
         try:
@@ -466,7 +461,9 @@ class PythonCore:
             clocks = source.newest()
             if clocks.generation == thread.generation:
                 _learn(thread, clocks.full, clocks.handed)
-            if thread.born is None and not busy:
+            # Only this event tells who started a thread. What the thread did before,
+            # such as in a finalizer that ran first, does not count against it.
+            if start:
                 thread.born = source.sender
         finally:
             thread.busy = busy
@@ -775,7 +772,7 @@ class PythonCore:
             if location is None:
                 location = entry.locations.setdefault(key, _Location())
             here = (thread.id, site)
-            born = thread.born or ()
+            born = thread.born
             if sequence is not None:
                 location.sequences[here] = sequence
             if effect is not None:
@@ -916,10 +913,16 @@ def _without(held: Held, lock: _Channel) -> Held:
 
 
 def _holds_a_lock(thread: _Thread, since: int) -> bool:
-    """Whether `thread` holds a lock that it acquired after what it numbered `since`."""
+    """Whether `thread` holds a lock that it acquired after what it numbered `since`.
+
+    A lock that no longer exists does not count, because nobody can wait for it. If a
+    finalizer of what waits to be freed needs a lock, that object keeps the lock alive.
+    """
     # A `Lock` can be released by another thread, and `held` does not learn of that.
     return any(
-        lock.holder is thread.id and number > since
+        lock.holder is thread.id
+        and number > since
+        and (lock.lock is None or lock.lock() is not None)
         for lock, number in thread.held.items()
     )
 
@@ -946,7 +949,15 @@ def _holds_objects(key: Key) -> bool:
 
 def _never_free(*kept: object) -> None:
     """Keep `kept` and what it refers to until the process ends."""
-    import ctypes  # only ever needed here
+    try:
+        import ctypes  # only ever needed here
+    except ImportError:  # Python was built without libffi
+        print(
+            "frayed: without ctypes, a finalizer that needs a lock that a test left"
+            " held can hang the exit of Python.",
+            file=sys.stderr,
+        )
+        return
 
     for each in kept:
         ctypes.pythonapi.Py_IncRef(ctypes.py_object(each))

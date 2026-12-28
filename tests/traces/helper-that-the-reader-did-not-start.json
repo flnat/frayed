@@ -2,7 +2,7 @@
   "sequences": {"2": [1]},
   "steps": [
     ["main", "send", "start a"],
-    ["a", "receive", "start a"],
+    ["a", "start", "start a"],
     ["a", "read", "c.k", 1],
     ["a", "send", "asked"],
     ["main", "receive", "asked"],

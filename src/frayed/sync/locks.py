@@ -49,7 +49,7 @@ class _Tracked:
 
     def __init__(self) -> None:
         self._lock = self.original()
-        self._channel = runtime.new_channel()
+        self._channel = runtime.new_channel(self)
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         acquired: bool = self._lock.acquire(blocking, timeout)
