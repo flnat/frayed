@@ -1,5 +1,6 @@
 """Races on global and `nonlocal` variables are reported, written in a test file."""
 
+import sys
 from textwrap import dedent, indent
 
 import pytest
@@ -57,6 +58,8 @@ CHECKS = {
     "with": "if x is None:\n    with contextlib.nullcontext(1) as x:\n        pass",
     "unpacking": "if x is None:\n    x, _ = make(), 1",
     "match": "if x is None:\n    match make():\n        case x:\n            pass",
+    "guard": "if x is None:\n    match 1:\n        case x if False:\n            pass",
+    "type alias": "if x is None:\n    type x = int",
 }
 
 LOCK = "lock = threading.Lock()\nmake = object\nimport contextlib\n"
@@ -422,3 +425,78 @@ def test_a_write_in_place_can_still_break_a_check(run: Run) -> None:
     result = run("", repeated(code, body))
     result.assert_outcomes(failed=RUNS)
     result.stdout.fnmatch_lines(["frayed: check-then-act race on test_app.items"])
+
+
+# The value of each goes through a shared variable on its way.
+THROUGH = {
+    "read-modify-write": (
+        """
+        class Counter:
+            n = 0
+
+            def hit(self):
+                global last
+                last = self.n
+                self.n = last + 1
+        """,
+        "c = Counter()\ntogether(c.hit, c.hit)",
+        "Counter.n",
+    ),
+    "check-then-act": (
+        """
+        cache = {}
+
+        def fill():
+            global found
+            found = cache.get("k")
+            if found is None:
+                cache["k"] = 1
+        """,
+        "cache.clear()\ntogether(fill, fill)",
+        "dict['k']",
+    ),
+}
+
+
+@pytest.mark.parametrize("code, body, name", THROUGH.values(), ids=THROUGH.keys())
+def test_value_is_followed_through_a_shared_variable(
+    run: Run, code: str, body: str, name: str
+) -> None:
+    result = run("", repeated(code, body))
+    result.assert_outcomes(failed=RUNS)
+    kind = "read-modify-write" if "Counter" in name else "check-then-act"
+    result.stdout.fnmatch_lines([f"frayed: {kind} race on {name.replace('[', '?')}*"])
+
+
+def test_a_walrus_outside_a_function_belongs_to_where_it_is(run: Run) -> None:
+    # The default value is evaluated outside `outer`, so it names the module's
+    # `default`, and not the one of `outer` that `bump` shares.
+    code = """
+    def outer(size=(default := 3)):
+        default = size
+
+        def bump():
+            nonlocal default
+            default += 1
+
+        together(bump, bump)
+    """
+    result = run("", repeated(code, "outer()"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["*race on nonlocal default", "*1 race(s) found*"])
+    result.stdout.no_fnmatch_line("*analysis is incomplete*")
+
+
+@pytest.mark.skipif(sys.version_info < (3, 15), reason="new in Python 3.15")
+def test_unpacking_in_a_comprehension_leaves_nothing_out(run: Run) -> None:
+    code = """
+    class Box:
+        n = 0
+
+        def hit(self):
+            {**d for d in [{}]}
+            self.n += 1
+    """
+    result = run("", repeated(code, "box = Box()\ntogether(box.hit, box.hit)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.no_fnmatch_line("*analysis is incomplete*")

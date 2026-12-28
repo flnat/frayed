@@ -167,9 +167,11 @@ class _Builder(ast.NodeVisitor):
         first, *rest = node.generators
         self.visit(first.iter)
         inside: list[ast.AST] = [first.target, *first.ifs, *rest]
-        inside += (
-            [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
-        )
+        if isinstance(node, ast.DictComp):
+            # `{**d for d in ds}` has no value.
+            inside += [part for part in (node.key, node.value) if part is not None]
+        else:
+            inside.append(node.elt)
         self.enter(node, inside, [])
 
     visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = comprehension

@@ -159,8 +159,7 @@ class _Transformer(ast.NodeTransformer):
         self.read_sites: dict[ast.expr, int] = {}
         self.scopes = scopes.analyse(tree)
         self.current = self.scopes[tree]
-        # The variables that only the current function has, at each of its statements.
-        self.initialising: dict[ast.AST, set[str]] = {}
+        # The variables that only the current function has, at the statement visited.
         self.unshared: set[str] = set()
         self.asserts_later = asserts_later
         # The line and plan of each `assert` to rewrite after pytest.
@@ -202,11 +201,6 @@ class _Transformer(ast.NodeTransformer):
             return None
         return variable
 
-    def visit(self, node: ast.AST) -> Any:
-        if node in self.initialising:
-            self.unshared = self.initialising[node]
-        return super().visit(node)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> list[ast.stmt]:
         return self.definition(node, _Frame(node, node.name))
 
@@ -233,14 +227,23 @@ class _Transformer(ast.NodeTransformer):
         node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
         frame: _Frame,
     ) -> list[ast.stmt]:
-        outer = self.current, self.initialising, self.unshared
+        # Decorators, default values and base classes run where the statement is.
+        body, node.body = node.body, []
+        self.generic_visit(node)
+        outer = self.current, self.unshared
         self.frames.append(frame)
         self.current = self.scopes[node]
-        self.initialising, self.unshared = self.current.initialising(), set()
+        node.body = body
         self.scope(node)
-        self.generic_visit(node)
+        initialising = self.current.initialising()
+        self.unshared = set()
+        node.body = []
+        for statement in body:
+            self.unshared = initialising.get(statement, self.unshared)
+            new = self.visit(statement)
+            node.body += new if isinstance(new, list) else [new]
         self.frames.pop()
-        self.current, self.initialising, self.unshared = outer
+        self.current, self.unshared = outer
         return [node, *self.written(node, node.name)]
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
@@ -386,11 +389,22 @@ class _Transformer(ast.NodeTransformer):
 
     def visit_match_case(self, node: ast.match_case) -> ast.AST:
         self.generic_visit(node)
-        node.body[:0] = [
+        reports = [
             statement
             for part, name in scopes.captures(node.pattern)
             for statement in self.written(part, name)
         ]
+        guard = node.guard
+        if guard is None:
+            node.body[:0] = reports
+        elif reports:
+            # Python has assigned the names when the guard runs, whatever it says. A
+            # report returns None, so the guard is as true as before.
+            calls = [cast(ast.Expr, report).value for report in reports]
+            tests = [ast.Compare(c, [ast.Is()], [ast.Constant(None)]) for c in calls]
+            node.guard = ast.BoolOp(ast.And(), [*tests, guard])
+            for new in (node.guard, *tests, *(t.comparators[0] for t in tests)):
+                ast.copy_location(new, guard)
         return node
 
     def visit_Delete(self, node: ast.Delete) -> ast.AST | list[ast.stmt]:

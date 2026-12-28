@@ -219,6 +219,9 @@ class _Analysis:
             _unheard(key, state)
         else:
             self.end(node, key, origins, state)
+        # What the function reads there next is what it has put there, so that the
+        # value can be followed through the variable.
+        state[key] = origins
         return True
 
     def end(
@@ -256,7 +259,8 @@ class _Analysis:
                 pass
             case ast.Name(id=name, ctx=ast.Load()):
                 if key := self.variable(name):
-                    origins = {key: frozenset([node])}
+                    origins = dict(state.get(key, {}))
+                    _add(origins, {key: frozenset([node])})
                 else:
                     origins = state.get(name, {})
             case ast.Attribute(ctx=ast.Load()):
