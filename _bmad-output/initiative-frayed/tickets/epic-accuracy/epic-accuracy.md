@@ -69,6 +69,8 @@ Only the synchronization part is settled. The rest is written once the five proj
 
 ## Notes
 
+- Decision: 2026-12-28 — The runs on real projects also settle three questions about split locks, each measured with both variants: whether a hand-off passes on what the sender learned through locks (R11 in the review of story 1, a countdown latch is reported otherwise), whether objects that change hands through a locked list are reported (CD3 in the review of the detector), and whether a sequence with a lock at one end only uses the hand-off clock (CD4 there).
+- Decision: 2026-12-28 — A semaphore keeps ordering every earlier release before an acquisition, although that hides races inside a semaphore with several permits (R15). The other rule brings back false alarms for pools of connections.
 - Decision: 2026-12-28 — The core tracks threads, not tasks. Two tasks that run one after the other on the same worker therefore count as ordered, and implementer C measured that two quick submits were reported in only 0 to 2 of 200 tries. E03-REQ-09 is not fully met until story 4 adds an event for the start of a task, which changes the contract in AD-10. It has to land before the real-project runs.
 - Decision: 2026-12-28 — The orchestrator wrote the synchronization requirements under the user's delegation. The user approved them the same day, without changes.
 - Decision: 2026-12-28 — Story 1 starts before the benchmark exists. It needs only the event interface, which E01 settled, and works in other files than the open E01 story. Story 2 still waits for the benchmark, so "quieter does not mean blinder" is checked before any release.

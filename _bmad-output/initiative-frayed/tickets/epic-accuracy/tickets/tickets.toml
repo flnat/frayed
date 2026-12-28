@@ -30,7 +30,7 @@ id = 4
 type = "story"
 title = "Races between pool tasks are found every time"
 description = "Two tasks that race are reported whichever workers of the pool run them, even if one worker runs both, one after the other."
-verify = "Two quick tasks that each run an unlocked self.count += 1 are reported in 30 runs out of 30, and the locked version in none."
+verify = "Two quick tasks that each run an unlocked self.count += 1 are reported in 30 runs out of 30, and the locked version in none. The same holds for two threads that only share an executor and race outside its tasks."
 covers = ["E03-REQ-09"]
 invariants = ["INV-1", "INV-4"]
 context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
