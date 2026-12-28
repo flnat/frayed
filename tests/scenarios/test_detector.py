@@ -190,6 +190,37 @@ def test_a_test_ends_while_a_service_keeps_dropping_objects(run_in_time: Run) ->
     run_in_time(app, test).assert_outcomes(passed=3, failed=1)
 
 
+def test_a_fixture_that_keeps_a_lock_held_does_not_end_the_tracking_of_dicts(
+    run_in_time: Run,
+) -> None:
+    app = """
+    class Cache:
+        def __init__(self):
+            self.items = {}
+        def get(self, key):
+            if key not in self.items:
+                self.items[key] = key * 2
+            return self.items[key]
+    """
+    test = """
+    ONLY_ONE = threading.Lock()
+
+    @pytest.fixture(scope="session", autouse=True)
+    def exclusive():
+        with ONLY_ONE:
+            yield
+
+    @pytest.mark.parametrize("run", range(200))
+    def test_something_else(run):
+        pass
+
+    def test_cache():
+        cache = app.Cache()
+        together(lambda: cache.get(1), lambda: cache.get(1))
+    """
+    run_in_time(app, test).assert_outcomes(passed=200, failed=1)
+
+
 def test_timeout_in_the_middle_of_tracked_code_does_not_hang(run_in_time: Run) -> None:
     # What pytest-timeout does with its signal method.
     app = """

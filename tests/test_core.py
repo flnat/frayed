@@ -614,6 +614,38 @@ def test_nothing_is_freed_while_the_ending_thread_holds_a_lock() -> None:
     assert freed
 
 
+def test_what_waits_for_a_held_lock_does_not_hold_up_later_tests() -> None:
+    core = PythonCore()
+    lock, first, later = core.new_channel(), list[int](), list[int]()
+
+    with another_thread():
+        core.on_acquire(lock)  # never released in the test that takes it
+        core.on_write(Noisy(first), "n", 2)
+        core.end_test()
+        core.on_write(Noisy(later), "n", 2)
+        core.end_test()
+        # What a finalizer of the first test needs may still be locked.
+        assert later and not first
+        core.on_release(lock)
+        core.end_test()
+        assert first
+
+
+def test_a_lock_that_is_left_held_does_not_end_the_tracking_of_dicts() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    lock, cache = core.new_channel(), dict[str, int]()
+
+    with another_thread():
+        core.on_acquire(lock)
+        for _ in range(200):
+            core.end_test()
+        core.on_read(cache, ("n",), 1)
+        in_thread(partial(core.on_write, cache, ("n",), 3))
+        core.on_write(cache, ("n",), 2)
+    assert len(core.take_races()) == 1
+
+
 def test_a_lock_that_another_thread_released_is_not_held() -> None:
     core = PythonCore()
     lock, freed = core.new_channel(), list[int]()

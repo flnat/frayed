@@ -25,7 +25,8 @@ are only rebound, so that a reader sees either the old value or the new one.
 Some objects stay alive only because frayed refers to them. Their finalizers are user
 code, so they are freed in one place, `_free`, and only when a test ends. Freeing them
 sooner, even in a thread that holds no lock, can hang a correct program, because another
-thread may hold a lock and wait for this one.
+thread may hold a lock and wait for this one. What a test drops while it leaves its
+thread holding a lock waits until that thread holds none.
 """
 
 import os
@@ -82,6 +83,7 @@ class _Thread:
         "order",
         "reads",
         "step",
+        "test_began",
         "threads",
         "waiting",
     )
@@ -100,6 +102,8 @@ class _Thread:
         self.step = 1
         # Numbers the reads and acquisitions of this thread.
         self.order = 0
+        # `order` when this thread last ended a test.
+        self.test_began = 0
         self.full: Clock = {}
         self.handed: Clock = {}
         # What was handed to this thread when it started. None before its first event.
@@ -311,6 +315,10 @@ class PythonCore:
         # tables of entries from tests that have ended. All wait for `_free`.
         self._waiting: deque[object] = deque()
         self._old: deque[dict[int, _Owner]] = deque()
+        # The same for what a test dropped that left a lock held, which its finalizers
+        # may need.
+        self._postponed: deque[object] = deque()
+        self._postponed_old: deque[dict[int, _Owner]] = deque()
 
     def register(self, sequences: Mapping[int, Starts]) -> None:
         for end, starts in sequences.items():
@@ -440,8 +448,11 @@ class PythonCore:
         while old.races:
             new.races.append(old.races.popleft())
         for shard in old.shards:
-            self._old.append(shard.owners)
-            self._waiting.append(shard.strong)
+            # Empty tables would count towards how much waits.
+            if shard.owners:
+                self._old.append(shard.owners)
+            if shard.strong:
+                self._waiting.append(shard.strong)
             # A thread that is in an event still holds `old`. It must not be the one to
             # free these, because it may hold a lock that a finalizer needs.
             shard.strong = {}
@@ -453,13 +464,20 @@ class PythonCore:
                 idle.reads = {}
                 idle.latest = {}
         thread = self._thread(new)
+        # A lock acquired since the last test ended is one that this test left held.
+        since, thread.test_began = thread.test_began, thread.order
         if thread.busy:
             return
         try:
             thread.busy = True
             self._tidy()
-            # A finalizer may need a lock that the test has left this thread holding.
-            if not _holds_a_lock(thread):
+            if _holds_a_lock(thread, since):
+                _move(self._waiting, self._postponed)
+                _move(self._old, self._postponed_old)
+            else:
+                if not _holds_a_lock(thread, 0):
+                    _move(self._postponed, self._waiting)
+                    _move(self._postponed_old, self._old)
                 self._free()
         finally:
             thread.busy = False
@@ -823,9 +841,19 @@ def _was_helper(
     return born.get(thread.id, 0) >= read.step and thread.handed.get(other, 0) >= step
 
 
-def _holds_a_lock(thread: _Thread) -> bool:
+def _holds_a_lock(thread: _Thread, since: int) -> bool:
+    """Whether `thread` holds a lock that it acquired after what it numbered `since`."""
     # A `Lock` can be released by another thread, and `held` does not learn of that.
-    return any(lock.holder is thread.id for lock in thread.held)
+    return any(
+        lock.holder is thread.id and number > since
+        for lock, number in thread.held.items()
+    )
+
+
+def _move[T](source: deque[T], target: deque[T]) -> None:
+    # One at a time, so that nothing is lost that a thread adds meanwhile.
+    for _ in range(len(source)):
+        target.append(source.popleft())
 
 
 def _keep_back(waiting: deque[object], keys: list[Key]) -> None:
