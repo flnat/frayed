@@ -29,6 +29,13 @@ The review of the detector found the same four as C27, C4 and C10, with more cas
 - **C16:** objects in `threading.local()` are finalized after frayed's last event of the thread, so they seem to belong to a stranger.
 - **C18:** `unittest.mock` takes a shared `RLock` on every call. An unlocked `self.n += 1` between two calls of a `MagicMock` was reported in 0 of 30 runs, and in 30 of 30 with a plain class.
 
+Stories 1.3 and 3.1 left four more, numbered S1 to S4 here:
+
+- **S1:** a `queue.Queue.put` that raises `Full` still orders what came before it, against E03-REQ-08.
+- **S2:** `queue.Queue.get` loses the item that it took if frayed's own event raises. `queue.SimpleQueue` already returns it.
+- **S3:** Python 3.15's `threading.serialize_iterator` and its relatives make their lock inside `threading`, so correct code that uses them is reported.
+- **S4:** three of CPython's own tests in `test_threading` fail only with `--frayed`: `CRLockTests.test_signature`, `MiscTestCase.test__all__` and `ThreadTests.test_lock_no_subclass`.
+
 ## Cause Hypothesis
 
 `src/frayed/sync/`. F2: the replacement lock shows its own class. F6: an exception can arrive between the real acquire or release and the end of frayed's own code. F29: locks made inside `logging` and `queue` are ignored completely, although user code runs while they are held. C18: locks made in all other standard-library modules count as locks of the program.
@@ -45,6 +52,9 @@ The review of the detector found the same four as C27, C4 and C10, with more cas
 - **BUG-08 — No-change proof:** IF a finding does not reproduce on current code, THEN the implementer shall record the proof in the result file.
 - **BUG-09 — Queue shutdown:** WHEN a queue method raises `queue.ShutDown`, frayed shall order the earlier `shutdown` before it.
 - **BUG-10 — Thread-local objects:** WHEN a thread's local objects are finalized as it ends, frayed shall not report those accesses against the same thread or one that joined it.
+- **BUG-11 — Failed put:** IF `Queue.put` raises, THEN frayed shall not order anything by it.
+- **BUG-12 — No lost item:** IF frayed's own part of a queue method fails, THEN the program shall still get the item.
+- **BUG-13 — CPython's tests:** CPython's `test_threading` and `test_queue` shall give the same results with and without `--frayed`. Where a difference can't be avoided, the guide shall name it.
 
 ## References
 
@@ -55,5 +65,6 @@ The review of the detector found the same four as C27, C4 and C10, with more cas
 
 ## Notes
 
+- Decision: 2026-12-28 — The rule for library locks (BUG-04 and BUG-05) needs a change in `core/python.py`, which ticket 4 in E01 is rewriting. It comes last, on top of that ticket's branch. It should also settle S3.
 - Decision: 2026-12-28 — Locks made in any standard-library module protect but do not order (CD2 in the review of the detector). Nobody has tried it yet, and it changes AD-8. IF it costs an existing verdict, THEN `unittest.mock` joins the list in `sync/locks.py`, which found the race in 60 of 60 runs, and the false alarms under library locks go into the guide.
 - Decision: 2026-12-28 — The same questions apply to the classes that story 3.1 adds, so this bug covers them as well.
