@@ -237,9 +237,9 @@ with ThreadPoolExecutor(2) as pool:
         SECOND()
 """,
     "map with a buffer": """
-with ThreadPoolExecutor(1) as pool:
-    results = pool.map(lambda step: step(), [FIRST, SECOND], buffersize=1)
-    list(results)
+with ThreadPoolExecutor(2) as pool:
+    for _ in pool.map(lambda _: FIRST(), [1], buffersize=1):
+        SECOND()
 """,
     "callback in the worker": future(
         "called = signal()\n"

@@ -12,6 +12,7 @@ from concurrent.futures import process
 from functools import wraps
 from typing import Any, Final
 
+from frayed import runtime
 from frayed.sync import (
     Clocks,
     Patches,
@@ -49,9 +50,13 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
     def __new__(cls, *args: Any, **kwargs: Any) -> SimpleQueue:
         self = super().__new__(cls, *args, **kwargs)
         self._frayed_clocks = cls._frayed_clocks_type()
-        # A thread pool has a queue of its own, which orders nothing.
-        if cls._frayed_tracking and made_internally(sys._getframe(1)):
-            self._frayed_clocks[ITEMS] = None
+        if cls._frayed_tracking:
+            try:
+                # A thread pool has a queue of its own, which orders nothing.
+                if made_internally(sys._getframe(1)):
+                    self._frayed_clocks[ITEMS] = None
+            except Exception:
+                runtime.record_fault()
         return self
 
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
