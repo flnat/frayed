@@ -6,14 +6,14 @@ Without the GIL, code such as `self.count += 1` loses updates when two threads r
 
 !!! warning "Early development"
 
-    frayed is not on PyPI yet. It finds unlocked updates of attributes. Caches and other checks come next. See [what it can't see yet](guide.md#what-frayed-cant-see-yet).
+    This is an alpha version. It finds unlocked updates and unsafe caches. See [what it can't see yet](guide.md#what-frayed-cant-see-yet).
 
 ## Install
 
 frayed needs Python 3.14 or later, with or without the GIL, and pytest 9.2 or later.
 
 ```sh
-pip install git+https://github.com/flnat/frayed
+pip install frayed
 ```
 
 ## Your first report

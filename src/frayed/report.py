@@ -6,11 +6,27 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
-from frayed.core.events import Race
+from frayed.core.events import Race, SequenceKind
 from frayed.rewrite import sites
 from frayed.rewrite.sites import Site
 
 _IGNORE = re.compile(r"#\s*frayed:\s*ignore\b")
+
+
+# What the first step does, what the second does, and how another thread interrupts.
+_LABELS = {
+    SequenceKind.READ_MODIFY_WRITE: ("reads", "writes", "write"),
+    SequenceKind.CHECK_THEN_ACT: ("checks", "writes", "write"),
+    SequenceKind.CHECK_THEN_USE: ("checks", "uses it", "remove it"),
+}
+
+
+def _name(race: Race) -> str:
+    if isinstance(race.key, tuple):
+        # Never the object's own `repr`, which could run user code.
+        key = ", ".join(map(repr, race.key))
+        return f"{race.owner}[{key if len(key) <= 60 else key[:57] + '...'}]"
+    return f"{race.owner}.{race.key}"
 
 
 def _source(site: Site) -> str:
@@ -18,7 +34,7 @@ def _source(site: Site) -> str:
 
 
 def _is_ignored(race: Race) -> bool:
-    used = (race.read, race.write, race.other)
+    used = (race.start, race.end, race.other)
     return any(_IGNORE.search(_source(sites.get(site))) for site in used)
 
 
@@ -34,7 +50,7 @@ class Report:
         """Describe the races of `test`, without ignored and repeated ones."""
         new: dict[str, str] = {}
         for race in races:
-            ends = {self._place(sites.get(site)) for site in (race.write, race.other)}
+            ends = {self._place(sites.get(site)) for site in (race.end, race.other)}
             pair = " ".join(sorted(ends))
             if pair not in new and not _is_ignored(race):
                 new[pair] = self._describe(race)
@@ -59,15 +75,22 @@ class Report:
         return lines
 
     def _describe(self, race: Race) -> str:
-        read, write, other = map(sites.get, (race.read, race.write, race.other))
-        lines = [f"{race.kind.value} race on {race.owner}.{race.key}", ""]
-        if read.line == write.line:
-            lines += self._step("one thread runs", write)
+        start, end, other = map(sites.get, (race.start, race.end, race.other))
+        kind = f"split-lock {race.kind.value}" if race.split_lock else race.kind.value
+        lines = [f"{kind} race on {_name(race)}", ""]
+        first, then, interrupt = _LABELS[race.kind]
+        if start.line == end.line:
+            lines += self._step("one thread runs", end)
         else:
-            lines += self._step("one thread reads", read)
-            lines += self._step("and then writes", write)
-        lines += self._step("another can write in between", other)
-        return "\n".join([*lines, "", "No lock or hand-off puts these in order."])
+            lines += self._step(f"one thread {first}", start)
+            lines += self._step(f"and then {then}", end)
+        lines += self._step(f"another can {interrupt} in between", other)
+        reason = (
+            "The lock is released between the two steps."
+            if race.split_lock
+            else "No lock or hand-off puts these in order."
+        )
+        return "\n".join([*lines, "", reason])
 
     def _place(self, site: Site) -> str:
         try:

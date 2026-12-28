@@ -11,7 +11,7 @@ from types import CodeType, ModuleType
 
 from frayed import runtime
 from frayed.core.events import Core
-from frayed.rewrite.transform import PLACE, rewrite
+from frayed.rewrite.transform import rewrite
 
 
 class Scope:
@@ -57,7 +57,7 @@ class Loader(SourceFileLoader):
             super().exec_module(module)
             runtime.record_fault()
             return
-        module.__dict__[PLACE] = runtime.Place
+        module.__dict__.update(runtime.HELPERS)
         exec(code, module.__dict__)
 
 

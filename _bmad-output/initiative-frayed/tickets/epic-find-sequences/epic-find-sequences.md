@@ -69,7 +69,7 @@ The wording is in the parent ticket.
 ## Boundaries
 
 - Non-goal: futures, events, conditions, semaphores and barriers. They are E03, so code that relies on them can give false alarms until then.
-- Non-goal: a public release. The release workflow exists, but nobody merges its first release yet.
+- Non-goal: a stable release. Alpha versions go to PyPI; the first release meant for general use belongs to E03.
 - Non-goal: Rust.
 
 ## References
@@ -79,6 +79,7 @@ The wording is in the parent ticket.
 
 ## Notes
 
+- Decision: 2026-12-28 — The user agreed to publish an alpha before E03, mainly to secure the name on PyPI.
 - Decision: 2026-12-27 — The stories run in order, because all three change the rewriter and the core.
 - Decision: 2026-12-27 — No separate epic PRD or design. The brief and the architecture spine settle enough.
 - Decision: 2026-12-27 — The user asked for the project setup to follow py-pnet. It belongs to story 1, which creates the package.

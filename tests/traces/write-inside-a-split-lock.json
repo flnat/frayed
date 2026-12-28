@@ -1,5 +1,6 @@
 {
   "sequences": {"2": [1]},
+  "split_lock": true,
   "steps": [
     ["a", "acquire", "l"],
     ["a", "read", "c.n", 1],

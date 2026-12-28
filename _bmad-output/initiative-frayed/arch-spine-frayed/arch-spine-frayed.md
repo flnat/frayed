@@ -48,7 +48,7 @@ flowchart LR
 
 - **Binds:** E01, E02, E03, E04
 - **Prevents:** one epic reporting every unsynchronized access while another reports only bugs.
-- **Rule:** For Python objects, a report needs a *sequence* (a check or read, then a dependent write or use of the same location in the same thread) and a *write* to that location in another thread. The write is reported unless it is ordered before the read or after the end of the sequence. Three kinds exist: read-modify-write, check-then-act and check-then-use. For check-then-use, the other write must be able to undo the check, for example by deleting the key.
+- **Rule:** For Python objects, a report needs a *sequence* (a check or read, then a dependent write or use of the same location in the same thread) and a *write* to that location in another thread. The write is reported unless it is ordered before the read or after the end of the sequence. Three kinds exist: read-modify-write, check-then-act and check-then-use. For check-then-use, the other write must be able to undo the check, for example by deleting the key. For check-then-act, another thread making the same check counts as a write: it may have found a value already, but with other timing it would have written.
 - **Why:** single dict and list operations are already safe in free-threaded CPython. The sequence is the bug.
 
 ### AD-2 — Two clocks per thread (tested)
@@ -64,7 +64,7 @@ flowchart LR
 
 - **Binds:** E01, E03
 - **Prevents:** pairing an unrelated read with a later write.
-- **Rule:** The rewriter finds sequences within one function and records which reads belong to which write. At run time, a pair counts only if both touched the same location. When several checks qualify, the latest one starts the sequence.
+- **Rule:** The rewriter finds sequences within one function and records which reads belong to which write. At run time, a pair counts only if both touched the same location. When several checks qualify, the latest one starts the sequence. A check no longer counts once its own thread has written the location.
 - **Why:** "latest check wins" is what keeps correct double-checked locking quiet (tested).
 
 ### AD-4 — Track all writes, but only the reads that start a sequence
@@ -96,7 +96,7 @@ flowchart LR
 
 - **Binds:** E01, E03
 - **Prevents:** two unrelated `queue.put` calls seeming to order two threads.
-- **Rule:** Locks created inside `threading`, `queue`, `concurrent.futures` and `logging` are the original, untracked ones. Their meaning is modelled instead: `put` comes before `get`, `set` before `wait`, `set_result` before `result`. Each such object has one merged clock. That can order too much, which causes a miss and not a false alarm (INV-4).
+- **Rule:** Locks created inside `threading`, `queue`, `concurrent.futures` and `logging` are the original, untracked ones. The lock of a bare `Condition()` counts as created by whoever made the condition. Their meaning is modelled instead: `put` comes before `get`, `set` before `wait`, `set_result` before `result`. Each such object has one merged clock. That can order too much, which causes a miss and not a false alarm (INV-4).
 
 ### AD-9 — A location is an owner plus a key
 
@@ -107,14 +107,14 @@ flowchart LR
 | Access | Owner | Key |
 |---|---|---|
 | `obj.name` | the object | the attribute name |
-| `d[k]` | the container | `k`, compared by value for `str`, `bytes`, `int`, `bool`, `None` and tuples of these; by identity otherwise |
+| `d[k]` | the container | `k`, compared by value for `str`, `bytes`, `int`, `bool`, `float`, `None` and tuples of these; by identity otherwise |
 | whole container (`clear`, iteration, `len`) | the container | a marker that overlaps every key |
 | global | the module's dict | the name |
 | closure variable | a token made by the enclosing function call | the name |
 
 - **Left out (INV-4):** thread-local objects, properties, and classes with their own `__setattr__`. Their data can belong to a different object in every thread.
 
-- **Lifetime:** use a weak reference where the type allows one. `dict` and `list` do not, so keep a strong reference and drop it at the end of the test, or earlier once nothing else refers to the object. Access history is cleared after each test. Clocks from before that point then count as empty, because they could only order forgotten accesses.
+- **Lifetime:** use a weak reference where the type allows one. `dict` and `list` do not, so keep a strong reference and drop it at the end of the test, or earlier once nothing else refers to the object. While no other thread is running, writes are compared but not recorded, because every later thread starts after them. Access history is cleared after each test. Clocks from before that point then count as empty, because they could only order forgotten accesses.
 
 ### AD-10 — One event interface, two cores
 
@@ -191,17 +191,17 @@ CI runs ruff, mypy and the tests on 3.14 and 3.15, both builds, on Linux, plus f
 
 | Contract | Status | Owning epic | Canonical path |
 |---|---|---|---|
-| Event interface | Settled in E01 story 1 | E01 | `src/frayed/core/events.py` |
+| Event interface | Settled in E01 stories 1 and 2 | E01 | `src/frayed/core/events.py` |
 | Event traces | Settled in E01 story 1; see `tests/test_core.py` | E01 | `tests/traces/` |
 | Benchmark entry | Open | E02 | `benchmark/` |
 | Rule file | Open | E05 | `src/frayed/rules/` |
 
 ```python
 class Core(Protocol):
-    def register(self, sequences: Mapping[int, SequenceInfo]) -> None: ...
+    def register(self, sequences: Mapping[int, Starts]) -> None: ...
     def new_channel(self) -> Channel: ...
     def on_read(self, owner: object, key: Key, site: int) -> None: ...    # after the real read
-    def on_write(self, owner: object, key: Key, site: int) -> None: ...   # after the real write
+    def on_write(self, owner: object, key: Key, site: int, effect: Effect) -> None: ...  # after the real write
     def on_acquire(self, lock: Channel) -> None: ...     # after the real acquire
     def on_release(self, lock: Channel) -> None: ...     # before the real release
     def on_send(self, channel: Channel) -> None: ...     # before start, put
@@ -210,7 +210,7 @@ class Core(Protocol):
     def end_test(self) -> None: ...                      # forgets every access
 ```
 
-This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. Story 2 adds what a write does to a container (sets, removes or changes all of it), when the first check needs it.
+This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets or removes, and the key `ALL_ITEMS` stands for a whole container.
 
 ## Capability map
 
