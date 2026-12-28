@@ -246,6 +246,77 @@ QUIET = {
         """,
         "spend(3)",
     ),
+    "a write that fails": (
+        # AD-5: what raises writes nothing.
+        """
+        def make():
+            n = 0
+
+            def bad():
+                nonlocal n
+                with contextlib.suppress(ValueError):
+                    n += int("no")
+
+            def good():
+                nonlocal n
+                with lock:
+                    n += 1
+
+            return bad, good
+        """,
+        "together(*make())",
+    ),
+    "a deletion that fails": (
+        """
+        def good():
+            global gone
+            with lock:
+                gone = 1
+                gone += 1
+                del gone
+
+        def bad():
+            global gone
+            with contextlib.suppress(NameError):
+                del gone
+        """,
+        """
+        failed = []
+
+        def first():
+            bad()
+            failed.append(1)
+
+        def second():
+            while not failed:
+                time.sleep(0.001)
+            good()
+
+        together(first, second)
+        """,
+    ),
+    "a value that a queue hands over": (
+        # The write runs after `get`, so it is after what the other thread did before.
+        """
+        import queue
+
+        def make():
+            n = 0
+            handed = queue.Queue()
+
+            def work():
+                nonlocal n
+                n += 1
+                handed.put(5)
+
+            def take():
+                nonlocal n
+                n = handed.get()
+
+            return work, take
+        """,
+        "together(*make())",
+    ),
     "a list that is extended in place": (
         # The list that each write stores is the one it read, so nothing is lost.
         """
@@ -948,3 +1019,70 @@ def test_a_generator_writes_once_others_may_have_the_variable(run: Run) -> None:
     result = run("", repeated(code, "start()"))
     result.assert_outcomes(failed=RUNS)
     result.stdout.fnmatch_lines(["frayed: read-modify-write race on nonlocal n"])
+
+
+def test_an_item_checked_and_used_in_an_augmented_assignment(run: Run) -> None:
+    code = """
+    def make():
+        cache, checked = {"k": 1}, []
+
+        def add():
+            total = 0
+            if "k" in cache:
+                total += cache["k"]
+            checked.append(1)
+
+        def drop():
+            while not checked:
+                time.sleep(0.001)
+            cache.pop("k")
+
+        return add, drop
+    """
+    result = run("", repeated(code, "together(*make())"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-use race on *"])
+
+
+def test_a_module_with_a_class_of_its_own_owns_its_variables(run: Run) -> None:
+    app = """
+    import sys, types
+
+    class Module(types.ModuleType):
+        pass
+
+    sys.modules[__name__].__class__ = Module
+    cache = None
+
+    def get():
+        global cache
+        if cache is None:
+            cache = object()
+    """
+    test = f"""
+    def reset():
+        app.cache = None
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_reset(run):
+        app.cache = None
+        together(app.get, reset)
+    """
+    result = run(app, test)
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        ["frayed: check-then-act race on app.cache", "*1 race(s) found*"]
+    )
+
+
+def test_an_item_of_a_dict_with_a_name_is_not_a_variable(run: Run) -> None:
+    code = """
+    counts = {"__name__": "shop", "n": 0}
+
+    def hit():
+        counts["n"] += 1
+    """
+    result = run("", repeated(code, "together(hit, hit)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on dict*"])
+    result.stdout.no_fnmatch_line("*race on shop*")
