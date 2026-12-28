@@ -169,8 +169,8 @@ def test_timeout_in_the_middle_of_tracked_code_does_not_hang(run_in_time: Run) -
     def test_interrupted(run):
         signal.signal(signal.SIGALRM, stop)
         counter = app.Counter()
-        signal.setitimer(signal.ITIMER_REAL, 0.002 + run % 20 / 10000)
-        with pytest.raises(Stop):
+        with pytest.raises(Stop):  # entered before the signal can come
+            signal.setitimer(signal.ITIMER_REAL, 0.002 + run % 20 / 10000)
             counter.spin()
         counter.hit()
     """
@@ -441,19 +441,24 @@ def test_cleared(run):
 
 HELPER = """
 import threading
+import time
 
 class Service:
     def __init__(self):
         self.state = None
+        self.done = []
     def _load(self):
         if self.state is None:  # the same check, and a write of its own
             self.state = "loaded"
+        self.done.append(True)
     def start(self, join):
         if self.state is None:
             helper = threading.Thread(target=self._load)
             helper.start()
             if join:
                 helper.join()
+            while not self.done:  # the helper is first in every run, joined or not
+                time.sleep(0.001)
             self.state = "running"
             helper.join()
 """
