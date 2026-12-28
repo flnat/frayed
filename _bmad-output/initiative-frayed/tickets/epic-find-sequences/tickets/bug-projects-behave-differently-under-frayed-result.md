@@ -170,6 +170,15 @@ The reviewer's programs, at `39d0871` and now:
 
 What A does not reach: a getter or `__getattr__` written in compiled code is still taken to come after the read. With a stand-in for one (`functools.partial`), the lazy default is missed and the waiting getter is reported. The guide says so.
 
+## On top of the other stories
+
+This story was put on `detector-fixes`, `races-in-test-files` and `standard-sync`.
+
+- Ruling: In the child of a fork, the end of the session closes the core too. This changes Ruling 10 in that point only - the core has no mutex any more, and without `close` the child doesn't end if a finalizer needs a lock that is held there (`test_a_forked_child_can_end_while_a_finalizer_needs_a_lock`) - cost if wrong: a finalizer runs in a child on what another thread left half done.
+- Ruling: Ruling 16 covers `core/python.py` and `sync/` too, which take `sys._getframe`, `sys.getrefcount` and `weakref.ref` when frayed is imported (`test_what_a_test_replaces_is_not_called`) - a test can replace any of them - cost if wrong: frayed doesn't follow a replacement.
+- The waiting getters of W1 that use an `Event` or the future of a pool are quiet now (`getter-that-waits-2`: 40 passed).
+- S4 is still there. The reviewer's program leaves 15 of 60 locks locked on 3.15 free-threaded and 25 on 3.15 with the GIL, one run each, and none without frayed.
+
 ## Found outside this ticket
 
 - **Tracked locks fail while Python shuts down.** A finalizer that uses a lock made under frayed raises `AttributeError: 'NoneType' object has no attribute 'acquired'` (`sync/locks.py`). Implementer C is rewriting `sync/`, so it is left alone.
