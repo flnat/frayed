@@ -26,6 +26,20 @@ risk = "high"
 refine = true
 
 [[entry]]
+id = 4
+type = "story"
+title = "Races between pool tasks are found every time"
+description = "Two tasks that race are reported whichever workers of the pool run them, even if one worker runs both, one after the other."
+verify = "Two quick tasks that each run an unlocked self.count += 1 are reported in 30 runs out of 30, and the locked version in none."
+covers = ["E03-REQ-09"]
+invariants = ["INV-1", "INV-4"]
+context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [1, "1.4"]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
 id = 2
 type = "story"
 title = "Five real projects run cleanly"
@@ -34,7 +48,7 @@ verify = "A table lists the five projects with their test results, reports and t
 okrs = ["OKR-1", "OKR-2", "OKR-3"]
 invariants = ["INV-1", "INV-4", "INV-5"]
 context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
-after = [1, 3, "1.3", "1.7", "2.2"]
+after = [1, 3, 4, "1.3", "1.7", "2.2"]
 hitl = false
 risk = "high"
 refine = true

@@ -69,6 +69,7 @@ Only the synchronization part is settled. The rest is written once the five proj
 
 ## Notes
 
+- Decision: 2026-12-28 — The core tracks threads, not tasks. Two tasks that run one after the other on the same worker therefore count as ordered, and implementer C measured that two quick submits were reported in only 0 to 2 of 200 tries. E03-REQ-09 is not fully met until story 4 adds an event for the start of a task, which changes the contract in AD-10. It has to land before the real-project runs.
 - Decision: 2026-12-28 — The orchestrator wrote the synchronization requirements under the user's delegation. The user approved them the same day, without changes.
 - Decision: 2026-12-28 — Story 1 starts before the benchmark exists. It needs only the event interface, which E01 settled, and works in other files than the open E01 story. Story 2 still waits for the benchmark, so "quieter does not mean blinder" is checked before any release.
 - Decision: 2026-12-28 — The five projects are urllib3, s3transfer, dogpile.cache, filelock and Pykka. The reserves are prometheus client_python, Loguru and Dramatiq, in that order. The user approved them. Nobody has run their tests under frayed yet.
