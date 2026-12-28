@@ -67,6 +67,7 @@ Stories 1.3 and 3.1 left five more, numbered S1 to S5 here:
 
 ## Notes
 
+- Decision: 2026-12-28 — BUG-14 hides a race if a thread only looks at a queue under its lock, without taking an item, after another thread's `put`. That is accepted: emptying a queue or waiting on it is far more common, and INV-4 prefers a miss.
 - Decision: 2026-12-28 — The rule for library locks (BUG-04 and BUG-05) needs a change in `core/python.py`, which ticket 4 in E01 is rewriting. It comes last, on top of that ticket's branch. It should also settle S3.
 - Decision: 2026-12-28 — Locks made in any standard-library module protect but do not order (CD2 in the review of the detector). Nobody has tried it yet, and it changes AD-8. IF it costs an existing verdict, THEN `unittest.mock` joins the list in `sync/locks.py`, which found the race in 60 of 60 runs, and the false alarms under library locks go into the guide.
 - Decision: 2026-12-28 — The same questions apply to the classes that story 3.1 adds, so this bug covers them as well.
