@@ -229,6 +229,25 @@ def _install_process_submission(patches: Patches) -> None:
 
     patches.set(work_item, "__init__", tracked_init)
 
+    executor: Any = process.ProcessPoolExecutor
+    shutdown = executor.shutdown
+
+    @wraps(shutdown)
+    def tracked_shutdown(
+        self: Any, wait: bool = True, *, cancel_futures: bool = False
+    ) -> None:
+        __tracebackhide__ = True
+        if cancel_futures:
+            try:
+                # The pool's thread cancels what has not started, for this one.
+                for item in list((self._pending_work_items or {}).values()):
+                    send(item.future._condition, CONDITION)
+            except Exception:
+                runtime.record_fault()
+        shutdown(self, wait, cancel_futures=cancel_futures)
+
+    patches.set(executor, "shutdown", tracked_shutdown)
+
 
 def install(patches: Patches) -> None:
     future_class: Any = _base.Future

@@ -400,6 +400,8 @@ def use():
         assert pool.submit(int).result() == 0
     with futures.ProcessPoolExecutor(1) as pool:
         assert pool.submit(abs, -1).result() == 1
+        assert pool.submit(abs, -2) is not None
+        pool.shutdown(cancel_futures=True)
     return "used"
 
 def _notify(condition):
@@ -428,6 +430,7 @@ PATCHES = {
     "_install_event.<locals>.tracked_set",
     "_install_event.<locals>.tracked_wait",
     "_install_process_submission.<locals>.tracked_init",
+    "_install_process_submission.<locals>.tracked_shutdown",
     "_install_queries.<locals>.tracked_cancel",
     "_install_queries.<locals>.tracked_cancelled",
     "_install_queries.<locals>.tracked_done",
@@ -1223,6 +1226,20 @@ def test_a_process_task_comes_after_its_submission(run: Run) -> None:
                 counter.hit()
             together(second, first)
 
+    def test_shutdown():
+        # The pool's thread cancels for whoever shuts the pool down.
+        counter = app.Counter()
+        pool = futures.ProcessPoolExecutor(1)
+        tasks = [pool.submit(time.sleep, 0.1) for _ in range(6)]
+        def first():
+            counter.hit()
+            pool.shutdown(wait=False, cancel_futures=True)
+        def second():
+            with pytest.raises(futures.CancelledError):
+                tasks[-1].result()
+            counter.hit()
+        together(second, first)
+
     def test_callbacks():
         before, inside, chained = app.Counter(), app.Counter(), futures.Future()
         before.hit()
@@ -1235,7 +1252,7 @@ def test_a_process_task_comes_after_its_submission(run: Run) -> None:
             chained.result()
             inside.hit()
     """
-    run(SHARED, test).assert_outcomes(passed=5)
+    run(SHARED, test).assert_outcomes(passed=6)
 
 
 # A signal handler can run while frayed is at work in a patch, as when a test times out.
@@ -1672,7 +1689,7 @@ def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
             _queue, queue, queue.Queue, threading, threading.Thread, threading.Event,
             threading.Condition, threading.Semaphore, threading.BoundedSemaphore,
             threading.Barrier, futures, _base, _base.Future, thread._WorkItem,
-            process._WorkItem,
+            process._WorkItem, process.ProcessPoolExecutor,
         ]
         before = [dict(vars(target)) for target in targets]
         patches = sync.install()
