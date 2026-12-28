@@ -769,24 +769,28 @@ def broken() -> None:
     raise ValueError("frayed's own")
 
 
+# A timeout can use any signal, not only the one of an interrupt.
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
 @pytest.mark.parametrize("handler", [time_out, Alarm().handle], ids=["def", "method"])
 @pytest.mark.parametrize(
     "helper",
     [
         lambda: runtime.read(1, None, "x", 0),
         lambda: runtime.written(None, "x", 0),
+        lambda: runtime.held(1, None, "x", 0, 1),
+        lambda: runtime.updated(1, None, "x", 0, 1),
     ],
-    ids=["read", "write"],
+    ids=["read", "write", "held", "updated"],
 )
 def test_what_a_signal_handler_raises_is_not_swallowed(
-    handler: Callable[[int, object], None], helper: Callable[[], object]
+    handler: Callable[[int, object], None],
+    helper: Callable[[], object],
+    number: signal.Signals,
 ) -> None:
-    previous = signal.signal(signal.SIGINT, handler)
+    previous = signal.signal(number, handler)
     try:
         # The signal arrives while frayed is at work.
-        runtime.activate(
-            cast(Core, Failing(lambda: signal.raise_signal(signal.SIGINT)))
-        )
+        runtime.activate(cast(Core, Failing(lambda: signal.raise_signal(number))))
         with pytest.raises(TimeoutError):
             helper()
         assert not runtime.faults()
@@ -796,7 +800,7 @@ def test_what_a_signal_handler_raises_is_not_swallowed(
         assert "frayed's own" in runtime.faults()[0]
     finally:
         runtime.deactivate()
-        signal.signal(signal.SIGINT, previous)
+        signal.signal(number, previous)
 
 
 def test_a_signal_while_a_fault_is_described(monkeypatch: pytest.MonkeyPatch) -> None:
