@@ -6,18 +6,20 @@ received, so a call that times out or reports "not yet" orders nothing. Adding a
 callback is a hand-off too.
 
 What an executor uses for its own bookkeeping, such as the queue of its workers, is made
-by `concurrent.futures` and orders nothing.
+by `concurrent.futures` and orders nothing. The future of a task for a process pool is
+handed over when the task is submitted, and again only if a thread of the program
+cancels it.
 """
 
 from collections.abc import Callable, Iterable, Iterator
 from concurrent import futures
-from concurrent.futures import _base, thread
+from concurrent.futures import _base, process, thread
 from functools import partial, wraps
 from typing import Any
 
 from frayed import runtime
-from frayed.sync import Patches, receive, send
-from frayed.sync.handoffs import CONDITION
+from frayed.sync import Patches, receive, send, set_clock
+from frayed.sync.handoffs import CONDITION, PROCESS_TASK
 
 # On the condition of a future, next to the condition's own clock
 SUBMITTED = "submitted"
@@ -213,9 +215,25 @@ def _install_submission(patches: Patches) -> None:
     patches.set(work_item, "run", tracked_run)
 
 
+def _install_process_submission(patches: Patches) -> None:
+    """A process task comes after what its submitter did, and its outcome hands on that
+    and nothing from the pool."""
+    work_item: Any = process._WorkItem
+    init = work_item.__init__
+
+    @wraps(init)
+    def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        send(self.future._condition, CONDITION)  # before `submit` returns the future
+        set_clock(self.future._condition, PROCESS_TASK, None)
+
+    patches.set(work_item, "__init__", tracked_init)
+
+
 def install(patches: Patches) -> None:
     future_class: Any = _base.Future
     _install_queries(patches, future_class)
     _install_callbacks(patches, future_class)
     _install_waiting(patches)
     _install_submission(patches)
+    _install_process_submission(patches)

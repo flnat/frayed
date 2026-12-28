@@ -1127,18 +1127,102 @@ def test_a_wait_for_all_tasks_of_a_queue_receives_them(run: Run) -> None:
     run(SHARED, test).assert_outcomes(passed=1)
 
 
+# The thread that manages a process pool hears from everybody who submits a task. A task
+# comes after what its submitter did, and after nothing else that goes through the pool.
+def test_a_process_pool_does_not_order_those_who_share_it(run: Run) -> None:
+    test = """
+    import _thread
+    from concurrent import futures
+
+    def test_racy():
+        counter = app.Counter()
+        ended = _thread.allocate_lock()  # unknown to frayed, so it orders nothing
+        ended.acquire()
+        with futures.ProcessPoolExecutor(2) as pool:
+            def first():
+                counter.hit()
+                pool.submit(abs, 1).result()
+                ended.release()
+            def second():
+                ended.acquire()
+                pool.submit(abs, 2).result()
+                counter.hit()
+            together(first, second)
+    """
+    result = run(SHARED, test)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*race on Counter.n*"])
+
+
+def test_a_process_task_comes_after_its_submission(run: Run) -> None:
+    test = """
+    import _thread, queue, time
+    from concurrent import futures
+
+    def hand_over(pool, work, counter, wait):
+        handed, passed = [], _thread.allocate_lock()  # which orders nothing
+        passed.acquire()
+        def first():
+            counter.hit()
+            handed.append(pool.submit(work, 1))
+            passed.release()
+        def second():
+            passed.acquire()
+            wait(handed[0])
+            counter.hit()
+        together(first, second)
+
+    @pytest.mark.parametrize("wait", [
+        lambda future: future.result(),
+        lambda future: futures.wait([future]).done.pop().result(),
+        lambda future: list(futures.as_completed([future])),
+    ])
+    def test_correct(wait):
+        with futures.ProcessPoolExecutor(1) as pool:
+            hand_over(pool, abs, app.Counter(), wait)
+
+    def test_cancel():
+        counter = app.Counter()
+        with futures.ProcessPoolExecutor(1) as pool:
+            # Enough work that the last task has not started yet.
+            tasks = [pool.submit(time.sleep, 0.1) for _ in range(6)]
+            def first():
+                counter.hit()
+                assert tasks[-1].cancel()
+            def second():
+                with pytest.raises(futures.CancelledError):
+                    tasks[-1].result()
+                counter.hit()
+            together(second, first)
+
+    def test_callbacks():
+        before, inside, chained = app.Counter(), app.Counter(), futures.Future()
+        before.hit()
+        def done(future):
+            before.hit()
+            inside.hit()
+            chained.set_result(None)
+        with futures.ProcessPoolExecutor(1) as pool:
+            pool.submit(abs, 1).add_done_callback(done)
+            chained.result()
+            inside.hit()
+    """
+    run(SHARED, test).assert_outcomes(passed=5)
+
+
 def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
     result = pytester.runpython_c(
         dedent("""
         import _queue, queue, threading
         from concurrent import futures
-        from concurrent.futures import _base, thread
+        from concurrent.futures import _base, process, thread
         from frayed import sync
 
         targets = [
             _queue, queue, queue.Queue, threading, threading.Thread, threading.Event,
             threading.Condition, threading.Semaphore, threading.BoundedSemaphore,
             threading.Barrier, futures, _base, _base.Future, thread._WorkItem,
+            process._WorkItem,
         ]
         before = [dict(vars(target)) for target in targets]
         patches = sync.install()

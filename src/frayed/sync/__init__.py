@@ -106,6 +106,14 @@ def set_clock(holder: object, name: str, clock: Channel | None) -> None:
         runtime.record_fault()
 
 
+def has_clock(holder: object, name: str) -> bool:
+    try:
+        return name in _clocks_of(holder)
+    except Exception:
+        runtime.record_fault()
+        return False
+
+
 def forget_clock(holder: object, name: str) -> None:
     """The next hand-off starts from a new clock."""
     try:

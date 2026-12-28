@@ -11,7 +11,7 @@ on. That one is made by `threading` itself, so it orders nothing on top of them.
 import sys
 import threading
 from collections.abc import Callable
-from concurrent.futures import _base
+from concurrent.futures import _base, process
 from functools import wraps
 from typing import Any
 
@@ -20,6 +20,7 @@ from frayed.sync import (
     Patches,
     Waiters,
     forget_clock,
+    has_clock,
     made_internally,
     receive,
     send,
@@ -35,6 +36,8 @@ BARRIER = "barrier"
 # The condition of a future is how its end is handed over, so it orders also where the
 # standard library makes the future for itself.
 _FUTURE = _base.Future.__init__.__code__
+# Marks the condition of a task of a process pool
+PROCESS_TASK = "process_task"
 
 
 def _skip_internal(
@@ -55,6 +58,17 @@ def _skip_internal(
             runtime.record_fault()
 
     patches.set(cls, "__init__", tracked_init)
+
+
+def _told_by_the_pool(condition: object) -> bool:
+    """Whether a process pool is telling how one of its tasks ended.
+
+    The thread that does has heard from everybody who uses the pool, and hands nothing
+    of that on. What the task comes after was sent when it was submitted.
+    """
+    return has_clock(condition, PROCESS_TASK) and isinstance(
+        threading.current_thread(), process._ExecutorManagerThread
+    )
 
 
 class _Answer:
@@ -140,7 +154,7 @@ def _install_condition(patches: Patches) -> None:
         # Afterwards, because `notify` raises without the lock. No waiter returns before
         # this thread has let go of it.
         try:
-            if channel := send(self, CONDITION):
+            if not _told_by_the_pool(self) and (channel := send(self, CONDITION)):
                 # Also what this thread still does under the lock comes before every
                 # waiter's return.
                 send_again_on_release(self._lock, channel)

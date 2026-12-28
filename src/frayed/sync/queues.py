@@ -8,6 +8,7 @@ which hides a race, but never invents one.
 import _queue
 import queue
 import sys
+from concurrent.futures import process
 from functools import wraps
 from typing import Any, Final
 
@@ -103,6 +104,10 @@ def _install_queue(patches: Patches) -> None:
     def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
         __tracebackhide__ = True
         init(self, *args, **kwargs)
+        # The queue in which a process pool keeps its tasks orders nothing.
+        if sys._getframe(1).f_globals.get("__name__") == process.__name__:
+            set_clock(self.not_empty, ITEMS, None)
+            set_clock(self.not_empty, TASKS, None)
         # A program can wait on `all_tasks_done` itself, as a `join` with a time limit
         # does. Such a wait receives from `task_done` like `join`.
         set_clock(self.all_tasks_done, CONDITION, channel_of(self.not_empty, TASKS))
