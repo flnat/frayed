@@ -52,5 +52,7 @@ The review of the detector found F5 and F10 again, as C3 and C6, with more detai
 
 ## Notes
 
+- Decision: 2026-12-28 — A read of a plain attribute is recorded just before it runs, whether or not code provides the value, and frayed never runs the read to find out (D1 in the review of this ticket). The variant that asked first ran a property twice, reported code that holds its lock everywhere, and missed races on values from `__getattr__` and `cached_property`.
+- Decision: 2026-12-28 — frayed calls nothing that a test can replace. It keeps its own references to `os` and `pathlib` functions.
 - Decision: 2026-12-28 — F4 for accesses (D1 in the review): try the variant in which the access runs in the program's own frame and the event follows it. AD-5 changes if it passes all behavior tests; otherwise the frames are documented under "Side effects".
 - Open question: how a project leaves a function or module out by hand (D5 in the review). The user decides. The known decorators do not wait for it.

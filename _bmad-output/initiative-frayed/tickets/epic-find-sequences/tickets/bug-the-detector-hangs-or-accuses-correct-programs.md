@@ -60,6 +60,7 @@ The review of the detector adds five more, numbered D1 to D5 here. In that revie
 
 ## Notes
 
+- Decision: 2026-12-28 — A thread that is started and joined inside a sequence counts like a function call, also for read-modify-write. That hides `self.n += load()` if the thread in `load` changes `self.n`, an update that is lost on every run, also without frayed. Limiting the rule to checks brings back a false alarm for a value that is saved and restored (the orchestrator tried it).
 - Decision: 2026-12-28 — BUG-01 leaves out a finalizer that waits for a lock of its own thread. This ticket's files can't fix that, so ticket 10 takes it. The guide says until then that such a program can hang.
 - Decision: 2026-12-28 — Objects that frayed kept alive are freed only when a test ends, and above a limit no more are kept (CD1 in the review of the detector). Freeing them in a thread that holds no lock is not enough: the orchestrator found a correct program that still hangs, because another thread waits for that thread.
 - Decision: 2026-12-28 — The core may work without locks of its own, which changes AD-11. Conditions: only operations that CPython documents as atomic, and a stress test in which every race between two threads that arrive at the same moment is found.
