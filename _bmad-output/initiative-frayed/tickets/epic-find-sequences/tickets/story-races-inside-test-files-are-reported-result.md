@@ -9,7 +9,7 @@ review: "low"
 
 ## Verification & AC Proof
 
-`uv run pytest -n 4` passes on macOS with CPython 3.14.10 free-threaded and 3.14.1 with the GIL (419 tests, 1 skipped), and with 3.15.2 free-threaded and with the GIL (420 tests), after the fixes for the review. `ruff format --check`, `ruff check`, `mypy --strict` and the strict docs build are clean. Every scenario in `tests/scenarios/test_variables.py` runs 30 times. `tests/test_test_files.py` and `tests/test_same_behavior.py`, which don't repeat their cases themselves, passed 30 rounds in a row.
+`uv run pytest -n 4` passes on macOS with CPython 3.14.10 free-threaded and 3.14.1 with the GIL (457 tests, 1 skipped), and with 3.15.2 free-threaded and with the GIL (458 tests), after the fixes for both reviews. `ruff format --check`, `ruff check`, `mypy --strict` and the strict docs build are clean. Every scenario in `tests/scenarios/test_variables.py` runs 30 times. `tests/test_test_files.py`, `tests/test_same_behavior.py` and `tests/test_analysis.py`, which don't repeat their cases themselves, passed 30 rounds in a row.
 
 | ID | Implementation | Executed Test / Command | Observed Result |
 | --- | --- | --- | --- |
@@ -43,12 +43,17 @@ Differences that `--frayed` made to CPython's tests during the work, all fixed a
 - Ruling: The loader for test files reads and writes no bytecode cache - AD-6 - cost if wrong: slower start with many test files.
 - Ruling: At the three new `except Exception` sites, an exception that passed through a signal handler goes on to user code. Handlers that are functions or bound methods are recognised, not `functools.partial` objects or callable instances - the coordinator asked not to repeat that pattern; the older sites are ticket 1.6 - cost if wrong: ticket 1.6 replaces one helper.
 - Ruling: A `case` capture of a shared variable ends a check-then-act sequence, like other assignments.
-- Ruling: A write of the very object that was just read, as `items += [1]` does on a list, ends no sequence, for variables, attributes and items (T10). It still counts as a write that can come between another thread's read and write - nothing that the thread read is lost, but it can spoil what another one checked - cost if wrong: a reset by another thread between the read and such a write is overwritten and not reported. The guide says so.
+- Ruling: A write of the very object that was just read, as `items += [1]` does on a list, ends its sequence like any other write, but two such writes don't break each other, for variables, attributes and items (T10, changed by the coordinator after S1). The core gets such a write as `Effect.SAME`; AD-10 says so - nothing is lost between two of them, but a write of another object in between is - cost if wrong: a report where a thread stores what it read and no one minds losing the other write.
 - Ruling: Writes that come from an `import` are not reported (coordinator, T11). The test for a lazy import now expects silence - an import can't lose an update - cost if wrong: a module that is imported twice on purpose.
 - Ruling: Whether a module is still being imported is read from `__spec__._initializing` (T9) - importlib has no public way to ask - cost if wrong: if the attribute goes, a global that a function sets during import is reported again.
 - Ruling: A module owns its variables, not its dict (T5). `_owner_name` in `core/python.py` names it, and the import line of that file got `ModuleType` - a module can be weakly referenced - cost if wrong: a merge conflict with implementer D's branch in the imports.
 - Ruling: `g, [][0] = 5, 6` reports no write (T16) - the statement fails, so a report would be a guess (INV-4) - cost if wrong: a race through a partial assignment is missed.
-- Ruling: `definition()` still restores `unshared` after an inner function, although the writes that it affects can't interrupt anything - it is the ordinary restoring of the visitor's state - cost if wrong: none.
+- Ruling: `definition()` restores `unshared` after an inner function - without it, a write after a helper inside a branch counts as one that others can see, and a correct program is reported (`test_a_helper_inside_a_branch_shares_nothing`) - cost if wrong: none known.
+- Ruling: A module that is no longer in `sys.modules` owns nothing: its dict of globals does (T5). Then `global n` and `mod.n` are two locations, and a race between the two is missed, which `44cc2ef` found. A test that drops a module and imports it again can get there - a module can't be found from its dict without it - cost if wrong: that race.
+- Ruling: A value is followed through a global or `nonlocal` variable only if no other function of the file declares and assigns it (S5) - a call between the write and the read can replace the value, and frayed doesn't see which function a call runs - cost if wrong: a split lock through such a variable is missed, for example if a `reset` also sets it. The guide says so.
+- Ruling: A check of a variable is forgotten at the statement from which on other functions have it, not at a write (S3). The sketch of the review instead kept after an `if` only the checks that both branches still had. That hides a race where one branch imports the name (`a check around an import that one path makes`) - cost if wrong: none known.
+- Ruling: Nothing that reads a global is recorded while its module is imported, as for writes (S4) - a check that is recorded counts against the same check in another thread, although the import lock orders them - cost if wrong: a sequence that starts during the import and ends after it, in a thread that the module started, is missed.
+- Ruling: The loader of pytest's rewriter is recognised by a module name that starts with `_pytest.` (S6) - cost if wrong: a plugin in `_pytest` that loads modules another way is taken for it.
 
 ## Review
 
@@ -87,6 +92,21 @@ An independent review (Opus, level high) of `44cc2ef` found the story not ready:
 | T22 | Code that nothing needs | Removed, each item. `events.py` describes the owners |
 
 T21: each rule that the review named was broken again in a copy of the code, and a test failed for each. The third rule of the review's table, about restoring `initialising`, went with `0f8a7e1`; `test_a_write_after_the_functions_that_share_it_is_reported` fails on the old code with that rule broken. The quiet case that passed without any handling of parameters was replaced by two that need it. The review's demonstration programs show more rules that a user would notice: a write or `del` that fails, the order of a write after `q.get()`, a check and use inside `+=`, a module with a class of its own, and the name given to the items of a dict. They have tests too. The review's full list of 204 broken rules was not run again, so others may still be unguarded.
+
+## Findings of the second review
+
+A second review (Opus) of `44cc2ef..aa4d600` found the story ready after small fixes. Its report and programs are kept outside the repository, by the coordinator.
+
+| ID | Finding | What happened | Racy neighbour that is tested |
+| --- | --- | --- | --- |
+| S1 | A write of the same object hides a lost update (`failed \|= check()` against `failed = True`) | Fixed. The coordinator changed the rule of T10, see Rulings. `test_an_update_in_place_that_loses_a_write_is_reported`, four traces in `tests/traces/` | The cases themselves; `a list that is extended in place` stays quiet |
+| S2 | `found += walk(child)` is reported if `walk` runs the same statement | Fixed: what was read is remembered by statement and frame. Quiet case "an augmented assignment that runs again inside itself" | "a total of a function that calls itself" |
+| S3 | A variable that is converted conditionally before it is shared is reported | Fixed: quiet cases "a value that is converted before it is shared", also with `else` | "a check after the variable is shared", "a check around an import that one path makes" |
+| S4 | A check that runs during an import is reported | Fixed: `test_a_check_during_an_import_does_not_count` | `test_the_same_check_after_an_import_counts` |
+| S5 | A followed value that a called function replaces, and private names | Fixed: quiet cases "a shared variable that a called function replaces", "a private global that try replaces" | "a shared variable that no other function replaces", "a private global that only its method writes" |
+| S6 | Test files are left out without a word if pytest moves its rewriter | Fixed: `test_test_files_are_not_left_out_in_silence_if_pytest_moves_its_loader` | With a changed `rewrite_asserts` too, the files are named as skipped |
+
+The review also found 95 of 226 broken rules that no test noticed, and for 37 of them a program whose result changes. Those programs are now in `tests/test_analysis.py`, and a `SIGTERM` handler and the two helpers of augmented assignments were added to `test_what_a_signal_handler_raises_is_not_swallowed`. Each of the 37 rules was broken again in a copy of the code, in the form that the code has now, and a test failed for each. The other 58 have no tests; the review found no visible difference for them.
 
 ## Outside this ticket
 

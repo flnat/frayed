@@ -106,6 +106,7 @@ If frayed fails to analyse something, such as a single `assert` that it can't fi
 - **Checks in another function**, such as `if self.has(key): ...`.
 - **A thread that your code starts and joins between a read and the write that depends on it** counts like a function call, and so do the threads that it starts in turn. An update that such a thread makes and that is then overwritten isn't reported.
 - **A worker of a pool that starts its thread between such a read and write** counts the same, also for the jobs that other threads give the pool. Their updates can be missed. A pool whose threads run already isn't affected.
+- **A value that goes through a global or `nonlocal` variable that another function of the file assigns too**, as in `last = self.n` and then `self.n = last + 1` where `reset` also sets `last`. frayed can't tell whether a call in between replaced the value.
 - **An attribute or a variable that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
 - **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
