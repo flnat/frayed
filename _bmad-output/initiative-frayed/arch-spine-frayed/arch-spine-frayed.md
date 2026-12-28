@@ -126,7 +126,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04
 - **Prevents:** deadlocks and endless recursion inside the detector.
-- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends and nowhere else, and above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
+- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, or by rebinding one attribute, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends and nowhere else, and above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
 
 ### AD-12 — Races fail tests
 

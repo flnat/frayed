@@ -378,11 +378,15 @@ def end_a_test_during_a_hand_off(point: int) -> bool:
     return reached
 
 
-def test_a_test_can_end_at_any_point_of_a_hand_off() -> None:
+def end_a_test_at_every_point_of_a_hand_off() -> None:
     with another_thread():
         for point in itertools.count(1):
             if not end_a_test_during_a_hand_off(point):
                 return
+
+
+def test_a_test_can_end_at_any_point_of_a_hand_off() -> None:
+    in_time(end_a_test_at_every_point_of_a_hand_off)
 
 
 def give_back(core: Core, how: str, channel: Any) -> None:
@@ -464,11 +468,15 @@ def end_a_test_during_an_access(point: int) -> bool:
     return reached
 
 
-def test_a_race_of_an_ended_test_is_not_reported_later() -> None:
+def end_a_test_at_every_point_of_an_access() -> None:
     with another_thread():
         for point in itertools.count(1):
             if not end_a_test_during_an_access(point):
                 return
+
+
+def test_a_race_of_an_ended_test_is_not_reported_later() -> None:
+    in_time(end_a_test_at_every_point_of_an_access)
 
 
 def receive_inside_an_event(point: int, thread: str) -> bool:

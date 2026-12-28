@@ -113,4 +113,4 @@ frayed does not change what your code computes, but tests run slower. An object 
 
 **A program that never hangs can hang under frayed**, if it has a finalizer that takes a `threading.Lock`. A garbage collection can start in frayed's code while a thread holds that lock, and the finalizer then waits for its own thread. This is not rare: the more such objects a test run creates, the more likely it is. To give something back from a finalizer, use `queue.SimpleQueue`: Python documents its `put` as safe there. frayed does not follow an order that goes through a `SimpleQueue` yet, so it can report a later update to what you hand over that way.
 
-In a test that throws away many thousands of these objects, frayed stops keeping new ones and can miss races there.
+In a test that throws away many thousands of objects without weak-reference support, frayed stops keeping new ones and can miss races there.
