@@ -9,6 +9,7 @@ of that step. Its kind is that of the sequence.
 """
 
 import dis
+import gc
 import itertools
 import json
 import queue
@@ -187,13 +188,13 @@ def interrupt(
     action: Callable[[], None],
     point: int,
     interruption: Callable[[], None],
-    signals_only: bool = False,
+    at_checks: bool = False,
 ) -> bool:
     """Run `action`, and `interruption` before the `point`-th instruction of the core.
 
-    A finalizer can run before any instruction. With `signals_only`, count only the
-    places where CPython calls signal handlers: after a call, on entry to a function,
-    and after a round of a loop. Returns whether `action` got to the `point`-th.
+    With `at_checks`, count only the places where CPython runs signal handlers and
+    garbage collections: after a call, on entry to a function, and after a round of a
+    loop. Returns whether `action` got to the `point`-th.
     """
     count = 0
     previous: dict[FrameType, str] = {}
@@ -211,7 +212,7 @@ def interrupt(
             before = previous.get(frame, "RESUME")
             previous[frame] = tables[frame.f_code].get(frame.f_lasti, "")
             checks = before.startswith(("CALL", "RESUME", "JUMP_BACKWARD"))
-            if checks or not signals_only:
+            if checks or not at_checks:
                 count += 1
                 if count == point:
                     interruption()
@@ -270,10 +271,17 @@ def raise_at(point: int) -> bool:
         core.take_races()
         core.end_test()
 
+    ignored: list[type[BaseException]] = []
+    sys.unraisablehook = lambda unraisable: ignored.append(unraisable.exc_type)
     try:
-        reached = interrupt(events, point, stop, signals_only=True)
+        reached = interrupt(events, point, stop, at_checks=True)
     except Stop:
         reached = True
+    gc.collect()  # the traceback keeps what the cut short event made
+    # That is let go of without an error of its own. The exception itself is ignored if
+    # it is raised in a finalizer.
+    assert set(ignored) <= {Stop}, (point, ignored)
+    sys.unraisablehook = sys.__unraisablehook__
     # Other threads can go on, and this one is still tracked.
     fresh = Thing()
     increment(core, fresh)
@@ -424,6 +432,67 @@ def test_what_a_finalizer_gives_back_inside_the_core_is_handed_over() -> None:
     in_time(finalize_at_every_point_of_an_event)
 
 
+def end_a_test_during_an_access(point: int) -> bool:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing = Thing()
+
+    def end() -> None:
+        core.take_races()  # as at the end of every test
+        core.end_test()
+
+    in_thread(partial(increment, core, thing))
+    core.on_read(thing, "n", 1)
+    reached = interrupt(partial(core.on_write, thing, "n", 2), point, end)
+    if reached:
+        # What is found once a test has ended is not told to the next one.
+        assert core.take_races() == [], point
+    return reached
+
+
+def test_a_race_of_an_ended_test_is_not_reported_later() -> None:
+    with another_thread():
+        for point in itertools.count(1):
+            if not end_a_test_during_an_access(point):
+                return
+
+
+def receive_inside_an_event(point: int, ended: bool) -> bool:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    first, second, thing = core.new_channel(), core.new_channel(), Thing()
+
+    def send(channel: Any, owner: object) -> None:
+        increment(core, owner)
+        core.on_send(channel)
+
+    core.on_read(Thing(), "n", 1)  # this thread has been around
+    if ended:
+        core.end_test()  # so its next event starts over
+    else:
+        in_thread(partial(send, first, Thing()))
+    in_thread(partial(send, second, thing))
+    event = partial(core.on_receive, first)
+    finalizer = partial(core.on_receive, second)
+    reached = interrupt(event, point, finalizer, at_checks=True)
+    if reached:
+        increment(core, thing)
+        assert core.take_races() == [], (point, ended)
+    return reached
+
+
+def receive_at_every_point_of_an_event() -> None:
+    with another_thread():
+        for ended in (False, True):
+            for point in itertools.count(1):
+                if not receive_inside_an_event(point, ended):
+                    break
+
+
+def test_what_a_finalizer_receives_inside_the_core_is_kept() -> None:
+    in_time(receive_at_every_point_of_an_event)
+
+
 class Noisy:
     """Has a finalizer and no weak references, so that frayed keeps it alive."""
 
@@ -494,6 +563,21 @@ def test_memory_stays_bounded_in_a_long_test() -> None:
         assert len(freed) > 20_000
         core.end_test()
     assert len(freed) == 40_000
+
+
+def test_keys_are_freed_with_their_test_and_not_by_a_later_collection() -> None:
+    core = PythonCore()
+    owner, freed = Thing(), list[int]()
+
+    gc.disable()
+    try:
+        with another_thread():
+            core.on_write(owner, (Noisy(freed),), 2)
+            assert not freed
+            core.end_test()
+        assert freed
+    finally:
+        gc.enable()
 
 
 def test_a_thread_that_ends_frees_nothing() -> None:

@@ -211,6 +211,88 @@ def test_threads_that_outlive_a_test_race_with_nothing_before_it(
     run_in_time(app, test).assert_outcomes(passed=200)
 
 
+def test_many_threads_finalizers_and_collections_under_stress(
+    run_in_time: Run,
+) -> None:
+    # Correct: one reentrant lock protects everything that is shared.
+    app = """
+    import gc, queue, threading
+    lock = threading.RLock()
+    returned = queue.SimpleQueue()
+    stats = {"cycles": 0, "plain": 0}
+    class Total:
+        n = 0
+    class Handle:
+        def __init__(self):
+            self.me = self  # only a collection frees this
+            self.uses = 0
+        def __del__(self):
+            with lock:
+                stats["cycles"] += 1
+            returned.put(self.uses)
+    class Plain:
+        __slots__ = ()  # in a dict, frayed keeps this until the test ends
+        def __del__(self):
+            with lock:
+                stats["plain"] += 1
+    def helper(total):
+        with lock:
+            total.n += 1
+    def work(total, cache, rounds):
+        for i in range(rounds):
+            Handle().uses += 1
+            local = {"plain": Plain(), "n": 0}
+            local["n"] += 1
+            with lock:
+                total.n += 1
+                if i % 7 not in cache:
+                    cache[i % 7] = local
+                cache.pop((i + 3) % 7, None)
+                if i % 31 == 0:
+                    cache.clear()
+            if i % 40 == 0:
+                gc.collect()
+            if i % 100 == 0:
+                thread = threading.Thread(target=helper, args=(total,))
+                thread.start()
+                thread.join()
+            while not returned.empty():
+                returned.get_nowait()
+    """
+    test = """
+    import signal
+
+    class Ticks:
+        n = 0
+
+    def tick(*_):
+        app.helper(Ticks)
+
+    @pytest.fixture(scope="module", autouse=True)
+    def surroundings():
+        total, stop = app.Total(), threading.Event()
+        def outlive():
+            while not stop.is_set():
+                app.work(total, {}, 20)
+        thread = threading.Thread(target=outlive)
+        thread.start()
+        if hasattr(signal, "setitimer"):
+            signal.signal(signal.SIGALRM, tick)
+            signal.setitimer(signal.ITIMER_REAL, 0.002, 0.002)
+        yield
+        if hasattr(signal, "setitimer"):
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        stop.set()
+        thread.join()
+
+    @pytest.mark.parametrize("run", range(6))
+    def test_stress(run):
+        total, cache = app.Total(), {}
+        together(*[lambda: app.work(total, cache, 250) for _ in range(8)])
+    """
+    run_in_time(app, test).assert_outcomes(passed=6)
+
+
 # Each thread does `mine`, then the other does `theirs`, then the first does `again`.
 # Events don't put accesses in order for frayed.
 IN_TURNS = """

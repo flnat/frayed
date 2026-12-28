@@ -117,6 +117,8 @@ class _Thread:
         self.busy = False
 
     def __del__(self) -> None:
+        if not hasattr(self, "busy"):
+            return  # an exception cut `__init__` short
         # The thread has ended. Its reads can hold the last reference to a key.
         _keep_back(self.waiting, [key for _, key in self.reads.copy()])
         self.threads.pop(self.id, None)
@@ -258,13 +260,15 @@ class _Shard:
 class _Test:
     """What belongs to one test. An event looks it up once, and stays with it."""
 
-    __slots__ = ("number", "shards")
+    __slots__ = ("number", "races", "shards")
 
     def __init__(self, number: int) -> None:
         # Goes up with every test. Clocks of another number count as empty: they
         # could only order accesses that are forgotten by now.
         self.number = number
         self.shards = [_Shard() for _ in range(SHARDS)]
+        # Its own, so that what is found once it has ended is not told to the next one.
+        self.races: deque[Race] = deque()
 
     def shard(self, address: int) -> _Shard:
         return self.shards[(address >> 4) % SHARDS]
@@ -301,7 +305,6 @@ class PythonCore:
         self._local = _local()
         # The threads that are alive, by their id.
         self._threads: dict[object, weakref.ref[_Thread]] = {}
-        self._races: deque[Race] = deque()
         # Entries of objects that have died.
         self._dead: deque[_Owner | None] = deque()
         # Keys and objects of the program that only frayed may still refer to, and the
@@ -422,10 +425,10 @@ class PythonCore:
             thread.busy = busy
 
     def take_races(self) -> list[Race]:
-        races: list[Race] = []
+        found, races = self._test.races, list[Race]()
         while True:
             try:
-                races.append(self._races.popleft())
+                races.append(found.popleft())
             except IndexError:
                 return races
 
@@ -433,6 +436,9 @@ class PythonCore:
         old = self._test
         # One store: a thread sees the old test or the new one, never parts of both.
         self._test = new = _Test(old.number + 1)
+        # Found, not yet taken. What an event of the ended test finds later is not told.
+        while old.races:
+            new.races.append(old.races.popleft())
         for shard in old.shards:
             self._old.append(shard.owners)
             self._waiting.append(shard.strong)
@@ -694,10 +700,9 @@ class PythonCore:
             elif site in self._checks:
                 location.checks[here] = (thread.step, thread.born)
         found = list(self._races_of(entry, thread, key, site, sequence, effect))
-        if test is self._test:
-            if found:
-                self._report(found, owner, key)
-        else:
+        if found:
+            self._report(found, owner, key, test.races)
+        if test is not self._test:
             # The test has ended during this event. Dropping the entry here could free
             # what it refers to.
             self._waiting.append(entry)
@@ -776,13 +781,16 @@ class PythonCore:
                     yield earlier, other_site, split
 
     def _report(
-        self, found: list[tuple[_Sequence, int, bool]], owner: object, key: Key
+        self,
+        found: list[tuple[_Sequence, int, bool]],
+        owner: object,
+        key: Key,
+        races: deque[Race],
     ) -> None:
         named = owner if isinstance(owner, type) else type(owner)
         name = type.__dict__["__qualname__"].__get__(named)
         for s, other, split in found:
-            race = Race(s.kind, s.start.site, s.end, other, split, name, key)
-            self._races.append(race)
+            races.append(Race(s.kind, s.start.site, s.end, other, split, name, key))
 
 
 def _call(sender: FrameType) -> int | None:
