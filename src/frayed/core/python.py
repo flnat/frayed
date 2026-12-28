@@ -403,7 +403,9 @@ class PythonCore:
         try:
             thread.busy = True
             source = cast(_Channel, lock)
-            depth = thread.depths.get(source, 0)
+            # What this thread counted no longer holds if another thread released it,
+            # as when a lock is used as a signal.
+            depth = thread.depths.get(source, 0) if source.holder is thread.id else 0
             thread.depths[source] = depth + 1
             if depth == 0:
                 thread.order += 1

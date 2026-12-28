@@ -221,6 +221,35 @@ def test_a_fixture_that_keeps_a_lock_held_does_not_end_the_tracking_of_dicts(
     run_in_time(app, test).assert_outcomes(passed=200, failed=1)
 
 
+def test_a_lock_that_was_used_as_a_signal_counts_as_held(run_in_time: Run) -> None:
+    app = """
+    import threading
+    LOCK = threading.Lock()
+    hung = []
+    class Connection:
+        def __del__(self):
+            if LOCK.acquire(timeout=5):
+                LOCK.release()
+            else:
+                hung.append(True)  # without the timeout, the run would hang here
+    def peek(stock):
+        if "c" in stock:
+            return stock["c"]
+    """
+    test = """
+    def test_first():
+        app.LOCK.acquire()
+        together(app.LOCK.release)  # a signal that the thread is done
+        app.peek({"c": app.Connection()})  # dropped before the lock is taken again
+        app.LOCK.acquire()
+
+    def test_second():
+        app.LOCK.release()
+        assert not app.hung
+    """
+    run_in_time(app, test).assert_outcomes(passed=2)
+
+
 def test_timeout_in_the_middle_of_tracked_code_does_not_hang(run_in_time: Run) -> None:
     # What pytest-timeout does with its signal method.
     app = """

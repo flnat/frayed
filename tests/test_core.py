@@ -652,6 +652,19 @@ def test_a_lock_that_is_left_held_does_not_end_the_tracking_of_dicts() -> None:
     assert len(core.take_races()) == 1
 
 
+def test_a_lock_that_is_taken_again_after_its_use_as_a_signal_is_held() -> None:
+    core = PythonCore()
+    lock, freed = core.new_channel(), list[int]()
+
+    with another_thread():
+        core.on_acquire(lock)
+        in_thread(partial(core.on_release, lock))  # the other thread says it is done
+        core.on_acquire(lock)
+        core.on_write(Noisy(freed), "n", 2)
+        core.end_test()
+    assert not freed
+
+
 def test_a_lock_that_another_thread_released_is_not_held() -> None:
     core = PythonCore()
     lock, freed = core.new_channel(), list[int]()
