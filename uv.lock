@@ -99,7 +99,7 @@ wheels = [
 
 [[package]]
 name = "frayed"
-version = "0.1.0a0"
+version = "0.1.0-alpha.1"
 source = { editable = "." }
 dependencies = [
     { name = "pytest" },
