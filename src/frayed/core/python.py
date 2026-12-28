@@ -236,11 +236,13 @@ class _Location:
 
 
 class _Owner:
-    __slots__ = ("get", "locations")
+    __slots__ = ("get", "later", "locations")
 
     def __init__(self, get: Callable[[], object]) -> None:
         self.get = get
         self.locations: dict[Key, _Location] = {}
+        # What takes over the address, once this entry is found to be left over.
+        self.later: dict[int, _Owner] = {}
 
 
 class _Strong:
@@ -672,10 +674,15 @@ class PythonCore:
             if get is None:
                 return None
         entry = owners.setdefault(address, _Owner(get))
-        if entry.get() is not owner:
-            # Left over because forgetting an object was cut short.
-            self._drop(owners, address)
-            entry = owners.setdefault(address, _Owner(get))
+        while entry.get() is not owner:
+            # Left over: forgetting an object was cut short, or the collector cleared
+            # the reference without calling it back. Threads can find that at once, and
+            # all of them have to go on with the same new entry.
+            following = entry.later.setdefault(0, _Owner(get))
+            _keep_back(self._waiting, list(entry.locations.copy()))
+            if owners.get(address) is entry:
+                owners[address] = following
+            entry = following
         return entry
 
     def _clean_up_reads(self, thread: _Thread) -> None:

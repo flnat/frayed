@@ -656,6 +656,50 @@ def test_a_lock_that_is_left_held_does_not_end_the_tracking_of_dicts() -> None:
     assert len(core.take_races()) == 1
 
 
+def leave_an_entry_behind(core: PythonCore, thing: object) -> None:
+    """As an object does that had the address of `thing`, if its weak reference is
+    cleared without being called back.
+    """
+    in_thread(partial(increment, core, thing))
+    core.take_races()
+    core._test.shard(id(thing)).owners[id(thing)].get = lambda: None
+
+
+def meet_at_a_left_over_entry(point: int) -> bool:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing = Thing()
+    leave_an_entry_behind(core, thing)
+    other = partial(in_thread, partial(increment, core, thing))
+    core.on_read(thing, "n", 1)
+    reached = interrupt(partial(core.on_write, thing, "n", 2), point, other)
+    if reached:
+        assert core.take_races(), point
+    return reached
+
+
+def meet_at_every_point_of_replacing_an_entry() -> None:
+    with another_thread():
+        for point in itertools.count(1):
+            if not meet_at_a_left_over_entry(point):
+                return
+
+
+def test_two_threads_that_find_a_left_over_entry_find_their_race() -> None:
+    in_time(meet_at_every_point_of_replacing_an_entry)
+
+
+def test_a_left_over_entry_says_nothing_about_a_new_object() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing = Thing()
+
+    with another_thread():
+        leave_an_entry_behind(core, thing)
+        increment(core, thing)
+    assert core.take_races() == []
+
+
 def test_closing_the_core_frees_what_still_waits() -> None:
     core = PythonCore()
     freed = list[int]()
