@@ -430,11 +430,7 @@ class PythonCore:
                 # Also if this thread is not the holder, which `Lock` allows.
                 target.holder = None
             if depth == 1:
-                thread.held = {
-                    held: number
-                    for held, number in thread.held.items()
-                    if held is not target
-                }
+                thread.held = _without(thread.held, target)
             self._send(thread, target, hand_off=False)
         finally:
             thread.busy = busy
@@ -889,6 +885,12 @@ def _was_helper(
         if starter is thread.id:
             return started_at >= read.step
     return False
+
+
+def _without(held: Held, lock: _Channel) -> Held:
+    # Not written out where it is used: 3.14 leaves the loop of a comprehension inside
+    # `try` outside the handler, so what a signal raises there skips the `finally`.
+    return {other: number for other, number in held.items() if other is not lock}
 
 
 def _holds_a_lock(thread: _Thread, since: int) -> bool:

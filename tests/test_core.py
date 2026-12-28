@@ -199,8 +199,10 @@ def interrupt(
     """Run `action`, and `interruption` before the `point`-th instruction of the core.
 
     With `at_checks`, count only the places where CPython runs signal handlers and
-    garbage collections: after a call, on entry to a function, and after a round of a
-    loop. Returns whether `action` got to the `point`-th.
+    garbage collections: after a call, on entry to a function, and as a loop goes back.
+    What is raised then comes from that jump, so it is counted itself: on 3.14 a jump
+    can lie outside the handlers around it. Returns whether `action` got to the
+    `point`-th.
     """
     count = 0
     previous: dict[FrameType, str] = {}
@@ -216,8 +218,10 @@ def interrupt(
                 instructions = dis.get_instructions(frame.f_code)
                 tables[frame.f_code] = {i.offset: i.opname for i in instructions}
             before = previous.get(frame, "RESUME")
-            previous[frame] = tables[frame.f_code].get(frame.f_lasti, "")
-            checks = before.startswith(("CALL", "RESUME", "JUMP_BACKWARD"))
+            here = previous[frame] = tables[frame.f_code].get(frame.f_lasti, "")
+            checks = before.startswith(("CALL", "RESUME")) or here.startswith(
+                "JUMP_BACKWARD"
+            )
             if checks or not at_checks:
                 count += 1
                 if count == point:
