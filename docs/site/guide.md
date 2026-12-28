@@ -109,12 +109,14 @@ Some code releases a lock between a check and a write on purpose, because comput
 
 An object that only one thread uses at a time, such as a connection from a pool, can be reported too. This happens if threads pass it on through a list with a lock, and the object updates itself in two locked steps. Passing it on through a `queue.Queue` avoids this.
 
+The same happens to an object whose `__del__` changes what the object used before, if a garbage collection runs it in another thread. frayed doesn't see that nobody else can reach the object by then.
+
 ## Side effects
 
 frayed does not change what your code computes, but tests run slower. An object without weak-reference support, such as a `dict`, can stay until its test ends, together with everything in it, so a finalizer (`__del__`) can run later than without frayed. A test that counts on such a finalizer having run can then fail. Code that waits for something only the finalizer gives back, such as a pool that is refilled from `__del__`, can block.
 
 If a test ends while its own thread still holds a lock that it took, frayed keeps what that test dropped until the thread holds no lock, because a finalizer could need it. If that never happens, those finalizers don't run at all.
 
-**A program that never hangs can hang under frayed**, if it has a finalizer that takes a `threading.Lock`. A garbage collection can start in frayed's code while a thread holds that lock, and the finalizer then waits for its own thread. This is not rare: the more such objects a test run creates, the more likely it is. To give something back from a finalizer, use `queue.SimpleQueue`: Python documents its `put` as safe there. frayed does not follow an order that goes through a `SimpleQueue` yet, so it can report a later update to what you hand over that way.
+**A program that never hangs can hang under frayed**, if it has a finalizer that takes a `threading.Lock`. A garbage collection can start in frayed's code while a thread holds that lock, and the finalizer then waits for its own thread. This is not rare: the more such objects a test run creates, the more likely it is. It can also happen without a collection, if a thread runs on past the end of a test, such as a thread of a module fixture: frayed drops what it kept when the test ends, and such a finalizer can then wait for a lock of that thread. To give something back from a finalizer, use `queue.SimpleQueue`: Python documents its `put` as safe there. frayed does not follow an order that goes through a `SimpleQueue` yet, so it can report a later update to what you hand over that way.
 
 In a test that throws away many thousands of objects without weak-reference support, frayed stops keeping new ones and can miss races there.
