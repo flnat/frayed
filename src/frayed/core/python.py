@@ -168,6 +168,8 @@ class _Channel:
     def add(self, generation: int, full: Clock, handed: Clock) -> None:
         while True:
             clocks = self.newest()
+            if clocks.generation > generation:
+                return  # A later test uses the channel by now.
             if clocks.generation == generation:
                 new = _Clocks(
                     generation,
@@ -247,6 +249,21 @@ class _Shard:
         self.cleanup_size = CLEANUP_SIZE
 
 
+class _Test:
+    """What belongs to one test. An event looks it up once, and stays with it."""
+
+    __slots__ = ("number", "shards")
+
+    def __init__(self, number: int) -> None:
+        # Goes up with every test. Clocks of another number count as empty: they
+        # could only order accesses that are forgotten by now.
+        self.number = number
+        self.shards = [_Shard() for _ in range(SHARDS)]
+
+    def shard(self, address: int) -> _Shard:
+        return self.shards[(address >> 4) % SHARDS]
+
+
 def _merge(a: Clock, b: Clock) -> Clock:
     if not b or a is b:
         return a
@@ -262,13 +279,10 @@ class PythonCore:
         self._starts: dict[int, Starts] = {}
         # The sites that can start a check-then-act sequence.
         self._checks: set[int] = set()
-        self._shards = [_Shard() for _ in range(SHARDS)]
+        self._test = _Test(0)
         self._local = _local()
         # The threads that are alive, by their id.
         self._threads: dict[object, weakref.ref[_Thread]] = {}
-        # Goes up when a test ends. Clocks of an older generation count as empty: they
-        # could only order accesses that are forgotten by now.
-        self._generation = 0
         self._races: deque[Race] = deque()
         # Entries of objects that have died.
         self._dead: deque[_Owner | None] = deque()
@@ -291,12 +305,13 @@ class PythonCore:
     # point leaves the thread as it was.
 
     def on_read(self, owner: object, key: Key, site: int) -> None:
-        thread = self._thread()
+        test = self._test
+        thread = self._thread(test)
         if thread.busy:
             return
         try:
             thread.busy = True
-            self._read(thread, owner, key, site, _call(sys._getframe(1)))
+            self._read(test, thread, owner, key, site, _call(sys._getframe(1)))
             if self._dead:
                 self._tidy()
         finally:
@@ -305,7 +320,8 @@ class PythonCore:
     def on_write(
         self, owner: object, key: Key, site: int, effect: Effect = Effect.SET
     ) -> None:
-        thread = self._thread()
+        test = self._test
+        thread = self._thread(test)
         if thread.busy:
             return
         try:
@@ -316,14 +332,14 @@ class PythonCore:
             if reads is not None and reads.owner() is owner:
                 thread.order += 1
                 reads.last_write = thread.order
-            self._access(thread, owner, key, site, sequence, effect)
+            self._access(test, thread, owner, key, site, sequence, effect)
             if self._dead:
                 self._tidy()
         finally:
             thread.busy = False
 
     def on_acquire(self, lock: events.Channel) -> None:
-        thread = self._thread()
+        thread = self._thread(self._test)
         if thread.busy:
             return
         try:
@@ -342,7 +358,7 @@ class PythonCore:
             thread.busy = False
 
     def on_release(self, lock: events.Channel) -> None:
-        thread = self._thread()
+        thread = self._thread(self._test)
         if thread.busy:
             return
         try:
@@ -365,7 +381,7 @@ class PythonCore:
             thread.busy = False
 
     def on_send(self, channel: events.Channel) -> None:
-        thread = self._thread()
+        thread = self._thread(self._test)
         if thread.busy:
             return
         try:
@@ -375,7 +391,7 @@ class PythonCore:
             thread.busy = False
 
     def on_receive(self, channel: events.Channel) -> None:
-        thread = self._thread()
+        thread = self._thread(self._test)
         if thread.busy:
             return
         try:
@@ -396,22 +412,20 @@ class PythonCore:
                 return races
 
     def end_test(self) -> None:
-        # In this order: an access recorded after its shard was emptied must not lose
-        # the hand-offs that follow it.
-        self._generation += 1
-        for shard in self._shards:
+        old = self._test
+        # One store: a thread sees the old test or the new one, never parts of both.
+        self._test = new = _Test(old.number + 1)
+        for shard in old.shards:
             self._old.append(shard.owners)
             self._waiting.append(shard.strong)
-            shard.owners, shard.strong = {}, {}
-            shard.cleanup_size = CLEANUP_SIZE
         for reference in self._threads.copy().values():
             idle = reference()
-            if idle is not None:
+            if idle is not None and idle.generation != new.number:
                 # An idle thread would otherwise keep these objects alive.
                 _keep_back(self._waiting, [key for _, key in idle.reads.copy()])
                 idle.reads = {}
                 idle.latest = {}
-        thread = self._thread()
+        thread = self._thread(new)
         if thread.busy:
             return
         try:
@@ -423,21 +437,22 @@ class PythonCore:
         finally:
             thread.busy = False
 
-    def _thread(self) -> _Thread:
-        """Return the current thread, ready for the current test."""
+    def _thread(self, test: _Test) -> _Thread:
+        """Return the current thread, ready for `test`."""
         thread: _Thread | None = getattr(self._local, "thread", None)
         if thread is None:
-            new = _Thread(self._generation, self._threads, self._waiting)
+            new = _Thread(test.number, self._threads, self._waiting)
             # A finalizer can run just before this and make one first.
             thread = cast(_Thread, self._local.__dict__.setdefault("thread", new))
             self._threads[thread.id] = weakref.ref(thread)
-        elif thread.generation != self._generation and not thread.busy:
-            self._start_over(thread)
+        elif thread.generation != test.number and not thread.busy:
+            self._start_over(thread, test.number)
         return thread
 
-    def _start_over(self, thread: _Thread) -> None:
-        generation = self._generation
-        _keep_back(self._waiting, [key for _, key in thread.reads.copy()])
+    def _start_over(self, thread: _Thread, generation: int) -> None:
+        # `end_test` has emptied these, unless the thread was in an event just then.
+        if thread.reads:
+            self._waiting.append(thread.reads)
         thread.reads = {}
         thread.latest = {}
         thread.full = {}
@@ -477,16 +492,22 @@ class PythonCore:
                 return
 
     def _read(
-        self, thread: _Thread, owner: object, key: Key, site: int, call: int | None
+        self,
+        test: _Test,
+        thread: _Thread,
+        owner: object,
+        key: Key,
+        site: int,
+        call: int | None,
     ) -> None:
         # The read can be the use that ends a check-then-use sequence.
         sequence = self._sequence(thread, owner, key, site, call)
         if sequence is not None or site in self._checks:
-            self._access(thread, owner, key, site, sequence, None)
+            self._access(test, thread, owner, key, site, sequence, None)
         slot = (id(owner), key)
         reads = thread.reads.get(slot)
         if reads is None or reads.owner() is not owner:
-            reference = self._reference(owner)
+            reference = self._reference(test, owner)
             if reference is None:
                 if call is not None:
                     # What an earlier call read here must not pass for this one's.
@@ -505,10 +526,11 @@ class PythonCore:
         target.add(thread.generation, full, handed)
         thread.step += 1
 
-    def _shard(self, address: int) -> _Shard:
-        return self._shards[(address >> 4) % SHARDS]
+    @property
+    def _shards(self) -> list[_Shard]:
+        return self._test.shards
 
-    def _reference(self, owner: object) -> Callable[[], object] | None:
+    def _reference(self, test: _Test, owner: object) -> Callable[[], object] | None:
         """Return a reference to `owner` that is good for as long as frayed needs it.
 
         None if it would have to keep `owner` alive, but too much waits to be freed.
@@ -516,10 +538,9 @@ class PythonCore:
         try:
             return weakref.ref(owner)
         except TypeError:
-            return self._keep_alive(owner)
+            return self._keep_alive(test.shard(id(owner)), owner)
 
-    def _keep_alive(self, owner: object) -> _Strong | None:
-        shard = self._shard(id(owner))
+    def _keep_alive(self, shard: _Shard, owner: object) -> _Strong | None:
         strong = shard.strong.get(id(owner))
         if strong is None:
             # Others change the deque, so its length is only rough. That will do.
@@ -554,7 +575,7 @@ class PythonCore:
             popped = map(owners.pop, (address,), (None,), strict=True)
             get = weakref.ref(owner, partial(next, map(self._dead.append, popped)))
         except TypeError:
-            get = self._keep_alive(owner)
+            get = self._keep_alive(shard, owner)
             if get is None:
                 return None
         entry = owners.setdefault(address, _Owner(get))
@@ -613,6 +634,7 @@ class PythonCore:
 
     def _access(
         self,
+        test: _Test,
         thread: _Thread,
         owner: object,
         key: Key,
@@ -627,7 +649,7 @@ class PythonCore:
         # With no other thread around, every later one is started after this access and
         # thereby ordered. It still has to be compared with threads that have ended.
         alone = _count() == 0
-        shard = self._shard(id(owner))
+        shard = test.shard(id(owner))
         entry = shard.owners.get(id(owner))
         if entry is None or entry.get() is not owner:
             if alone:
@@ -649,8 +671,13 @@ class PythonCore:
             elif site in self._checks:
                 location.checks[here] = thread.step
         found = list(self._races_of(entry, thread, key, site, sequence, effect))
-        if found:
-            self._report(found, owner, key)
+        if test is self._test:
+            if found:
+                self._report(found, owner, key)
+        else:
+            # The test has ended during this event. Dropping the entry here could free
+            # what it refers to.
+            self._waiting.append(entry)
 
     def _races_of(
         self,

@@ -322,6 +322,61 @@ def test_a_handler_can_use_tracked_objects_while_a_test_ends() -> None:
     in_time(handle_at_every_point_of_ending_a_test)
 
 
+def locked_increments(core: Core, lock: Any, things: list[Thing]) -> None:
+    for thing in things:
+        core.on_acquire(lock)
+        increment(core, thing)
+        core.on_release(lock)
+
+
+def update_at_every_point_of_ending_a_test() -> None:
+    with another_thread():
+        for point in itertools.count(1):
+            core = PythonCore()
+            core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+            things = [Thing() for _ in range(8)]
+            work = partial(locked_increments, core, core.new_channel(), things)
+            in_thread(work)
+            reached = interrupt(core.end_test, point, partial(in_thread, work))
+            # Every thread held the lock, before and after the end of the test.
+            assert core.take_races() == [], point
+            if not reached:
+                return
+
+
+def test_a_thread_that_outlives_a_test_meets_nothing_of_it() -> None:
+    in_time(update_at_every_point_of_ending_a_test)
+
+
+def end_a_test_during_a_hand_off(point: int) -> bool:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    channel, thing = core.new_channel(), Thing()
+
+    def hand_over() -> None:
+        increment(core, thing)
+        core.on_send(channel)
+
+    def next_test() -> None:
+        core.end_test()
+        in_thread(hand_over)
+
+    reached = interrupt(partial(core.on_send, channel), point, next_test)
+    if reached:
+        # The hand-off of the next test survives the late one.
+        core.on_receive(channel)
+        increment(core, thing)
+        assert core.take_races() == [], point
+    return reached
+
+
+def test_a_test_can_end_at_any_point_of_a_hand_off() -> None:
+    with another_thread():
+        for point in itertools.count(1):
+            if not end_a_test_during_a_hand_off(point):
+                return
+
+
 class Noisy:
     """Has a finalizer and no weak references, so that frayed keeps it alive."""
 

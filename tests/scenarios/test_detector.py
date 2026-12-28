@@ -178,6 +178,39 @@ def test_timeout_in_the_middle_of_tracked_code_does_not_hang(run_in_time: Run) -
     result.assert_outcomes(passed=100)
 
 
+def test_threads_that_outlive_a_test_race_with_nothing_before_it(
+    run_in_time: Run,
+) -> None:
+    app = """
+    import threading
+    class Counter:
+        def __init__(self):
+            self.n = 0
+            self.lock = threading.Lock()
+        def run(self, stop):
+            while not stop.is_set():
+                with self.lock:
+                    self.n += 1
+    """
+    test = """
+    @pytest.fixture(scope="module", autouse=True)
+    def counting():
+        counter, stop = app.Counter(), threading.Event()
+        threads = [threading.Thread(target=counter.run, args=(stop,)) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        yield
+        stop.set()
+        for thread in threads:
+            thread.join()
+
+    @pytest.mark.parametrize("run", range(200))
+    def test_something_else(run):
+        time.sleep(0.001)
+    """
+    run_in_time(app, test).assert_outcomes(passed=200)
+
+
 # Each thread does `mine`, then the other does `theirs`, then the first does `again`.
 # Events don't put accesses in order for frayed.
 IN_TURNS = """
