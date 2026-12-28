@@ -59,6 +59,12 @@ CHECKS = {
     "unpacking": "if x is None:\n    x, _ = make(), 1",
     "match": "if x is None:\n    match make():\n        case x:\n            pass",
     "guard": "if x is None:\n    match 1:\n        case x if False:\n            pass",
+    "star pattern": (
+        "if x is None:\n    match [make()]:\n        case [*x]:\n            pass"
+    ),
+    "mapping pattern": (
+        'if x is None:\n    match {"k": make()}:\n        case {**x}:\n            pass'
+    ),
     "type alias": "if x is None:\n    type x = int",
 }
 
@@ -153,7 +159,20 @@ QUIET = {
         """,
         "together(counter(), counter())",
     ),
-    "a parameter with the name of a nonlocal": (
+    "a parameter that a function inside changes": (
+        # Each call has its own `n`, which a parameter holds like any local.
+        """
+        def counter(n):
+            def hit():
+                nonlocal n
+                n += 1
+
+            return hit
+        """,
+        "together(counter(0), counter(0))",
+    ),
+    "a local parameter with the name of a nonlocal": (
+        # The `n` of `add` is its own, and not the one that `change` writes.
         """
         def outer():
             n = 0
@@ -163,7 +182,11 @@ QUIET = {
                 n = 1
 
             def add(n):
-                n += 1
+                def inner():
+                    nonlocal n
+                    n += 1
+
+                inner()
                 return n
 
             return add
@@ -247,6 +270,70 @@ QUIET = {
             table["k"] += [1]
         """,
         "shared = make()\ntogether(shared, shared)\ntogether(add, add)",
+    ),
+    "a name that each call binds with import": (
+        """
+        together_later = []
+
+        def counter():
+            from string import digits as n
+            def hit():
+                nonlocal n
+                n = 0
+                n += 1
+
+            together_later.append(hit)
+        """,
+        "counter()\ncounter()\ntogether(*together_later[-2:])",
+    ),
+    "a name that each call binds with except": (
+        """
+        together_later = []
+
+        def counter():
+            try:
+                raise ValueError
+            except ValueError as n:
+                def hit():
+                    nonlocal n
+                    n = 0
+                    n += 1
+
+                together_later.append(hit)
+        """,
+        "counter()\ncounter()\ntogether(*together_later[-2:])",
+    ),
+    "a name that each call binds with star pattern": (
+        """
+        together_later = []
+
+        def counter():
+            match [1, 2]:
+                case [_, *n]:
+                    def hit():
+                        nonlocal n
+                        n = 0
+                        n += 1
+
+                    together_later.append(hit)
+        """,
+        "counter()\ncounter()\ntogether(*together_later[-2:])",
+    ),
+    "a name that each call binds with mapping pattern": (
+        """
+        together_later = []
+
+        def counter():
+            match {"a": 1}:
+                case {**n}:
+                    def hit():
+                        nonlocal n
+                        n = 0
+                        n += 1
+
+                    together_later.append(hit)
+        """,
+        "counter()\ncounter()\ntogether(*together_later[-2:])",
     ),
     "a variable made before the function that shares it": (
         # `n = 0` happens before anything else can have `n`, like a write to `self`
@@ -539,7 +626,16 @@ def test_a_module_is_released_when_the_program_drops_it(
     run(app, test).assert_outcomes(passed=1)
 
 
-def test_three_nested_functions_share_the_outermost_variable(run: Run) -> None:
+NESTED = {
+    "middle": "middle = make()\ntogether(middle, middle)",
+    "inner": "inner = make()()\ntogether(inner, inner)",
+}
+
+
+@pytest.mark.parametrize("body", NESTED.values(), ids=NESTED.keys())
+def test_three_nested_functions_share_the_outermost_variable(
+    run: Run, body: str
+) -> None:
     # `middle` passes `n` on. What it writes before `inner` exists is shared already.
     code = """
     def make():
@@ -557,6 +653,298 @@ def test_three_nested_functions_share_the_outermost_variable(run: Run) -> None:
 
         return middle
     """
-    result = run("", repeated(code, "middle = make()\ntogether(middle, middle)"))
+    result = run("", repeated(code, body))
     result.assert_outcomes(failed=RUNS)
     result.stdout.fnmatch_lines(["*race on nonlocal n", "*n += 1"])
+
+
+def test_a_private_name_is_renamed_as_python_does(run: Run) -> None:
+    code = """
+    _Box__count = 0
+
+    class Box:
+        def add(self):
+            global __count
+            __count += 1
+
+    def reset():
+        global _Box__count
+        _Box__count = 0
+    """
+    result = run("", repeated(code, "together(Box().add, reset)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        ["frayed: read-modify-write race on test_app._Box__count"]
+    )
+
+
+def test_an_augmented_assignment_reads_before_the_value_is_made(run: Run) -> None:
+    # `wait` returns once the other thread has written what `add` read before.
+    code = """
+    n = 0
+
+    def other():
+        global n
+        n += 1
+
+    def add():
+        global n
+
+        def wait():
+            thread = threading.Thread(target=other)
+            thread.start()
+            thread.join()
+            return 1
+
+        n += wait()
+    """
+    result = run("", repeated(code, "add()"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on test_app.n"])
+
+
+AUGMENTED = {
+    "attribute": "box.done",
+    "item": 'table["done"]',
+    "variable": "done",
+}
+
+
+@pytest.mark.parametrize("target", AUGMENTED.values(), ids=AUGMENTED.keys())
+def test_the_value_of_an_augmented_assignment_is_analysed(
+    run: Run, target: str
+) -> None:
+    code = f"""
+    jobs, table, done = {{}}, {{"done": 0}}, 0
+    box = type("Box", (), {{}})()
+    box.done = 0
+
+    def count():
+        global done
+        {target} += jobs.pop("job", 0)
+
+    def add():
+        if "job" not in jobs:
+            jobs["job"] = 1
+    """
+    result = run("", repeated(code, "jobs.clear()\ntogether(count, add)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-act race on *"])
+
+
+DELETIONS = {
+    "variable": ("x", "x is not None", "del x", "x = 1"),
+    "item": ("table", '"k" in table', 'del table["k"]', 'table["k"] = 1'),
+    "attribute": ("box", "box.n is not None", "del box.n", "box.n = 1"),
+}
+
+
+@pytest.mark.parametrize(
+    "name, check, delete, put", DELETIONS.values(), ids=DELETIONS.keys()
+)
+def test_a_check_that_ends_in_a_deletion_is_reported(
+    run: Run, name: str, check: str, delete: str, put: str
+) -> None:
+    code = f"""
+    x, table, box = None, {{}}, type("Box", (), {{}})()
+
+    def drop():
+        global {name}
+        if {check}:
+            {delete}
+
+    def put():
+        global {name}
+        {put}
+    """
+    # Only `drop` deletes, so it never finds nothing to delete.
+    result = run("", repeated(code, "put()\ntogether(drop, put)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-act race on *"])
+
+
+ASYNC = {
+    "for": "async for x in numbers():\n    pass",
+    "with": "async with number() as x:\n    pass",
+}
+
+
+@pytest.mark.parametrize("act", ASYNC.values(), ids=ASYNC.keys())
+def test_a_target_of_an_asynchronous_statement_is_written(run: Run, act: str) -> None:
+    code = f"""
+x = None
+
+async def numbers():
+    yield 1
+
+@contextlib.asynccontextmanager
+async def number():
+    yield 1
+
+def reset():
+    global x
+    x = None
+
+async def fill():
+    global x
+    if x is None:
+{indent(act, " " * 8)}
+
+def hit():
+    with contextlib.suppress(StopIteration):
+        fill().send(None)
+"""
+    result = run("", repeated(code, "reset()\ntogether(hit, hit)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-act race on test_app.x"])
+
+
+def test_a_write_by_except_is_reported(run: Run) -> None:
+    code = """
+    x = None
+
+    def reset():
+        global x
+        x = None
+
+    def fill():
+        global x
+        if x is None:
+            x = make()
+
+    def fail():
+        global x
+        try:
+            raise ValueError
+        except ValueError as x:
+            pass
+    """
+    # `fail` unbinds `x` when it is done, so it must not run first. Lists order nothing.
+    body = """
+    reset()
+    filled = []
+
+    def first():
+        fill()
+        filled.append(1)
+
+    def second():
+        while not filled:
+            time.sleep(0.001)
+        fail()
+
+    together(first, second)
+    """
+    result = run("", repeated(code, body))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-act race on test_app.x"])
+
+
+def test_a_write_after_the_functions_that_share_it_is_reported(run: Run) -> None:
+    code = """
+    def start():
+        n = 0
+
+        def skip():
+            pass
+
+        def work():
+            nonlocal n
+            n += 1
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        n = 0
+        thread.join()
+    """
+    result = run("", repeated(code, "start()"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on nonlocal n"])
+
+
+def test_a_read_through_the_module_is_a_read_of_the_global(run: Run) -> None:
+    app = """
+    count = 0
+
+    def reset():
+        global count
+        count = 0
+    """
+    test = f"""
+    def add():
+        app.count += 1
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_count(run):
+        together(add, app.reset)
+    """
+    result = run(app, test)
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on app.count"])
+
+
+def test_an_assert_in_the_program_is_analysed(run: Run) -> None:
+    app = """
+    jobs = {}
+
+    def drop():
+        assert jobs.pop("job", 1)
+
+    def add():
+        if "job" not in jobs:
+            jobs["job"] = 1
+    """
+    test = f"""
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_jobs(run):
+        app.jobs.clear()
+        together(app.drop, app.add)
+    """
+    result = run(app, test)
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: check-then-act race on *"])
+
+
+def test_a_class_body_writes_a_global_that_a_local_is_named_after(run: Run) -> None:
+    # `reset` has its own `n` to itself there, but not the module's.
+    code = """
+    n = 0
+
+    def add():
+        global n
+        n += 1
+
+    def reset():
+        n = 1
+
+        class Reset:
+            global n
+            n = 0
+
+        def keep():
+            nonlocal n
+    """
+    result = run("", repeated(code, "together(add, reset)"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on test_app.n"])
+
+
+def test_a_generator_writes_once_others_may_have_the_variable(run: Run) -> None:
+    # Where the generator is made, `n` is not shared yet.
+    code = """
+    def start():
+        n = 0
+        later = ((n := 0) for _ in range(1))
+
+        def add():
+            nonlocal n
+            n += 1
+
+        thread = threading.Thread(target=add)
+        thread.start()
+        next(later)
+        thread.join()
+    """
+    result = run("", repeated(code, "start()"))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(["frayed: read-modify-write race on nonlocal n"])

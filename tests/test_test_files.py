@@ -581,12 +581,16 @@ def test_every_conftest_is_a_module_of_its_own(pytester: pytest.Pytester) -> Non
     result.stdout.fnmatch_lines(["0 race(s) found, 5 module(s) analysed"])
 
 
+@pytest.mark.parametrize("gone", ["module", "function"])
 def test_frayed_starts_without_pytests_rewriter(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, gone: str
 ) -> None:
-    # What an import finds: nothing, for a module that is gone.
-    monkeypatch.delattr(_pytest.assertion, "rewrite")
-    monkeypatch.setitem(sys.modules, hook.PYTEST_REWRITE, None)
+    if gone == "module":
+        # What an import finds: nothing.
+        monkeypatch.delattr(_pytest.assertion, "rewrite")
+        monkeypatch.setitem(sys.modules, hook.PYTEST_REWRITE, None)
+    else:
+        monkeypatch.delattr("_pytest.assertion.rewrite.rewrite_asserts")
     assert not hook.can_rewrite_test_files()
 
 
@@ -598,3 +602,31 @@ def test_long_expression_is_analysed(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest_subprocess("-p", "no:xdist", "--frayed")
     result.stdout.fnmatch_lines(["1 race(s) found, 2 module(s) analysed"])
     result.stdout.no_fnmatch_line("*incomplete*")
+
+
+def test_asserts_in_the_same_column_are_told_apart(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_one="""
+        def test_one():
+            jobs = {}
+            assert jobs.pop("job", 1)
+            assert jobs.pop("job", 1)
+        """
+    )
+    result = pytester.runpytest_subprocess("-p", "no:xdist", "--frayed")
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["0 race(s) found, 1 module(s) analysed"])
+    result.stdout.no_fnmatch_line("*incomplete*")
+
+
+def test_pytests_hook_for_passed_asserts_is_called(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\nenable_assertion_pass_hook = true\n")
+    pytester.makeconftest(
+        """
+        def pytest_assertion_pass(item, lineno, orig, expl):
+            print("passed:", orig)
+        """
+    )
+    pytester.makepyfile(test_one="def test_one():\n    assert 1 < 2\n")
+    result = pytester.runpytest_subprocess("-p", "no:xdist", "--frayed", "-s")
+    result.stdout.fnmatch_lines(["*passed: 1 < 2*"])

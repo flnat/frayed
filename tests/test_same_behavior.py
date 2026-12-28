@@ -72,6 +72,18 @@ PROGRAMS = {
         del p.n
         show(p.v)
     """,
+    "a key called self": """
+        d = {}
+        d.update(self=1, name=2, site=3)
+        show(d)
+    """,
+    "a function in an except block": """
+        try:
+            raise ValueError("no")
+        except ValueError as error:
+            def f(): return str(error)
+            show(f())
+    """,
     "exception on the right": """
         b = Box(1)
         def f(): b.n += 1 / 0
