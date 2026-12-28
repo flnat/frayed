@@ -16,11 +16,15 @@ releases and hand-offs still count: a finalizer that a collection runs in here c
 something back to another thread.
 
 What threads share is changed by one operation at a time, in an order that stays usable
-if an exception stops a thread halfway, and loops run over copies. The operations are
-ones that CPython documents as safe without the GIL: `d[k]`, `k in d`, `d.get`, `len`
-and `d.copy` to read a dict; `d[k] = v`, `d.setdefault`, `d.pop` and `d.clear` to change
-it; `set.add` and `in`; appending to and popping from a `deque`. Otherwise attributes
-are only rebound, so that a reader sees either the old value or the new one.
+if an exception stops a thread halfway, and loops run over copies. CPython documents
+most of the operations as safe without the GIL: `d[k]`, `k in d`, `d.get`, `len` and
+`d.copy` to read a dict; `d[k] = v`, `d.setdefault`, `d.pop` and `d.clear` to change it;
+`set.add` and `in`; appending to and popping from a `deque`. It does not speak of the
+rest: the length and the truth of a `deque`, making and calling a weak reference that
+threads share, and rebinding an attribute that others read. Attributes are only ever
+rebound, so that a reader sees either the old value or the new one. A set that `in`
+looks into may be in the middle of a change, which here happens only while modules are
+imported.
 
 Some objects stay alive only because frayed refers to them. Their finalizers are user
 code, so they are freed in one place, `_free`, and only when a test ends or the core is
@@ -121,7 +125,8 @@ class _Thread:
         self.latest: dict[tuple[Hashable, int], _Reads] = {}
         self.cleanup_size = CLEANUP_SIZE
         # True while this thread is inside the core. A finalizer or a signal handler
-        # can run there and send events of its own, which are ignored.
+        # can run there and send events of its own: its accesses are ignored, while
+        # acquisitions, releases and hand-offs still count.
         self.busy = False
 
     def __del__(self) -> None:

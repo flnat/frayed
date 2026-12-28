@@ -93,7 +93,8 @@ self.hits += 1  # frayed: ignore
 - **Lists, sets and other containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked.
 - **A dict that changes during iteration.**
 - **Checks in another function**, such as `if self.has(key): ...`.
-- **A thread that is started and joined between a read and the write that depends on it** counts like a function call, so an update that it makes and that is then overwritten isn't reported.
+- **A thread that your code starts and joins between a read and the write that depends on it** counts like a function call, and so do the threads that it starts in turn. An update that such a thread makes and that is then overwritten isn't reported.
+- **A worker of a pool that starts its thread between such a read and write** counts the same, also for the jobs that other threads give the pool. Their updates can be missed. A pool whose threads run already isn't affected.
 - **An attribute that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
 - **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
@@ -111,6 +112,8 @@ An object that only one thread uses at a time, such as a connection from a pool,
 ## Side effects
 
 frayed does not change what your code computes, but tests run slower. An object without weak-reference support, such as a `dict`, can stay until its test ends, together with everything in it, so a finalizer (`__del__`) can run later than without frayed. A test that counts on such a finalizer having run can then fail. Code that waits for something only the finalizer gives back, such as a pool that is refilled from `__del__`, can block.
+
+If a test ends while its own thread still holds a lock that it took, frayed keeps what that test dropped until the thread holds no lock, because a finalizer could need it. If that never happens, those finalizers don't run at all.
 
 **A program that never hangs can hang under frayed**, if it has a finalizer that takes a `threading.Lock`. A garbage collection can start in frayed's code while a thread holds that lock, and the finalizer then waits for its own thread. This is not rare: the more such objects a test run creates, the more likely it is. To give something back from a finalizer, use `queue.SimpleQueue`: Python documents its `put` as safe there. frayed does not follow an order that goes through a `SimpleQueue` yet, so it can report a later update to what you hand over that way.
 

@@ -1002,13 +1002,3 @@ def meet_at_every_location(rounds: int = 9_000) -> None:
 
 def test_two_threads_at_the_same_moment_find_their_race() -> None:
     in_time(meet_at_every_location)
-
-
-def run_reporting(action: Callable[[], None], errors: list[BaseException]) -> None:
-    def run() -> None:
-        try:
-            action()
-        except BaseException as error:
-            errors.append(error)
-
-    in_thread(run)

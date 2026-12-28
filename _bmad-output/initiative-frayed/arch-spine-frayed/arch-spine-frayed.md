@@ -48,7 +48,7 @@ flowchart LR
 
 - **Binds:** E01, E02, E03, E04
 - **Prevents:** one epic reporting every unsynchronized access while another reports only bugs.
-- **Rule:** For Python objects, a report needs a *sequence* (a check or read, then a dependent write or use of the same location in the same thread) and a *write* to that location in another thread. The write is reported unless it is ordered before the read or after the end of the sequence, or unless its thread was started after the read and handed back before the end, as a helper that is started and joined does. Three kinds exist: read-modify-write, check-then-act and check-then-use. For check-then-use, the other write must be able to undo the check, for example by deleting the key. For check-then-act, another thread making the same check counts as a write: it may have found a value already, but with other timing it would have written.
+- **Rule:** For Python objects, a report needs a *sequence* (a check or read, then a dependent write or use of the same location in the same thread) and a *write* to that location in another thread. The write is reported unless it is ordered before the read or after the end of the sequence, or unless the reading thread started that thread after the read, itself or through threads that it started, and it handed back before the end, as a helper that is started and joined does. Three kinds exist: read-modify-write, check-then-act and check-then-use. For check-then-use, the other write must be able to undo the check, for example by deleting the key. For check-then-act, another thread making the same check counts as a write: it may have found a value already, but with other timing it would have written.
 - **Why:** single dict and list operations are already safe in free-threaded CPython. The sequence is the bug.
 
 ### AD-2 — Two clocks per thread (tested)
@@ -108,7 +108,7 @@ flowchart LR
 |---|---|---|
 | `obj.name` | the object | the attribute name |
 | `d[k]` | the container | `k`, compared by value for `str`, `bytes`, `int`, `bool`, `float`, `None` and tuples of these; by identity otherwise |
-| whole container (`clear`, iteration, `len`) | the container | a marker that overlaps every key |
+| whole container (`clear`, iteration, `len`) | the container | a marker that overlaps every item, and no attribute |
 | global | the module's dict | the name |
 | closure variable | a token made by the enclosing function call | the name |
 
@@ -126,7 +126,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04
 - **Prevents:** deadlocks and endless recursion inside the detector.
-- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, or by rebinding one attribute, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends and nowhere else, and above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
+- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, or by rebinding one attribute, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends or the session stops, and nowhere else. What a test drops while it leaves its thread holding a lock waits until that thread holds none, and is never freed if that does not happen. Above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
 
 ### AD-12 — Races fail tests
 
@@ -200,17 +200,19 @@ CI runs ruff, mypy and the tests on 3.14 and 3.15, both builds, on Linux, plus f
 class Core(Protocol):
     def register(self, sequences: Mapping[int, Starts]) -> None: ...
     def new_channel(self) -> Channel: ...
-    def on_read(self, owner: object, key: Key, site: int) -> None: ...    # after the real read
-    def on_write(self, owner: object, key: Key, site: int, effect: Effect) -> None: ...  # after the real write
+    def on_read(self, owner: object, key: Key, site: int, call: Hashable | None = None) -> None: ...  # after the real read
+    def on_untracked_read(self, site: int, call: Hashable | None = None) -> None: ...  # that line read something untracked
+    def on_write(self, owner: object, key: Key, site: int, effect: Effect = Effect.SET, call: Hashable | None = None) -> None: ...  # after the real write
     def on_acquire(self, lock: Channel) -> None: ...     # after the real acquire
     def on_release(self, lock: Channel) -> None: ...     # before the real release
     def on_send(self, channel: Channel) -> None: ...     # before start, put
     def on_receive(self, channel: Channel) -> None: ...  # after join, get
     def take_races(self) -> list[Race]: ...              # after each phase of a test
     def end_test(self) -> None: ...                      # forgets every access
+    def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 
-This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets or removes, and the key `ALL_ITEMS` stands for a whole container.
+This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A thread whose first event is an `on_receive` counts as started by whoever sent there last. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets or removes, and the key `ALL_ITEMS` stands for a whole container.
 
 ## Capability map
 
