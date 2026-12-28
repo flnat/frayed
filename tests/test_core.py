@@ -578,6 +578,28 @@ def test_kept_objects_are_freed_only_when_their_test_ends() -> None:
     assert len(freed) == 9_000
 
 
+def test_a_test_ends_though_threads_that_outlive_it_keep_adding_to_what_waits() -> None:
+    core = PythonCore()
+    freed = list[int]()
+
+    class Feeding:
+        """Its finalizer lets the next one wait, as such a thread would."""
+
+        __slots__ = ()
+
+        def __del__(self) -> None:
+            freed.append(1)
+            if len(freed) < 100:
+                core._waiting.append(Feeding())
+
+    with another_thread():
+        core.on_write(Feeding(), "n", 2)
+        core.end_test()
+        assert len(freed) == 1  # only what waited when it started to free
+        core.end_test()
+        assert len(freed) == 2
+
+
 def test_nothing_is_freed_while_the_ending_thread_holds_a_lock() -> None:
     core = PythonCore()
     lock, freed = core.new_channel(), list[int]()

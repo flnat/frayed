@@ -136,6 +136,60 @@ def test_finalizer_needs_a_lock_that_is_held_by_a_thread_that_waits(
     run_in_time(app, test).assert_outcomes(passed=1)
 
 
+def test_a_test_ends_while_a_service_keeps_dropping_objects(run_in_time: Run) -> None:
+    # With the GIL, freeing what waits used to run for as long as the service did.
+    app = """
+    import threading
+    class Handle:
+        def __init__(self, path):
+            self.path = path
+        def __del__(self):  # takes a while, like closing a log
+            with open(self.path, "w") as file:
+                file.write("done")
+    class Service:
+        def __init__(self, path):
+            self.path = path
+            self.stop = False
+            self.done = 0
+            self.lock = threading.Lock()
+        def run(self):
+            while not self.stop:
+                job = {"handle": Handle(self.path), "n": 0}
+                job["n"] += 1
+                with self.lock:
+                    self.done += 1
+    class Stats:
+        def __init__(self):
+            self.total = 0
+        def add(self):
+            self.total += 1
+    """
+    test = """
+    @pytest.fixture(scope="session")
+    def service(tmp_path_factory):
+        service = app.Service(str(tmp_path_factory.mktemp("jobs") / "last"))
+        workers = [threading.Thread(target=service.run, daemon=True) for _ in "ab"]
+        for worker in workers:
+            worker.start()
+        yield service
+        service.stop = True
+        for worker in workers:
+            worker.join()
+
+    @pytest.mark.parametrize("run", range(3))
+    def test_service(service, run):
+        before = service.done
+        while service.done < before + 3000:
+            time.sleep(0.01)
+
+    def test_unlocked(service):
+        stats = app.Stats()
+        together(stats.add, stats.add)
+    """
+    # The service is correct. The update next to it is not.
+    run_in_time(app, test).assert_outcomes(passed=3, failed=1)
+
+
 def test_timeout_in_the_middle_of_tracked_code_does_not_hang(run_in_time: Run) -> None:
     # What pytest-timeout does with its signal method.
     app = """

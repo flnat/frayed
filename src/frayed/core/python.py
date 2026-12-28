@@ -515,7 +515,9 @@ class PythonCore:
                 self._old.popleft().clear()
             except IndexError:
                 break
-        while True:
+        # Only what waits by now. Threads that outlive the test can add to this faster
+        # than it is emptied, above all while finalizers run.
+        for _ in range(len(self._waiting)):
             try:
                 self._waiting.popleft()
             except IndexError:
