@@ -9,7 +9,7 @@ review: "low"
 
 ## Verification & AC Proof
 
-`uv run pytest -n 4` passes (351 tests) on macOS with CPython 3.14.10 and 3.15.2 free-threaded, and 3.14.1 and 3.15.2 with the GIL. `ruff format --check`, `ruff check`, `mypy --strict` and the strict docs build are clean. Every scenario in `tests/scenarios/test_variables.py` runs 30 times. `tests/test_test_files.py` and `tests/test_same_behavior.py`, which don't repeat their cases themselves, passed 30 rounds in a row.
+`uv run pytest -n 4` passes on macOS with CPython 3.14.10 free-threaded and 3.14.1 with the GIL (419 tests, 1 skipped), and with 3.15.2 free-threaded and with the GIL (420 tests), after the fixes for the review. `ruff format --check`, `ruff check`, `mypy --strict` and the strict docs build are clean. Every scenario in `tests/scenarios/test_variables.py` runs 30 times. `tests/test_test_files.py` and `tests/test_same_behavior.py`, which don't repeat their cases themselves, passed 30 rounds in a row.
 
 | ID | Implementation | Executed Test / Command | Observed Result |
 | --- | --- | --- | --- |
@@ -22,7 +22,7 @@ review: "low"
 | AC: the ticket's "Verify" | as above | `test_nonlocal_race_fails_and_the_assert_shows_both_values` | The test fails under `--frayed`, and the assert shows `2 == 3` |
 | AC: pytest's assert messages do not change | `src/frayed/rewrite/transform.py:94` | `test_assert_messages_are_those_of_pytest`, default and `--import-mode=importlib` | 9 failing asserts give the same text |
 
-57 rules were broken one at a time in a copy of the code. The tests noticed each one, 5 of them only after tests were added. One guard that no test could notice had no effect and was removed.
+The builder broke 57 rules of their own choosing in a copy of the code, and the tests noticed each one. That said little about the other rules: the review broke 204, and 112 of those went unnoticed (T21).
 
 Differences that `--frayed` made to CPython's tests during the work, all fixed and tested now:
 
@@ -43,16 +43,53 @@ Differences that `--frayed` made to CPython's tests during the work, all fixed a
 - Ruling: The loader for test files reads and writes no bytecode cache - AD-6 - cost if wrong: slower start with many test files.
 - Ruling: At the three new `except Exception` sites, an exception that passed through a signal handler goes on to user code. Handlers that are functions or bound methods are recognised, not `functools.partial` objects or callable instances - the coordinator asked not to repeat that pattern; the older sites are ticket 1.6 - cost if wrong: ticket 1.6 replaces one helper.
 - Ruling: A `case` capture of a shared variable ends a check-then-act sequence, like other assignments.
+- Ruling: A write of the very object that was just read, as `items += [1]` does on a list, ends no sequence, for variables, attributes and items (T10). It still counts as a write that can come between another thread's read and write - nothing that the thread read is lost, but it can spoil what another one checked - cost if wrong: a reset by another thread between the read and such a write is overwritten and not reported. The guide says so.
+- Ruling: Writes that come from an `import` are not reported (coordinator, T11). The test for a lazy import now expects silence - an import can't lose an update - cost if wrong: a module that is imported twice on purpose.
+- Ruling: Whether a module is still being imported is read from `__spec__._initializing` (T9) - importlib has no public way to ask - cost if wrong: if the attribute goes, a global that a function sets during import is reported again.
+- Ruling: A module owns its variables, not its dict (T5). `_owner_name` in `core/python.py` names it, and the import line of that file got `ModuleType` - a module can be weakly referenced - cost if wrong: a merge conflict with implementer D's branch in the imports.
+- Ruling: `g, [][0] = 5, 6` reports no write (T16) - the statement fails, so a report would be a guess (INV-4) - cost if wrong: a race through a partial assignment is missed.
+- Ruling: `definition()` still restores `unshared` after an inner function, although the writes that it affects can't interrupt anything - it is the ordinary restoring of the visitor's state - cost if wrong: none.
 
 ## Review
 
-- Level: low, two inline passes by the builder. No independent review.
+- Level: low, two inline passes by the builder. An independent review followed, see below.
 - Fixed: the invalid locations; `record_fault` raising; a generator expression counted as running where it stands; a `case` capture that ended no sequence; a "skipped" line with `--assert=plain`; an unused parameter in `runtime._location`; a guard in `rewrite/sequences.py` with no effect.
 - Rejected findings: none.
 - Not verified: Linux (only macOS was run here); a pytest other than 9.2.0 (a replaced signature stands in for it); third-party projects (CPython's tests were used instead).
 
+## Review findings
+
+An independent review (Opus, level high) of `44cc2ef` found the story not ready: T1 to T22. Its report and programs are kept outside the repository, by the coordinator.
+
+| ID | Finding | What happened |
+| --- | --- | --- |
+| T1 | A correct program with a `nonlocal` variable can hang | Not here. Implementer D's branch fixes it. The program is to become a test once this branch is on top of it |
+| T2 | A timeout in a test file is lost, or hangs the run | Not here. Ticket 1.6, together with D's branch. To be tested on both |
+| T3 | Setters and other calls in a test file seem to come from frayed | Not here. Ticket 1.6, on `same-behavior` |
+| T4 | Tests find frayed's helpers in their module | Not here. Ticket 1.6, on `same-behavior`. The case with subinterpreters is still open there |
+| T5 | Objects stay alive until the test ends | Modules: fixed (`16ccae5`, `test_a_module_is_released_when_the_program_drops_it`). Closure variables: tickets 1.7 and 1.9. The guide says that they are freed later |
+| T6 | Errors in a test file show frayed's frames | Fixed (`16ccae5`, `test_a_file_that_fails_to_import_shows_nothing_of_frayed`). The line of a method call over several lines: ticket 1.6 |
+| T7 | A fixture that saves and restores a global is reported | Not here. Implementer D's branch fixes it. The program is to become a test once this branch is on top of it |
+| T8 | A locked variable is reported if it was checked before it was shared | Fixed (`88b255d`, quiet case "a check before the function that shares it") |
+| T9 | A global that a function sets during import is reported | Fixed (`88b255d`, `test_import_time_values_do_not_interrupt[through a function]`) |
+| T10 | `items += [x]` is reported | Fixed for variables, attributes and items (`88b255d`, quiet case "a list that is extended in place", `test_a_write_in_place_can_still_break_a_check`). Also settles F18 of ticket 1.7 |
+| T11 | Is a lazy global import a race? | Decided: no (`88b255d`, `test_lazy_import_is_quiet`) |
+| T12 | Races are lost if the value goes through a shared variable | Fixed (`0f8a7e1`, `test_value_is_followed_through_a_shared_variable`) |
+| T13 | `{**d for d in ds}` leaves out the module on 3.15 | Fixed (`0f8a7e1`, `test_unpacking_in_a_comprehension_leaves_nothing_out`) |
+| T14 | A check and then `-= 1` on a variable is missed | Not here. Tickets 1.7 and 1.9. The guide no longer promises it |
+| T15 | Long expressions reach the recursion limit earlier | Fixed (`0f8a7e1`, `test_long_expression_is_analysed`) |
+| T16 | Walrus in a default value, writes that are not recorded, `type K = int` | Fixed: the walrus, `case g if False:` and the type alias. An `import` is no longer reported (T11). Not changed: `g, [][0] = 5, 6`, see Rulings |
+| T17 | `pytest --frayed` doesn't start without pytest's rewriter module | Fixed (`16ccae5`, `test_frayed_starts_without_pytests_rewriter`) |
+| T18 | A fault is not counted if the module then fails or skips | Fixed (`16ccae5`, `test_own_fault_is_counted_if_the_file_then_fails`) |
+| T19 | All `conftest.py` files count as one module | Fixed (`16ccae5`, `test_every_conftest_is_a_module_of_its_own`) |
+| T20 | The guide says things that aren't so | Fixed (`2fcbecf`, strict docs build) |
+| T21 | Many rules can break without a test noticing | Tests added for the rules that the review named. See below |
+| T22 | Code that nothing needs | Removed, each item. `events.py` describes the owners |
+
+T21: each rule that the review named was broken again in a copy of the code, and a test failed for each. The third rule of the review's table, about restoring `initialising`, went with `0f8a7e1`; `test_a_write_after_the_functions_that_share_it_is_reported` fails on the old code with that rule broken. The quiet case that passed without any handling of parameters was replaced by two that need it. The review's demonstration programs show more rules that a user would notice: a write or `del` that fails, the order of a write after `q.get()`, a check and use inside `+=`, a module with a class of its own, and the name given to the items of a dict. They have tests too. The review's full list of 204 broken rules was not run again, so others may still be unguarded.
+
 ## Outside this ticket
 
 - frayed's `Lock` and `RLock` replacements change 3 tests of CPython's `test_threading`: `CRLockTests.test_signature`, `MiscTestCase.test__all__` and `ThreadTests.test_lock_no_subclass`. They fail on `9ab04c0` too (`src/frayed/sync/`).
-- A sequence inside a lambda or a comprehension is not analysed, for attributes and items as before, and now for variables (`src/frayed/rewrite/sequences.py`). The guide does not list this.
+- A sequence inside a lambda or a comprehension is not analysed, for attributes and items as before, and now for variables (`src/frayed/rewrite/sequences.py`). The guide lists this now.
 - The core calls builtins by name. A test that replaces one, such as `builtins.len`, makes the analysis incomplete, and a replacement that counts calls also counts frayed's.
