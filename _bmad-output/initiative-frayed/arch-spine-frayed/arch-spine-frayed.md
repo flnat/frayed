@@ -114,7 +114,7 @@ flowchart LR
 
 - **Left out (INV-4):** thread-local objects, properties, and classes with their own `__setattr__`. Their data can belong to a different object in every thread.
 
-- **Lifetime:** use a weak reference where the type allows one. `dict` and `list` do not, so keep a strong reference and drop it at the end of the test, or earlier once nothing else refers to the object. While no other thread is running, writes are compared but not recorded, because every later thread starts after them. Access history is cleared after each test. Clocks from before that point then count as empty, because they could only order forgotten accesses.
+- **Lifetime:** use a weak reference where the type allows one. `dict` and `list` do not, so keep a strong reference and drop it only when the test ends, because dropping it can run user code (AD-11). Above a limit no more are kept, and accesses to further ones go unrecorded. While no other thread is running, writes are compared but not recorded, because every later thread starts after them. Access history is cleared after each test. Clocks from before that point then count as empty, because they could only order forgotten accesses.
 
 ### AD-10 — One event interface, two cores
 
