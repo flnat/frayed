@@ -397,6 +397,131 @@ def in_turns(mine, theirs, again):
     together(one, two)
 """
 
+# Every method holds one lock from start to end, and reads at some line what frayed does
+# not track. The same line has read a tracked place in an earlier call.
+UNTRACKED_READS = """
+import threading
+from collections import UserDict
+from types import MappingProxyType
+
+class Node:
+    def __init__(self, **values):
+        self.__dict__.update(values)
+
+class Computed:
+    @property
+    def depth(self):
+        return 0
+
+lock = threading.Lock()
+
+def attach(parent, child):
+    with lock:
+        child.depth = parent.depth + 1
+
+def attach_new(parent, child):
+    with lock:
+        try:
+            above = parent.level
+        except LookupError:
+            above = 0
+        child.level = above + 1
+
+def copy(source, target, key):
+    with lock:
+        value = source[key]
+        target[key] = value
+
+def ensure(first, second, key):
+    with lock:
+        if key not in first:
+            second[key] = 1
+
+def look_up(source, target, key):
+    with lock:
+        value = source.get(key)
+        target[key] = value
+
+def take(source, target, key):
+    with lock:
+        try:
+            value = source.pop(key)
+        except KeyError:
+            value = 0
+        target[key] = value
+
+class Plain:
+    pass
+
+class Broken(Plain):
+    @property
+    def level(self):
+        raise LookupError
+
+def copy_in_two_steps(target, key):
+    with lock:
+        value = target[key]
+    with lock:
+        target[key] = value + 1
+"""
+
+QUIET_UNTRACKED = {
+    "a property": """
+    a, b, root = app.Node(depth=0), app.Node(depth=0), app.Computed()
+    def work():
+        app.attach(b, a)
+        app.attach(root, b)
+    """,
+    "a property that raises": """
+    a, b, root = app.Node(level=0), app.Node(level=0), app.Broken()
+    def work():
+        app.attach_new(b, a)
+        app.attach_new(root, b)
+    """,
+    "a mapping that is no dict": """
+    defaults, settings, backup = app.MappingProxyType({"k": 1}), {"k": 0}, {}
+    def work():
+        app.copy(settings, backup, "k")
+        app.copy(defaults, settings, "k")
+    """,
+    "a check of a mapping that is no dict": """
+    empty, d, e = app.UserDict(), {}, {}
+    def work():
+        app.ensure(d, e, "k")
+        app.ensure(empty, d, "k")
+    """,
+    "a method of a mapping that is no dict": """
+    defaults, settings, backup = app.MappingProxyType({"k": 1}), {"k": 0}, {}
+    def work():
+        app.look_up(settings, backup, "k")
+        app.look_up(defaults, settings, "k")
+    """,
+}
+
+
+@pytest.mark.parametrize("name", QUIET_UNTRACKED)
+def test_an_untracked_read_ends_what_an_earlier_call_read(
+    run_in_time: Run, name: str
+) -> None:
+    body = indent(dedent(QUIET_UNTRACKED[name]), "    ")
+    test = f"""
+def test_locked():
+{body}
+    def often():
+        for _ in range(200):
+            work()
+    together(often, often)
+
+def test_unlocked():
+    settings = {{"k": 0}}
+    together(
+        lambda: app.copy_in_two_steps(settings, "k"),
+        lambda: app.copy_in_two_steps(settings, "k"),
+    )
+"""
+    run_in_time(UNTRACKED_READS, test).assert_outcomes(passed=1, failed=1)
+
+
 # Every method holds one lock from start to end, and reads at some line an object that
 # it wrote at that place in an earlier call.
 EARLIER_CALLS = """

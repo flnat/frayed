@@ -34,7 +34,7 @@ import sys
 import weakref
 from _thread import _count, _local
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from functools import partial
 from types import FrameType
 from typing import cast
@@ -117,7 +117,7 @@ class _Thread:
         # (owner id, key) -> what this thread read there
         self.reads: dict[tuple[int, Key], _Reads] = {}
         # (call, site) -> the one of these that the call read last at that site
-        self.latest: dict[tuple[int, int], _Reads] = {}
+        self.latest: dict[tuple[Hashable, int], _Reads] = {}
         self.cleanup_size = CLEANUP_SIZE
         # True while this thread is inside the core. A finalizer or a signal handler
         # can run there and send events of its own, which are ignored.
@@ -339,7 +339,9 @@ class PythonCore:
     # In every event, `busy` is set inside the `try`, so that an exception raised at any
     # point leaves the thread as it was.
 
-    def on_read(self, owner: object, key: Key, site: int) -> None:
+    def on_read(
+        self, owner: object, key: Key, site: int, call: Hashable | None = None
+    ) -> None:
         test = self._test
         thread = self._thread(test)
         if thread.busy:
@@ -348,14 +350,28 @@ class PythonCore:
             thread.busy = True
             if thread.born is None:
                 thread.born = ()  # it was at work before anything was handed to it
-            self._read(test, thread, owner, key, site, _call(sys._getframe(1)))
+            if call is None:
+                call = _call(sys._getframe(1))
+            self._read(test, thread, owner, key, site, call)
             if self._dead:
                 self._tidy()
         finally:
             thread.busy = False
 
+    def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
+        thread = self._thread(self._test)
+        if call is None:
+            call = _call(sys._getframe(1))
+        # One operation, on what only this thread uses, so it needs no `busy`.
+        thread.latest.pop((call, site), None)
+
     def on_write(
-        self, owner: object, key: Key, site: int, effect: Effect = Effect.SET
+        self,
+        owner: object,
+        key: Key,
+        site: int,
+        effect: Effect = Effect.SET,
+        call: Hashable | None = None,
     ) -> None:
         test = self._test
         thread = self._thread(test)
@@ -365,7 +381,8 @@ class PythonCore:
             thread.busy = True
             if thread.born is None:
                 thread.born = ()
-            call = _call(sys._getframe(1)) if site in self._starts else None
+            if call is None and site in self._starts:
+                call = _call(sys._getframe(1))
             sequence = self._sequence(thread, owner, key, site, call)
             reads = thread.reads.get((id(owner), key))
             if reads is not None and reads.owner() is owner:
@@ -566,7 +583,7 @@ class PythonCore:
         owner: object,
         key: Key,
         site: int,
-        call: int | None,
+        call: Hashable | None,
     ) -> None:
         # The read can be the use that ends a check-then-use sequence.
         sequence = self._sequence(thread, owner, key, site, call)
@@ -673,7 +690,12 @@ class PythonCore:
         thread.cleanup_size = max(CLEANUP_SIZE, 2 * len(alive))
 
     def _sequence(
-        self, thread: _Thread, owner: object, key: Key, site: int, call: int | None
+        self,
+        thread: _Thread,
+        owner: object,
+        key: Key,
+        site: int,
+        call: Hashable | None,
     ) -> _Sequence | None:
         """Return the sequence that ends here. It starts at the latest possible read."""
         starts = self._starts.get(site)
@@ -688,7 +710,8 @@ class PythonCore:
             if read is None or (latest is not None and read.order < latest.order):
                 continue
             # The analysis proves that this call ran the line of the read, but not that
-            # it read this location there. What the line read last tells.
+            # it read this location there. What the line read last tells, if it was
+            # tracked. It is not told apart if the call took another branch.
             if call is not None and thread.latest.get((call, candidate)) is not reads:
                 continue
             # After a write of its own, a thread no longer acts on what it had checked.

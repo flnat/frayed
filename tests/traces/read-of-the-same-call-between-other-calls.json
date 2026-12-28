@@ -1,0 +1,11 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["a", "read", "settings.k", 1, "outer"],
+    ["a", "read", "backup.k", 1, "inner"],
+    ["a", "untracked", 1, "another"],
+    ["b", "write", "settings.k", 4],
+    ["a", "write", "settings.k", 2, "outer"]
+  ],
+  "races": [[1, 2, 4]]
+}

@@ -4,6 +4,10 @@ A trace is a list of steps, `[thread, action, ...]`, run one after the other. Re
 writes name a location ("object.key") and a site. A sequence is listed by the site it
 ends at, with its possible starts: a list for read-modify-write, or start and kind.
 
+A read or a write can name the call of the program it is part of, after its site. A read
+that is not tracked, such as of a property, has only the site and that call:
+`[thread, "untracked", site, call]`.
+
 A race is found by the step that completes it, and is named after the object and the key
 of that step. Its kind is that of the sequence.
 """
@@ -82,18 +86,20 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
     def perform(action: str, *details: Any) -> None:
         if action == "end_test":
             core.end_test()
+        elif action == "untracked":
+            core.on_untracked_read(*details)
         elif action in ("read", "write", "remove", "clear"):
-            place, site = details
+            place, site, *call = details
             name, _, key = place.partition(".")
             # A class of its own, because a race names the class of its object.
             thing = things.setdefault(name, type(name, (Thing,), {})())
             if action == "read":
-                core.on_read(thing, (key,), site)
+                core.on_read(thing, (key,), site, *call)
             elif action == "clear":
-                core.on_write(thing, ALL_ITEMS, site, Effect.REMOVE)
+                core.on_write(thing, ALL_ITEMS, site, Effect.REMOVE, *call)
             else:
                 effect = Effect.SET if action == "write" else Effect.REMOVE
-                core.on_write(thing, (key,), site, effect)
+                core.on_write(thing, (key,), site, effect, *call)
         else:
             name = details[0]
             if name not in channels:

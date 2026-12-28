@@ -125,14 +125,18 @@ class Place:
     @property
     def value(self) -> object:
         __tracebackhide__ = True
-        value = getattr(self._owner, self._name)
-        core = _core
-        if core is not None:
-            try:
-                if _is_plain(self._owner, self._name):
-                    core.on_read(self._owner, self._name, self._read)
-            except Exception:
-                record_fault()
+        try:
+            value = getattr(self._owner, self._name)
+        finally:  # a read that raises found nothing
+            core = _core
+            if core is not None:
+                try:
+                    if _is_plain(self._owner, self._name):
+                        core.on_read(self._owner, self._name, self._read)
+                    else:
+                        core.on_untracked_read(self._read)
+                except Exception:
+                    record_fault()
         return value
 
     @value.setter
@@ -213,6 +217,17 @@ def _item_read(owner: object, key: object, site: int, method: str) -> None:
         try:
             if _is_builtin(owner, method):
                 core.on_read(owner, (_by_value(key),), site)
+            else:
+                core.on_untracked_read(site)
+        except Exception:
+            record_fault()
+
+
+def _untracked_read(site: int) -> None:
+    core = _core
+    if core is not None:
+        try:
+            core.on_untracked_read(site)
         except Exception:
             record_fault()
 
@@ -245,10 +260,8 @@ class Item:
         __tracebackhide__ = True
         try:
             value = self._owner[self._key]
-        except KeyError:
+        finally:  # also if there is no such item
             _item_read(self._owner, self._key, self._read, "__getitem__")
-            raise
-        _item_read(self._owner, self._key, self._read, "__getitem__")
         return value
 
     @value.setter
@@ -267,8 +280,10 @@ class Item:
 def contains(key: object, owner: Any, site: int) -> bool:
     """Stands in for `key in owner`."""
     __tracebackhide__ = True
-    found = key in owner
-    _item_read(owner, key, site, "__contains__")
+    try:
+        found = key in owner
+    finally:
+        _item_read(owner, key, site, "__contains__")
     return found
 
 
@@ -276,21 +291,28 @@ def method(owner: Any, name: str, site: int) -> Any:
     """Stands in for `owner.name` where that is called, such as `cache.pop(key)`."""
     __tracebackhide__ = True
     bound = getattr(owner, name)
-    if _core is None or not issubclass(type(owner), dict):
+    if _core is None:
         return bound
     try:
-        if (
-            not _is_builtin(owner, name)
-            or getattr(bound, "__self__", None) is not owner
-        ):
-            return bound
+        tracked = (
+            issubclass(type(owner), dict)
+            and _is_builtin(owner, name)
+            and getattr(bound, "__self__", None) is owner
+        )
     except Exception:
         record_fault()
+        tracked = False
+    if not tracked:
+        _untracked_read(site)
         return bound
 
     def call(*args: Any, **kwargs: Any) -> Any:
         __tracebackhide__ = True
-        result = bound(*args, **kwargs)
+        try:
+            result = bound(*args, **kwargs)
+        except BaseException:
+            _untracked_read(site)
+            raise
         try:
             _called(owner, name, site, args, kwargs, result)
         except Exception:

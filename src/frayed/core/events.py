@@ -57,13 +57,31 @@ class Core(Protocol):
 
     def new_channel(self) -> Channel: ...
 
-    def on_read(self, owner: object, key: Key, site: int) -> None:
-        """Call after the real read, also if it found nothing."""
+    def on_read(
+        self, owner: object, key: Key, site: int, call: Hashable | None = None
+    ) -> None:
+        """Call after the real read, also if it found nothing.
+
+        `call` tells this call of the program's code from others. A sequence starts
+        only at a read of the call that ends it. A core that is given none finds that
+        out itself, where it can.
+        """
+
+    def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
+        """Call if the line of `site` has read something that is not tracked.
+
+        Such as a property. What the call read there before starts no sequence any more.
+        """
 
     def on_write(
-        self, owner: object, key: Key, site: int, effect: Effect = Effect.SET
+        self,
+        owner: object,
+        key: Key,
+        site: int,
+        effect: Effect = Effect.SET,
+        call: Hashable | None = None,
     ) -> None:
-        """Call after the real write."""
+        """Call after the real write. For `call`, see `on_read`."""
 
     def on_acquire(self, lock: Channel) -> None:
         """Call after the real acquire."""
