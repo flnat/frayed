@@ -553,30 +553,275 @@ def test_nothing_is_lost_when_the_stack_runs_out(run: Run) -> None:
 
 
 def test_clocks_die_with_their_objects(run: Run) -> None:
-    # Otherwise the next object at the same address is ordered by them.
-    test = """
-    import gc, queue, threading
+    app = """
+    import queue, threading
     from concurrent import futures
-    from frayed import sync
+
+    class Stopped:
+        def __init__(self):
+            self.stopped = threading.Event()
+            self.on_stop = self.stop  # a cycle, so the cycle collector frees it
+        def stop(self):
+            self.stopped.set()
+        def __del__(self):
+            self.stop()
 
     def use():
         ready, mail = threading.Event(), queue.SimpleQueue()
         ready.set()
         mail.put(1)
+        jobs = queue.Queue()
+        jobs.put(1)
         with threading.Semaphore():
             pass
+        condition = threading.Condition()
+        with condition:
+            condition.notify()
+        barrier = threading.Barrier(1)
+        barrier.wait()
         future = futures.Future()
         future.set_result(1)
+        thread = threading.Thread(target=int)
+        thread.start()
+        thread.join()
+        return ready, mail, jobs, condition, barrier, future, thread, Stopped()
+    """
+    test = """
+    import gc
+    from frayed import sync
+
+    def alive():
+        gc.collect()
+        return sum(isinstance(thing, sync.Clocks) for thing in gc.get_objects())
 
     def test_use():
+        before = alive()
+        held = [app.use() for _ in range(20)]
+        assert alive() >= before + 20 * len(held[0])
+        del held
+        assert alive() <= before
+    """
+    run(app, test).assert_outcomes(passed=1)
+
+
+# The cycle collector clears weak references before it runs finalizers. An object that
+# uses its event then must not leave a clock behind for the next one at that address.
+STOPS_ITSELF = """
+import threading
+
+class Worker:
+    def __init__(self):
+        self.stopped = threading.Event()
+        self.on_stop = self.stop          # a reference cycle
+    def stop(self):
+        self.stopped.set()
+    def __del__(self):
+        self.stop()
+
+class Counter:
+    n = 0
+    def hit(self):
+        self.n += 1
+"""
+
+
+def test_nothing_of_a_collected_object_passes_to_the_next(run: Run) -> None:
+    test = """
+    import gc, threading, pytest
+
+    def test_workers():
+        for _ in range(300):
+            app.Worker()
         gc.collect()
-        before = len(sync._clocks)
-        for _ in range(100):
-            use()
+
+    # Correct code: every counter is handed over through its own event.
+    @pytest.mark.parametrize("i", range(20))
+    def test_correct(i):
+        jobs = [(app.Counter(), threading.Event()) for _ in range(50)]
+        def first():
+            for counter, ready in jobs:
+                counter.hit()
+                ready.set()
+        def second():
+            for counter, ready in jobs:
+                ready.wait()
+                counter.hit()
+        threads = [threading.Thread(target=f) for f in (second, first)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    """
+    run(STOPS_ITSELF, test).assert_outcomes(passed=21)
+
+
+SHARED = """
+import queue
+
+class Counter:
+    n = 0
+    def hit(self):
+        self.n += 1
+
+class Borg(queue.Queue):
+    state = {}
+
+    def __init__(self):
+        self.__dict__ = self.state
+        if not self.state:
+            super().__init__()
+"""
+
+
+def test_copies_of_a_queue_share_its_clocks(run: Run) -> None:
+    test = """
+    import copy, queue, threading, pytest
+
+    def copied():
+        first = queue.Queue()
+        return first, copy.copy(first)
+
+    def copied_after_use():
+        first = queue.Queue()
+        first.put(0)
+        first.get()
+        return first, copy.copy(first)
+
+    def shared():
+        return app.Borg(), app.Borg()
+
+    @pytest.mark.parametrize("make", [copied, copied_after_use, shared])
+    def test_correct(make):
+        put, get = make()
+        counter = app.Counter()
+        def first():
+            counter.hit()
+            put.put(1)
+        def second():
+            get.get()
+            counter.hit()
+        threads = [threading.Thread(target=f) for f in (second, first)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    """
+    run(SHARED, test).assert_outcomes(passed=3)
+
+
+# `join` in the finalizer of an object that the cycle collector frees.
+CLOSES = """
+import queue
+
+class Counter:
+    n = 0
+    def hit(self):
+        self.n += 1
+
+class Owner:
+    def __init__(self, counter):
+        self.counter = counter
+        self.jobs = queue.Queue()
+        self.me = self
+
+    def __del__(self):
+        self.jobs.join()
+        self.counter.hit()
+"""
+
+
+def test_a_queue_keeps_its_clocks_for_finalizers(run: Run) -> None:
+    test = """
+    import _thread, gc, threading
+
+    def test_correct():
+        counter = app.Counter()
+        owner = app.Owner(counter)
+        owner.jobs.put(1)
+        box = [owner.jobs]
+        # Unknown to frayed, so they order nothing.
+        dropped, stay = _thread.allocate_lock(), _thread.allocate_lock()
+        dropped.acquire()
+        stay.acquire()
+
+        def work():
+            jobs = box.pop()
+            jobs.get()
+            counter.hit()
+            jobs.task_done()
+            del jobs
+            dropped.release()
+            stay.acquire()
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        dropped.acquire()
+        del owner
         gc.collect()
-        assert len(sync._clocks) <= before
+        stay.release()
+    """
+    run(CLOSES, test).assert_outcomes(passed=1)
+
+
+def test_no_clock_is_made_once_frayed_has_stopped(run: Run) -> None:
+    # A forked child stops it, and could find the clocks of an object locked.
+    test = """
+    import threading
+    from frayed import runtime, sync
+
+    def test_stopped():
+        semaphore, event = threading.Semaphore(), threading.Event()
+        runtime.deactivate()
+        with semaphore:
+            event.set()
+        for thing in (semaphore, event):
+            clocks = getattr(thing._cond._waiters, sync.CLOCKS)
+            assert set(clocks) == {"condition"}, clocks
     """
     run("", test).assert_outcomes(passed=1)
+
+
+def test_objects_show_nothing_of_their_clocks(run: Run) -> None:
+    app = """
+    import queue, threading
+    from concurrent import futures
+
+    def use():
+        event, jobs = threading.Event(), queue.Queue()
+        future, thread = futures.Future(), threading.Thread(target=int)
+        event.set()
+        jobs.put(1)
+        future.set_result(1)
+        thread.start()
+        thread.join()
+        with threading.Semaphore() as _:
+            pass
+        return event, jobs, future, thread
+
+    def notified():
+        condition = threading.Condition()
+        with condition:
+            condition.notify()
+        return condition
+    """
+    test = """
+    import collections, copy, pickle
+
+    def test_attributes():
+        event, jobs, future, thread = app.use()
+        parts = [event._cond, jobs.not_empty, future._condition, thread._started._cond]
+        for thing in (event, jobs, future, thread, app.notified(), *parts):
+            assert not [name for name in vars(thing) if "frayed" in name], thing
+
+    def test_waiters():
+        # Where the clocks of a condition are. A subclass that keeps them gets a deque.
+        waiters = app.notified()._waiters
+        for copied in (copy.copy, copy.deepcopy):
+            assert isinstance(copied(waiters), collections.deque)
+        assert type(pickle.loads(pickle.dumps(waiters))) is collections.deque
+        assert b"frayed" not in pickle.dumps(waiters)
+    """
+    run(app, test).assert_outcomes(passed=2)
 
 
 def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:

@@ -35,6 +35,10 @@ def activate(core: Core) -> None:
     _core = core
 
 
+def active() -> bool:
+    return _core is not None
+
+
 def deactivate() -> None:
     """Stop sending events. Rewritten modules keep working."""
     global _core

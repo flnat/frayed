@@ -1,11 +1,15 @@
-"""`Thread.start` comes before everything in the thread, which comes before `join`."""
+"""`Thread.start` comes before everything in the thread, which comes before `join`.
+
+A thread's clocks are on the condition of the event that says it has started.
+"""
 
 import threading
-from threading import Thread
 from typing import Any
 
-from frayed import runtime
-from frayed.sync import Patches
+from frayed.sync import Patches, receive, send
+
+STARTED = "started"
+FINISHED = "finished"
 
 
 def install(patches: Patches) -> None:
@@ -14,24 +18,23 @@ def install(patches: Patches) -> None:
     bootstrap = thread_class._bootstrap_inner
 
     def tracked_start(self: Any) -> None:
-        if "_frayed_started" not in self.__dict__:
-            # Not with setattr, which a subclass can override.
-            self.__dict__["_frayed_started"] = runtime.new_channel()
-            self.__dict__["_frayed_finished"] = runtime.new_channel()
-        runtime.sending(self.__dict__["_frayed_started"])
+        # Without `__init__` there is nothing to send from, and `start` says so.
+        if self._initialized:
+            send(self._started._cond, STARTED)
         start(self)
 
     def tracked_bootstrap(self: Any) -> None:
-        runtime.received(self.__dict__.get("_frayed_started"), start=True)
+        # The one event with which a new thread takes over from its starter
+        receive(self._started._cond, STARTED, start=True)
         try:
             bootstrap(self)
         finally:
-            runtime.sending(self.__dict__.get("_frayed_finished"))
+            send(self._started._cond, FINISHED)
 
-    def tracked_join(self: Thread, timeout: float | None = None) -> None:
+    def tracked_join(self: Any, timeout: float | None = None) -> None:
         join(self, timeout)
         if not self.is_alive():
-            runtime.received(self.__dict__.get("_frayed_finished"))
+            receive(self._started._cond, FINISHED)
 
     patches.set(thread_class, "start", tracked_start)
     patches.set(thread_class, "_bootstrap_inner", tracked_bootstrap)

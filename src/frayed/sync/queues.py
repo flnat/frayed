@@ -10,10 +10,11 @@ import queue
 import sys
 from typing import Any, Final
 
-from frayed.sync import Patches, made_internally, receive, send
+from frayed.sync import Clocks, Patches, made_internally, receive, send
 
-ITEMS = "_frayed_items"
-TASKS = "_frayed_tasks"
+# A `queue.Queue` keeps these clocks on its `not_empty`.
+ITEMS = "items"
+TASKS = "tasks"
 
 _ORIGINAL: Final = _queue.SimpleQueue
 
@@ -43,7 +44,13 @@ class SimpleQueue(_queue.SimpleQueue[Any], metaclass=_SimpleQueueType):
 
     # It shows itself as the original, and is found as that by `pickle`.
     __module__ = "_queue"
-    __slots__ = ()
+    __slots__ = ("_frayed_clocks",)
+    _frayed_clocks: Clocks
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> SimpleQueue:
+        self = super().__new__(cls, *args, **kwargs)
+        self._frayed_clocks = Clocks()
+        return self
 
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
         send(self, ITEMS)
@@ -90,23 +97,23 @@ def _install_queue(patches: Patches) -> None:
     def tracked_put(
         self: Any, item: object, block: bool = True, timeout: float | None = None
     ) -> None:
-        send(self, ITEMS)
+        send(self.not_empty, ITEMS)
         put(self, item, block, timeout)
 
     def tracked_get(
         self: Any, block: bool = True, timeout: float | None = None
     ) -> object:
         item = get(self, block, timeout)
-        receive(self, ITEMS)
+        receive(self.not_empty, ITEMS)
         return item
 
     def tracked_task_done(self: Any) -> None:
-        send(self, TASKS)
+        send(self.not_empty, TASKS)
         task_done(self)
 
     def tracked_join(self: Any) -> None:
         join(self)
-        receive(self, TASKS)
+        receive(self.not_empty, TASKS)
 
     patches.set(queue_class, "put", tracked_put)
     patches.set(queue_class, "get", tracked_get)

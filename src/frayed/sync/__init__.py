@@ -1,7 +1,7 @@
 """Replaces synchronization in the standard library with versions that send events."""
 
 import threading
-import weakref
+from collections import deque
 from collections.abc import Callable
 from types import FrameType
 from typing import Any
@@ -39,34 +39,50 @@ def made_internally(frame: FrameType | None) -> bool:
     return False
 
 
-# The clock of an event, condition, semaphore or barrier
-CLOCK = "_frayed_clock"
-
-# The clocks of the objects that order threads, by address. Kept here and not on the
-# objects: a subclass may copy or pickle its `__dict__`.
-_clocks: dict[int, tuple[weakref.ref[Any], dict[str, Channel | None]]] = {}
-
-
-def _clocks_of(owner: object) -> dict[str, Channel | None]:
-    key = id(owner)
-    entry = _clocks.get(key)
-    if entry is None:
-        # Bound now: an object can die while this module is being torn down.
-        def gone(_: object, pop: Callable[..., object] = _clocks.pop) -> None:
-            pop(key, None)
-
-        # In one step, so that all threads get the same one.
-        entry = _clocks.setdefault(key, (weakref.ref(owner, gone), {}))
-    return entry[1]
+# An object's clocks are kept in a private part of it: the condition that it is built
+# on, which lives exactly as long as it does, also for its finalizers, and which its
+# copies share. A condition keeps them with its waiters, so that its own attributes stay
+# as they are. `SimpleQueue` is a class of frayed's own and has a slot.
+CLOCKS = "_frayed_clocks"
 
 
-def channel_of(owner: object, name: str) -> Channel | None:
-    """The clock that `owner` has as `name`, made when first needed.
+class Clocks(dict[str, Channel | None]):
+    """The clocks of one object, by name. None where nothing is to be ordered."""
 
-    None if nothing is to be ordered by `owner`.
+
+class Waiters(deque[Any]):
+    """The waiters of a condition, with the clocks that are kept there."""
+
+    __slots__ = ("_frayed_clocks",)
+
+    # With arguments, because `deque` calls its type to copy itself.
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self._frayed_clocks = Clocks()
+
+    # A pickle is a plain deque, which needs nothing from frayed.
+    def __reduce__(self) -> tuple[Any, ...]:
+        return deque, (list(self),)
+
+
+def _clocks_of(holder: Any) -> Clocks:
+    clocks = getattr(holder, CLOCKS, None)
+    if not isinstance(clocks, Clocks):
+        clocks = getattr(getattr(holder, "_waiters", None), CLOCKS, None)
+    if not isinstance(clocks, Clocks):
+        # A condition made before frayed started. In one step, so that all threads get
+        # the same ones.
+        clocks = holder.__dict__.setdefault(CLOCKS, Clocks())
+    return clocks
+
+
+def channel_of(holder: object, name: str) -> Channel | None:
+    """The clock that `holder` has as `name`, made when first needed.
+
+    None if nothing is to be ordered by it.
     """
     try:
-        clocks = _clocks_of(owner)
+        clocks = _clocks_of(holder)
         if name not in clocks:
             clocks.setdefault(name, runtime.new_channel())
         return clocks[name]
@@ -75,29 +91,35 @@ def channel_of(owner: object, name: str) -> Channel | None:
         return None
 
 
-def order_nothing_by(owner: object) -> None:
+def order_nothing_by(holder: object, name: str) -> None:
     try:
-        _clocks_of(owner)[CLOCK] = None
+        _clocks_of(holder)[name] = None
     except Exception:
         runtime.record_fault()
 
 
-def forget_clock(owner: object) -> None:
-    """The next hand-off through `owner` starts from a new clock."""
+def forget_clock(holder: object, name: str) -> None:
+    """The next hand-off starts from a new clock."""
     try:
-        _clocks_of(owner).pop(CLOCK, None)
+        _clocks_of(holder).pop(name, None)
     except Exception:
         runtime.record_fault()
 
 
-def send(owner: Any, name: str = CLOCK) -> None:
-    """Call before the real hand-off through `owner`."""
-    runtime.sending(channel_of(owner, name))
+# With frayed stopped, as in a forked child, no clock is looked up: another thread of
+# the parent may have been in the middle of adding one.
 
 
-def receive(owner: Any, name: str = CLOCK) -> None:
-    """Call after the real hand-off through `owner`."""
-    runtime.received(channel_of(owner, name))
+def send(holder: Any, name: str) -> None:
+    """Call before the real hand-off."""
+    if runtime.active():
+        runtime.sending(channel_of(holder, name))
+
+
+def receive(holder: Any, name: str, start: bool = False) -> None:
+    """Call after the real hand-off. For `start`, see `Core.on_receive`."""
+    if runtime.active():
+        runtime.received(channel_of(holder, name), start)
 
 
 class Patches:

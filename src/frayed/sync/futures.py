@@ -17,9 +17,10 @@ from typing import Any
 from frayed import runtime
 from frayed.sync import Patches, receive, send
 
-DONE = "_frayed_done"
-CANCELLED = "_frayed_cancelled"
-SUBMITTED = "_frayed_submitted"
+# A future keeps these clocks on its `_condition`.
+DONE = "done"
+CANCELLED = "cancelled"
+SUBMITTED = "submitted"
 
 
 def _observe(future: Any) -> None:
@@ -27,9 +28,9 @@ def _observe(future: Any) -> None:
     try:
         state = future._state
         if state == _base.FINISHED:
-            receive(future, DONE)
+            receive(future._condition, DONE)
         elif state in (_base.CANCELLED, _base.CANCELLED_AND_NOTIFIED):
-            receive(future, CANCELLED)
+            receive(future._condition, CANCELLED)
     except Exception:
         runtime.record_fault()
 
@@ -51,14 +52,14 @@ def _install_ends(patches: Patches, future_class: Any) -> None:
         __tracebackhide__ = True
         # Otherwise it raises, and hands nothing over.
         if self._state in unfinished:
-            send(self, DONE)
+            send(self._condition, DONE)
         set_result(self, result)
 
     @wraps(set_exception)
     def tracked_set_exception(self: Any, exception: BaseException | None) -> None:
         __tracebackhide__ = True
         if self._state in unfinished:
-            send(self, DONE)
+            send(self._condition, DONE)
         set_exception(self, exception)
 
     @wraps(cancel)
@@ -67,7 +68,7 @@ def _install_ends(patches: Patches, future_class: Any) -> None:
         # Only a pending future can still be cancelled. Should it start right now, its
         # clock is never received.
         if self._state == _base.PENDING:
-            send(self, CANCELLED)
+            send(self._condition, CANCELLED)
         cancelled: bool = cancel(self)
         if cancelled:
             _observe(self)  # it may have been cancelled before
@@ -213,11 +214,11 @@ def _install_submission(patches: Patches) -> None:
     @wraps(init)
     def tracked_init(self: Any, *args: Any) -> None:
         init(self, *args)
-        send(self, SUBMITTED)  # before `submit` puts it into the work queue
+        send(self.future._condition, SUBMITTED)  # before `submit` puts it in the queue
 
     @wraps(run)
     def tracked_run(self: Any, *args: Any) -> None:
-        receive(self, SUBMITTED)
+        receive(self.future._condition, SUBMITTED)
         try:
             run(self, *args)
         finally:
