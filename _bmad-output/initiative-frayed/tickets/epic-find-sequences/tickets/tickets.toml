@@ -1,3 +1,5 @@
+next_id = 10
+
 [[entry]]
 id = 1
 type = "story"
@@ -38,4 +40,65 @@ context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.m
 after = [2]
 hitl = false
 risk = "medium"
+refine = true
+
+[[entry]]
+id = 4
+type = "bug"
+title = "The detector hangs or accuses correct programs"
+description = "Correct programs finish under --frayed, and code that holds one lock for a whole sequence is never reported."
+verify = "The programs of findings F1, F13, F14, F19 and D1 to D5 in the ticket pass with --frayed, and so do the 47 traces of the detector review."
+context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md", "_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md", "_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [2]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 6
+type = "bug"
+title = "Projects behave differently under --frayed"
+description = "Projects give the same test results with --frayed as without, races aside."
+verify = "The programs of findings F3, F4, F5, F7 to F11 and F27 in the review pass with --frayed, and so do the test suites of toolz and cloudpickle."
+context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md", "_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md", "_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [3]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 7
+type = "bug"
+title = "Some races are hidden, and some harmless code is reported"
+description = "Every race that frayed counts is shown with its places, and the remaining false alarms from the review are gone."
+verify = "The programs of findings F15 to F18, F20 to F24, F26, F30 and F31 in the review give the expected output, and each rule in F32 has a test. C12 in the review of the detector shows F16 again. F18 is fixed with story 3. F23 also covers a check followed by -= on a global or nonlocal variable, without any lock."
+context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md", "_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md", "_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [4, 6]
+hitl = false
+risk = "medium"
+refine = true
+unknown = "Should a race fail an xfail or skipped test, and should a race outside a test make the run fail (D2 to D4 in the review)?"
+
+[[entry]]
+id = 8
+type = "bug"
+title = "Test tools can change a release after it is built"
+description = "Nothing that runs after the build can change the packages that go to PyPI."
+verify = "In the release workflow, the packages are uploaded as an artifact before any test tool is installed, and publishing uses that artifact."
+context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md", "_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 9
+type = "bug"
+title = "The detector misses split locks and slows down over time"
+description = "A split lock is found even inside another lock, and the cost and memory of tracking do not grow with the number of tests, repeated races or short-lived keys."
+verify = "The programs of findings C19 to C26 in the review of the detector report the race or keep a constant cost, and 40,000 short-lived keys in one dict take less than a second."
+context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md", "_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [4]
+hitl = false
+risk = "high"
 refine = true

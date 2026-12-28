@@ -51,4 +51,5 @@ A maintainer can leave `--frayed` on in CI, because the test run stays within th
 
 ## Notes
 
+- Decision: 2026-12-28 — The first story makes the interface complete, before any Rust. The review of the detector found that `events.py` is not enough to write a second core from (C30), and that tests of lifetime, reused addresses and nested events run only for the Python core (C28). Ticket 4 in E01 already adds the stronger traces.
 - Assumption: the core is where the time goes. Profile the E03 runs first; if the Python helpers dominate, Rust has to cover those too.

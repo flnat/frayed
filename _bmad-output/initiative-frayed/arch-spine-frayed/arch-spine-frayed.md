@@ -4,7 +4,7 @@ template: arch-spine
 version: 1.0.0
 status: final
 created: "2026-12-27"
-updated: "2026-12-27"
+updated: "2026-12-28"
 sources:
   - docs/brief.md
   - _bmad-output/initiative-frayed/initiative-frayed.md
@@ -71,7 +71,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04
 - **Prevents:** paying for reads that can never appear in a report.
-- **Rule:** Rewrite every write to an attribute, item, global or closure variable, and every known mutating method call. Rewrite a read only when it belongs to a sequence. Writes to `self` inside `__init__` do not count as the interrupting write.
+- **Rule:** Rewrite every write to an attribute, item, global or closure variable, and every known mutating method call. Rewrite a read only when it belongs to a sequence. Writes to `self` inside `__init__` do not count as the interrupting write. Neither does a write that creates a variable: a global assigned in the module body, or a closure variable assigned before the inner function that shares it exists.
 
 ### AD-5 — Rewriting preserves evaluation order
 
@@ -84,7 +84,7 @@ flowchart LR
 
 - **Binds:** E01, E03
 - **Prevents:** two import hooks competing for the same file.
-- **Rule:** For test files, frayed's changes run just before pytest's `rewrite_asserts`, in the same pass. That function is private. If it is missing or its signature changes, frayed skips test files and says so. Files rewritten by frayed never share a bytecode cache with normal runs, either pytest's or Python's.
+- **Rule:** For test files, frayed's changes run just before pytest's `rewrite_asserts`, in the same pass. The insides of `assert` statements are the exception: they are changed right after it, so that pytest's messages stay the same. An assert that can't be matched afterwards is left alone and counted as an incomplete analysis. That function is private. If it is missing or its signature changes, frayed skips test files and says so. Files rewritten by frayed never share a bytecode cache with normal runs, either pytest's or Python's.
 
 ### AD-7 — Patch before user code is imported
 

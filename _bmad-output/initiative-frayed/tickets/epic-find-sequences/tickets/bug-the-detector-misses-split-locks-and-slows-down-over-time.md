@@ -1,0 +1,55 @@
+---
+id: 9
+type: bug
+title: "The detector misses split locks and slows down over time"
+parent: epic-find-sequences
+covers: []
+invariants: [INV-1, INV-3, INV-4]
+context: [_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md, _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md]
+after: [4]
+refined: true
+hitl: false
+risk: high
+severity: P2
+---
+
+# The detector misses split locks and slows down over time
+
+## Description
+
+A split lock is missed as soon as the thread holds any other lock around it. Long test runs also get slower and larger: repeats of one race, short-lived keys, short-lived threads and locks that another thread released all pile up.
+
+## Reproduction
+
+Findings C19 to C26 and C29 in the review of the detector hold a program or numbers each. The first point of C22 belongs to ticket 6. The orchestrator ran the split lock inside another lock again: nothing was reported.
+
+## Cause Hypothesis
+
+`src/frayed/core/python.py`. C19: all shared locks must have been released in between, also those that the other thread never takes. C20: a release by another thread doesn't end the hold. C21: `_count()` leaves out threads that C code started. C23 to C26: races, keys, clocks and dicts are kept longer than any comparison needs them.
+
+## Acceptance Criteria
+
+- **BUG-01 — Split lock inside a lock:** WHILE a thread holds another lock that the other thread does not take, frayed shall still report a split lock.
+- **BUG-02 — Release by another thread:** WHEN a thread releases a `Lock` that another thread acquired, frayed shall end the hold of the thread that acquired it.
+- **BUG-03 — Threads of C code:** WHEN two threads that C code started race, frayed shall report it as it does for other threads.
+- **BUG-04 — No code of the program:** WHEN frayed names the owner of a race, it shall not read the object's own `__class__`.
+- **BUG-05 — Repeats:** WHEN the same race happens again, frayed shall use no more memory for it.
+- **BUG-06 — Short-lived keys:** WHEN 40,000 objects are added to one dict as keys and removed again within one test, frayed shall take less than a second for them, and forget those that are gone.
+- **BUG-07 — Short-lived threads:** WHILE threads are started and joined one after the other, the size of the clocks shall not grow with their number.
+- **BUG-08 — One thread:** WHILE only one thread runs, frayed shall keep no object of the program alive.
+- **BUG-09 — Regression tests:** WHEN the test suite runs, a new test for each finding shall fail without its fix and pass with it, and the two tests named in C29 shall fail when the rule that they check is removed.
+- **BUG-10 — Nothing lost:** The verdicts of all existing scenarios and traces shall stay the same, except for the trace `nested-lock-taken-again-other-holds-only-that`, which then expects the split lock `[[1, 2, 5]]`.
+- **BUG-11 — No-change proof:** IF a finding does not reproduce on current code, THEN the implementer shall record the proof in the result file.
+
+## References
+
+- parent — _bmad-output/initiative-frayed/tickets/epic-find-sequences/epic-find-sequences.md
+- review of the detector — _bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md
+- architecture — _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md
+
+## Notes
+
+- Decision: 2026-12-28 — BUG-08 includes closure variables: an object in a `nonlocal` variable stays alive after its function has returned, also with one thread (T5 in the review of story 3).
+- Decision: 2026-12-28 — Tests of cost compare a small and a large run, or use a wide limit. A tight time limit would fail on a busy machine.
+- Decision: 2026-12-28 — Ticket 4 rewrites the core, so its result file may already settle some of these.
+- Decision: 2026-12-28 — Sequences with a lock at one end only stay as they are (CD4 in the review). The guide lists them, and the variant with the hand-off clock waits for the real-project runs, because its false alarms are unknown.

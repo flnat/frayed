@@ -37,6 +37,20 @@ A maintainer of a real project can act on every frayed report without first aski
 - **INV-4 — Miss rather than guess:** see parent.
 - **INV-5 — Own faults stay visible:** see parent.
 
+## Requirements
+
+Only the synchronization part is settled. The rest is written once the five projects are chosen.
+
+- **E03-REQ-01 — Futures:** WHEN a task is submitted to an executor, frayed shall order the submission before the task, and the end of the task before any call that returns its result or exception or reports it as done.
+- **E03-REQ-02 — Executor shutdown:** WHEN `Executor.shutdown(wait=True)` or the end of a `with` block returns, frayed shall order every finished task before it.
+- **E03-REQ-03 — Events:** WHEN `Event.wait` or `Event.is_set` returns true, frayed shall order the earlier `Event.set` before it.
+- **E03-REQ-04 — Conditions:** WHEN `Condition.wait` or `Condition.wait_for` returns after a notification, frayed shall order the earlier `notify` or `notify_all` before it.
+- **E03-REQ-05 — Semaphores:** WHEN a `Semaphore` or `BoundedSemaphore` is acquired, frayed shall order every earlier release of it before the acquisition.
+- **E03-REQ-06 — Barriers:** WHEN `Barrier.wait` returns, frayed shall order every arrival of that round before it.
+- **E03-REQ-07 — Simple queues:** frayed shall treat `queue.SimpleQueue` as it treats `queue.Queue`.
+- **E03-REQ-08 — Nothing handed over:** IF a call times out, fails or reports "not yet", THEN frayed shall not order anything by it.
+- **E03-REQ-09 — Races stay visible:** WHILE a program uses any of these classes, frayed shall still report a race between accesses that they do not order.
+
 ## Done when
 
 - Five real projects pass the same tests with and without `--frayed`.
@@ -55,4 +69,7 @@ A maintainer of a real project can act on every frayed report without first aski
 
 ## Notes
 
-- Open question: which five projects? Pick them when this epic is refined, and choose ones whose tests really use threads.
+- Decision: 2026-12-28 — The core tracks threads, not tasks. Two tasks that run one after the other on the same worker therefore count as ordered, and implementer C measured that two quick submits were reported in only 0 to 2 of 200 tries. E03-REQ-09 is not fully met until story 4 adds an event for the start of a task, which changes the contract in AD-10. It has to land before the real-project runs.
+- Decision: 2026-12-28 — The orchestrator wrote the synchronization requirements under the user's delegation. The user approved them the same day, without changes.
+- Decision: 2026-12-28 — Story 1 starts before the benchmark exists. It needs only the event interface, which E01 settled, and works in other files than the open E01 story. Story 2 still waits for the benchmark, so "quieter does not mean blinder" is checked before any release.
+- Decision: 2026-12-28 — The five projects are urllib3, s3transfer, dogpile.cache, filelock and Pykka. The reserves are prometheus client_python, Loguru and Dramatiq, in that order. The user approved them. Nobody has run their tests under frayed yet.
