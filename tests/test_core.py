@@ -432,6 +432,20 @@ def test_what_a_finalizer_gives_back_inside_the_core_is_handed_over() -> None:
     in_time(finalize_at_every_point_of_an_event)
 
 
+def test_a_race_that_is_not_yet_taken_outlives_its_test() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing = Thing()
+
+    with another_thread():
+        core.on_read(thing, "n", 1)
+        in_thread(partial(increment, core, thing))
+        core.on_write(thing, "n", 2)
+        core.end_test()
+    assert len(core.take_races()) == 2  # either can come between the other's two
+    assert core.take_races() == []
+
+
 def end_a_test_during_an_access(point: int) -> bool:
     core = PythonCore()
     core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
