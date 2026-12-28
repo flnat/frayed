@@ -471,7 +471,7 @@ def test_a_race_of_an_ended_test_is_not_reported_later() -> None:
                 return
 
 
-def receive_inside_an_event(point: int, ended: bool) -> bool:
+def receive_inside_an_event(point: int, thread: str) -> bool:
     core = PythonCore()
     core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
     first, second, thing = core.new_channel(), core.new_channel(), Thing()
@@ -480,8 +480,9 @@ def receive_inside_an_event(point: int, ended: bool) -> bool:
         increment(core, owner)
         core.on_send(channel)
 
-    core.on_read(Thing(), "n", 1)  # this thread has been around
-    if ended:
+    if thread != "new":
+        core.on_read(Thing(), "n", 1)  # this thread has been around
+    if thread == "ended":
         core.end_test()  # so its next event starts over
     else:
         in_thread(partial(send, first, Thing()))
@@ -491,15 +492,15 @@ def receive_inside_an_event(point: int, ended: bool) -> bool:
     reached = interrupt(event, point, finalizer, at_checks=True)
     if reached:
         increment(core, thing)
-        assert core.take_races() == [], (point, ended)
+        assert core.take_races() == [], (point, thread)
     return reached
 
 
 def receive_at_every_point_of_an_event() -> None:
     with another_thread():
-        for ended in (False, True):
+        for thread in ("new", "running", "ended"):
             for point in itertools.count(1):
-                if not receive_inside_an_event(point, ended):
+                if not receive_inside_an_event(point, thread):
                     break
 
 
