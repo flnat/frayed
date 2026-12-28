@@ -511,6 +511,8 @@ def test_many_threads_finalizers_and_collections_under_stress(
 
     def tick(*_):
         app.helper(Ticks)
+        # Only now, or on a slow machine the ticks would pile up inside each other.
+        signal.setitimer(signal.ITIMER_REAL, 0.002)
 
     @pytest.fixture(scope="module", autouse=True)
     def surroundings():
@@ -522,10 +524,10 @@ def test_many_threads_finalizers_and_collections_under_stress(
         thread.start()
         if hasattr(signal, "setitimer"):
             signal.signal(signal.SIGALRM, tick)
-            signal.setitimer(signal.ITIMER_REAL, 0.002, 0.002)
+            signal.setitimer(signal.ITIMER_REAL, 0.002)
         yield
         if hasattr(signal, "setitimer"):
-            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_IGN)
         stop.set()
         thread.join()
 
