@@ -250,6 +250,15 @@ def increment(core: Core, thing: object) -> None:
     core.on_write(thing, "n", 2)
 
 
+def few_shards() -> None:
+    """For a sweep over `end_test`, which repeats the same instructions for each shard.
+
+    With all of them, thousands of points make a test too slow for a busy machine. Call
+    it only in a process of its own.
+    """
+    python.SHARDS = 4
+
+
 class Stop(BaseException):
     """Like `KeyboardInterrupt`, or the failure of pytest-timeout."""
 
@@ -292,6 +301,7 @@ def raise_at(point: int) -> bool:
 
 
 def raise_at_every_point() -> None:
+    few_shards()
     with another_thread():
         for point in itertools.count(1):
             if not raise_at(point):
@@ -320,6 +330,7 @@ def handle_while_a_test_ends(point: int) -> bool:
 
 
 def handle_at_every_point_of_ending_a_test() -> None:
+    few_shards()
     with another_thread():
         for point in itertools.count(1):
             if not handle_while_a_test_ends(point):
@@ -338,6 +349,7 @@ def locked_increments(core: Core, lock: Any, things: list[Thing]) -> None:
 
 
 def update_at_every_point_of_ending_a_test() -> None:
+    few_shards()
     with another_thread():
         for point in itertools.count(1):
             core = PythonCore()
@@ -479,7 +491,7 @@ def test_a_race_of_an_ended_test_is_not_reported_later() -> None:
     in_time(end_a_test_at_every_point_of_an_access)
 
 
-def receive_inside_an_event(point: int, thread: str) -> bool:
+def receive_inside_an_event(point: int, thread: str, how: str) -> bool:
     core = PythonCore()
     core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
     first, second, thing = core.new_channel(), core.new_channel(), Thing()
@@ -488,31 +500,47 @@ def receive_inside_an_event(point: int, thread: str) -> bool:
         increment(core, owner)
         core.on_send(channel)
 
+    def update_under_a_lock() -> None:
+        core.on_acquire(second)
+        increment(core, thing)
+        core.on_release(second)
+
+    def acquire() -> None:
+        core.on_acquire(second)
+        core.on_release(second)
+
     if thread != "new":
         core.on_read(Thing(), "n", 1)  # this thread has been around
     if thread == "ended":
-        core.end_test()  # so its next event starts over
+        in_thread(core.end_test)  # so its next event starts over
     else:
         in_thread(partial(send, first, Thing()))
-    in_thread(partial(send, second, thing))
+    finalizer: Callable[[], None]
+    if how == "receive":
+        in_thread(partial(send, second, thing))
+        finalizer = partial(core.on_receive, second)
+    else:
+        in_thread(update_under_a_lock)
+        finalizer = acquire
     event = partial(core.on_receive, first)
-    finalizer = partial(core.on_receive, second)
     reached = interrupt(event, point, finalizer, at_checks=True)
     if reached:
         increment(core, thing)
-        assert core.take_races() == [], (point, thread)
+        assert core.take_races() == [], (point, thread, how)
     return reached
 
 
 def receive_at_every_point_of_an_event() -> None:
     with another_thread():
-        for thread in ("new", "running", "ended"):
+        for thread, how in itertools.product(
+            ("new", "running", "ended"), ("receive", "acquire")
+        ):
             for point in itertools.count(1):
-                if not receive_inside_an_event(point, thread):
+                if not receive_inside_an_event(point, thread, how):
                     break
 
 
-def test_what_a_finalizer_receives_inside_the_core_is_kept() -> None:
+def test_what_a_finalizer_learns_inside_the_core_is_kept() -> None:
     in_time(receive_at_every_point_of_an_event)
 
 
@@ -533,11 +561,12 @@ def test_kept_objects_are_freed_only_when_their_test_ends() -> None:
     lock, freed = core.new_channel(), list[int]()
 
     def churn() -> None:
-        for _ in range(500):
-            core.on_write(Noisy(freed), "n", 2)
+        for _ in range(4_500):  # more per shard than it takes to clean one up
+            core.on_write(Noisy(freed), (Noisy(freed),), 2)
 
     with another_thread():
         in_thread(churn)
+        assert core._waiting  # so the clean-ups did run
         # No event frees them, whether a lock is held or not.
         core.on_acquire(lock)
         core.on_write(Thing(), "n", 2)
@@ -546,7 +575,7 @@ def test_kept_objects_are_freed_only_when_their_test_ends() -> None:
         core.on_receive(lock)
         assert not freed
         core.end_test()
-    assert len(freed) == 500
+    assert len(freed) == 9_000
 
 
 def test_nothing_is_freed_while_the_ending_thread_holds_a_lock() -> None:
@@ -615,6 +644,83 @@ def test_keys_are_freed_with_their_test_and_not_by_a_later_collection() -> None:
         assert freed
     finally:
         gc.enable()
+
+
+def test_the_keys_of_a_dead_object_wait_for_the_end_of_the_test() -> None:
+    core = PythonCore()
+    owner, freed = Thing(), list[int]()
+
+    with another_thread():
+        core.on_write(owner, (Noisy(freed),), 2)
+        del owner
+        core.on_write(Thing(), "n", 2)  # the entry of the dead one is tidied away here
+        assert not freed
+        core.end_test()
+    assert freed
+
+
+def test_an_idle_thread_keeps_nothing_of_an_ended_test_alive() -> None:
+    core = PythonCore()
+    lock, freed, owner = core.new_channel(), list[int](), Thing()
+    noisy = [Noisy(freed), Noisy(freed)]
+    read, done = threading.Event(), threading.Event()
+
+    def idle() -> None:
+        core.on_read(noisy.pop(), "n", 1)  # an object that frayed keeps alive
+        core.on_read(owner, (noisy.pop(),), 1)  # and a key that only the read holds
+        read.set()
+        done.wait()
+
+    thread = threading.Thread(target=idle)
+    thread.start()
+    try:
+        read.wait()
+        core.on_acquire(lock)
+        core.end_test()
+        # Free-threaded CPython can leave a count to the thread that made a container,
+        # until the next collection.
+        gc.collect()
+        assert not freed  # not while the ending thread holds a lock
+        core.on_release(lock)
+        core.end_test()
+        gc.collect()
+        assert len(freed) == 2
+    finally:
+        done.set()
+        thread.join()
+
+
+def end_a_test_during_a_read(point: int) -> bool:
+    core = PythonCore()
+    freed = list[int]()
+    noisy = [Noisy(freed)]
+
+    def read() -> None:
+        core.on_read(noisy.pop(), "n", 1)
+
+    reached = interrupt(read, point, partial(in_thread, core.end_test))
+    gc.collect()
+    before = len(freed)
+    core.on_write(Thing(), "n", 2)  # this thread starts over
+    gc.collect()
+    # What it read for the ended test, it hands on. Freeing that here could run a
+    # finalizer while the thread holds a lock that the finalizer needs.
+    assert len(freed) == before, point
+    core.end_test()
+    gc.collect()
+    assert freed, point
+    return reached
+
+
+def end_a_test_at_every_point_of_a_read() -> None:
+    with another_thread():
+        for point in itertools.count(1):
+            if not end_a_test_during_a_read(point):
+                return
+
+
+def test_a_thread_hands_on_what_it_read_as_its_test_ended() -> None:
+    in_time(end_a_test_at_every_point_of_a_read)
 
 
 def test_a_thread_that_ends_frees_nothing() -> None:
