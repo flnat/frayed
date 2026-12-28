@@ -74,7 +74,7 @@ frayed's developers see, with one command, how many of 18 real bugs the current 
 
 ## Notes
 
-- Decision: 2026-12-28 — The orchestrator refined and sliced this epic under the user's delegation. The user has not reviewed the wording yet.
+- Decision: 2026-12-28 — The orchestrator refined and sliced this epic under the user's delegation. The user approved it the same day, without changes.
 - Decision: 2026-12-28 — Two stories instead of one, so that the list is frozen before anything can score it. The user looks at the list between the two.
 - Decision: 2026-12-28 — No epic PRD or design. The experiment already settles selection, scoring and limits.
 - Decision: 2026-12-27 — Collecting the bugs needs no working frayed, so it can run alongside E01. Only the scoring waits.
