@@ -10,14 +10,18 @@ earlier call could be taken for the start of the sequence.
 
 Accesses are paired by the text of the attribute name or item key. Whether both used the
 same object is checked at run time, so `d = self.cache` in between does no harm.
+
+A global or `nonlocal` variable is a shared location like an attribute, and not a local
+variable that values are followed through.
 """
 
 import ast
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 from frayed.core.events import SequenceKind
+from frayed.rewrite.scopes import Variable, captures
 
-# attribute name or item key -> the reads a value can come from
+# attribute name, item key or variable -> the reads a value can come from
 type Origins = dict[str, frozenset[ast.expr]]
 # local variable -> where its value comes from. None after a return, raise or break.
 type State = dict[str, Origins] | None
@@ -29,9 +33,14 @@ type Scope = ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 CONTROL = "if"
 
 
-def find_sequences(scope: Scope) -> dict[ast.expr, dict[ast.expr, SequenceKind]]:
+# What ends a sequence -> the reads that can start it. An end is an access, or a
+# statement that assigns a shared variable, such as `import`.
+type Found = dict[ast.AST, dict[ast.expr, SequenceKind]]
+
+
+def find_sequences(scope: Scope, shared: Callable[[str], Variable | None]) -> Found:
     """Map each dependent access directly in `scope` to the reads that can start it."""
-    analysis = _Analysis()
+    analysis = _Analysis(shared)
     analysis.block(scope.body, {})
     return analysis.found
 
@@ -73,6 +82,8 @@ def _add(into: Origins, origins: Origins) -> None:
 
 def _owner(node: ast.expr) -> str:
     match node:
+        case ast.Name():
+            return ""
         case (
             ast.Attribute(value=owner)
             | ast.Subscript(value=owner)
@@ -141,13 +152,32 @@ class _Loop:
 
 
 class _Analysis:
-    def __init__(self) -> None:
-        self.found: dict[ast.expr, dict[ast.expr, SequenceKind]] = {}
+    def __init__(self, shared: Callable[[str], Variable | None]) -> None:
+        self.shared = shared
+        self.found: Found = {}
         self.loops: list[_Loop] = []
         self.recording = True
 
+    def variable(self, name: str) -> str | None:
+        """The key of a shared variable, which no attribute or item can have."""
+        variable = self.shared(name)
+        return None if variable is None else f"={variable.name}"
+
+    def bind(
+        self,
+        node: ast.AST,
+        name: str,
+        origins: Origins,
+        state: dict[str, Origins],
+    ) -> None:
+        """Assign `name`, which is either a shared variable or a local one."""
+        if key := self.variable(name):
+            self.end(node, key, origins, state)
+        else:
+            state[name] = origins
+
     def end(
-        self, node: ast.expr, name: str, origins: Origins, state: dict[str, Origins]
+        self, node: ast.AST, name: str, origins: Origins, state: dict[str, Origins]
     ) -> None:
         """Record the sequences that end with the write `node`."""
         checks = dict.fromkeys(
@@ -167,7 +197,7 @@ class _Analysis:
         }
         self._record(node, starts)
 
-    def _record(self, node: ast.expr, starts: dict[ast.expr, SequenceKind]) -> None:
+    def _record(self, node: ast.AST, starts: dict[ast.expr, SequenceKind]) -> None:
         if starts and self.recording:
             self.found.setdefault(node, {}).update(starts)
 
@@ -180,7 +210,10 @@ class _Analysis:
             case None | ast.Lambda():
                 pass
             case ast.Name(id=name, ctx=ast.Load()):
-                origins = state.get(name, {})
+                if key := self.variable(name):
+                    origins = {key: frozenset([node])}
+                else:
+                    origins = state.get(name, {})
             case ast.Attribute(ctx=ast.Load()):
                 _add(origins, self.value(node.value, state))
                 _add(origins, {node.attr: frozenset([node])})
@@ -198,7 +231,7 @@ class _Analysis:
                     _add(origins, {key: frozenset([node])})
             case ast.NamedExpr():
                 origins = self.value(node.value, state)
-                state[node.target.id] = origins
+                self.bind(node.target, node.target.id, origins, state)
             case ast.IfExp():
                 if_true, if_false = self.test(node.test, state)
                 _add(origins, _either(if_true, if_false))
@@ -270,7 +303,7 @@ class _Analysis:
     ) -> None:
         match target:
             case ast.Name(id=name):
-                state[name] = origins
+                self.bind(target, name, origins, state)
             case ast.Attribute():
                 self.value(target.value, state)
                 self.end(target, target.attr, origins, state)
@@ -363,13 +396,17 @@ class _Analysis:
                 return self.match(node, state)
             case ast.Import() | ast.ImportFrom():
                 for alias in node.names:
-                    state.pop(alias.asname or alias.name.partition(".")[0], None)
+                    name = alias.asname or alias.name.partition(".")[0]
+                    state.pop(name, None)
+                    if key := self.variable(name):
+                        self.end(alias, key, {}, state)
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 state.pop(node.name, None)
+                if key := self.variable(node.name):
+                    self.end(node, key, {}, state)
             case ast.Delete():
                 for target in node.targets:
-                    if isinstance(target, ast.Attribute | ast.Subscript):
-                        self.store(target, {}, state)
+                    self.store(target, {}, state)
                 self._maybe(node.targets, state)
             case _:
                 for child in ast.iter_child_nodes(node):
@@ -469,13 +506,12 @@ class _Analysis:
 
     def match(self, node: ast.Match, state: dict[str, Origins]) -> State:
         self.value(node.subject, state)
-        captured = {
-            name
-            for case in node.cases
-            for part in ast.walk(case.pattern)
-            if isinstance(part, ast.MatchAs | ast.MatchStar | ast.MatchMapping)
-            and (name := part.rest if isinstance(part, ast.MatchMapping) else part.name)
-        }
+        captured = set()
+        for case in node.cases:
+            for part, name in captures(case.pattern):
+                captured.add(name)
+                if key := self.variable(name):
+                    self.end(part, key, {}, state)
         entry = _without(
             state, captured | _assigned(c.guard for c in node.cases if c.guard)
         )

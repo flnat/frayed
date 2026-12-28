@@ -4,11 +4,21 @@ Nothing in here may change what user code does: a failure inside frayed is recor
 and never raised.
 """
 
+import signal
+import sys
 import traceback
 import weakref
 from _thread import _local, allocate_lock
 from collections.abc import Callable
-from types import MemberDescriptorType, MethodDescriptorType, WrapperDescriptorType
+from types import (
+    FrameType,
+    FunctionType,
+    MemberDescriptorType,
+    MethodDescriptorType,
+    MethodType,
+    ModuleType,
+    WrapperDescriptorType,
+)
 from typing import Any
 
 from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key, Weak
@@ -34,11 +44,42 @@ def faults() -> list[str]:
     return list(_faults)
 
 
-def record_fault() -> None:
-    """Record the exception being handled."""
-    text = traceback.format_exc()
+def record_fault(text: str = "") -> None:
+    """Record what frayed could not do: `text`, or else the exception being handled."""
+    try:
+        text = text or traceback.format_exc()
+    except Exception as error:
+        if _from_a_signal_handler(error):
+            raise
+        # The program may have replaced a builtin that describing an error needs.
+        text = "an error inside frayed that could not be described\n"
     with _faults_mutex:
         _faults.append(text)
+
+
+def _from_a_signal_handler(error: BaseException) -> bool:
+    """Whether `error` was raised by a signal handler, which can run at any point."""
+    codes = []
+    for number in signal.valid_signals():
+        handler: object = signal.getsignal(number)
+        function = handler.__func__ if type(handler) is MethodType else handler
+        if type(function) is FunctionType:
+            codes.append(function.__code__)
+    step = error.__traceback__
+    while step is not None:
+        for code in codes:
+            if step.tb_frame.f_code is code:
+                return True
+        step = step.tb_next
+    return False
+
+
+def _own_fault() -> None:
+    """Record the exception being handled. What a signal handler raised goes on."""
+    error = sys.exception()
+    if error is not None and _from_a_signal_handler(error):
+        raise
+    record_fault()
 
 
 def new_channel(lock: object | None = None) -> Channel | None:
@@ -107,6 +148,16 @@ def _is_plain(owner: object, name: str) -> bool:
     return True
 
 
+_module_dict = vars(ModuleType)["__dict__"].__get__
+
+
+def _location(owner: object) -> object:
+    """Return what owns an attribute of `owner`: for a module, its dict of globals."""
+    if issubclass(type(owner), ModuleType):
+        return _module_dict(owner)
+    return owner
+
+
 class Place:
     """Stands in for one attribute: `x.n` becomes `Place(x, "n", ...).value`.
 
@@ -130,7 +181,8 @@ class Place:
         if core is not None:
             try:
                 if _is_plain(self._owner, self._name):
-                    core.on_read(self._owner, self._name, self._read)
+                    owner = _location(self._owner)
+                    core.on_read(owner, self._name, self._read)
                 else:
                     core.on_untracked_read(self._read)
             except Exception:
@@ -154,7 +206,8 @@ class Place:
         if core is not None:
             try:
                 if _is_plain(self._owner, self._name):
-                    core.on_write(self._owner, self._name, self._write, effect)
+                    owner = _location(self._owner)
+                    core.on_write(owner, self._name, self._write, effect)
             except Exception:
                 record_fault()
 
@@ -310,21 +363,37 @@ def method(owner: Any, name: str, site: int) -> Any:
             _untracked_read(site)
         return bound
 
-    def call(*args: Any, **kwargs: Any) -> Any:
+    return _Method(owner, bound, name, site)
+
+
+class _Method:
+    """Calls a dict method and reports what it did."""
+
+    __slots__ = ("_bound", "_name", "_owner", "_site")
+
+    def __init__(self, owner: Any, bound: Any, name: str, site: int) -> None:
+        self._owner = owner
+        self._bound = bound
+        self._name = name
+        self._site = site
+
+    def __call__(self, /, *args: Any, **kwargs: Any) -> Any:
         __tracebackhide__ = True
         try:
-            result = bound(*args, **kwargs)
+            result = self._bound(*args, **kwargs)
         except BaseException:
-            if reads:
-                _untracked_read(site)
+            if self._name == "get":
+                _untracked_read(self._site)
             raise
         try:
-            _called(owner, name, site, args, kwargs, result)
+            _called(self._owner, self._name, self._site, args, kwargs, result)
         except Exception:
             record_fault()
         return result
 
-    return call
+    def __repr__(self) -> str:
+        # pytest shows the method in the message of a failed assert.
+        return repr(self._bound)
 
 
 def _called(
@@ -364,14 +433,78 @@ def _cleared(owner: object, site: int) -> None:
             record_fault()
 
 
+# Variables. A module's are in its dict. A closure variable is in a cell, which one call
+# of the enclosing function makes, and `cell` is a lambda that refers to it. Its first
+# argument is the value, so that a read that fails raises what it always did.
+
+
+def read[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
+    """Stands in for reading a variable."""
+    __tracebackhide__ = True
+    core = _core
+    if core is not None:
+        try:
+            core.on_read(_variables(cell, sys._getframe(1)), name, site)
+        except Exception:
+            _own_fault()
+    return value
+
+
+def written(cell: FunctionType | None, name: str, site: int) -> None:
+    """Call after assigning a variable."""
+    _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
+
+
+def deleted(cell: FunctionType | None, name: str, site: int) -> None:
+    """Call after deleting a variable."""
+    _variable_written(cell, sys._getframe(1), name, site, Effect.REMOVE)
+
+
+def assigned[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
+    """Stands in for `(name := value)`."""
+    __tracebackhide__ = True
+    _variable_written(cell, sys._getframe(1), name, site, Effect.SET)
+    return value
+
+
+def _variables(cell: FunctionType | None, frame: FrameType) -> object:
+    """Return the owner of a variable: the module's dict, or the variable's cell."""
+    if cell is None:
+        return frame.f_globals
+    return (cell.__closure__ or ())[0]
+
+
+def _variable_written(
+    cell: FunctionType | None,
+    frame: FrameType,
+    name: str,
+    site: int,
+    effect: Effect,
+) -> None:
+    core = _core
+    if core is not None:
+        try:
+            core.on_write(_variables(cell, frame), name, site, effect)
+        except Exception:
+            _own_fault()
+
+
 # What rewritten modules call, by names that user code can't clash with.
 PLACE = "@frayed_place"
 ITEM = "@frayed_item"
 CONTAINS = "@frayed_contains"
 METHOD = "@frayed_method"
+READ = "@frayed_read"
+WRITTEN = "@frayed_written"
+DELETED = "@frayed_deleted"
+ASSIGNED = "@frayed_assigned"
 HELPERS: dict[str, object] = {
     PLACE: Place,
     ITEM: Item,
     CONTAINS: contains,
     METHOD: method,
+    READ: read,
+    WRITTEN: written,
+    DELETED: deleted,
+    ASSIGNED: assigned,
 }

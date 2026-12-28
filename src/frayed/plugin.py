@@ -51,11 +51,7 @@ def pytest_configure(config: pytest.Config) -> None:
 def _start(config: pytest.Config, options: Namespace) -> Session:
     from frayed.session import Session
 
-    session = Session(
-        config.rootpath,
-        config.getini("frayed_packages"),
-        warn_only=options.frayed_report == "warn",
-    )
+    session = Session(config, warn_only=options.frayed_report == "warn")
     config.pluginmanager.register(session, _NAME)
     config.add_cleanup(session.stop)
     return session

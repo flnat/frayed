@@ -2,8 +2,7 @@
 
 import os
 import sys
-from collections.abc import Generator, Sequence
-from pathlib import Path
+from collections.abc import Generator
 from typing import Any
 
 import pytest
@@ -17,13 +16,14 @@ OUTSIDE = "outside a test"
 
 
 class Session:
-    def __init__(self, root: Path, packages: Sequence[str], warn_only: bool) -> None:
+    def __init__(self, config: pytest.Config, warn_only: bool) -> None:
         self.warn_only = warn_only
-        self.report = Report(root)
+        self.report = Report(config.rootpath)
         # From pytest-xdist workers
         self.faults: list[str] = []
         self.core = create_core()
-        self.finder = Finder(Scope(root, packages), self.core)
+        scope = Scope(config.rootpath, config.getini("frayed_packages"))
+        self.finder = Finder(scope, self.core, config)
         self.too_early = self.finder.imported_too_early()
         self.patches = sync.install()
         runtime.activate(self.core)
@@ -91,6 +91,7 @@ class Session:
             output["frayed"] = {
                 "races": self.report.export(),
                 "analysed": sorted(self.finder.analysed),
+                "skipped": sorted(self.finder.skipped),
                 "too_early": self.too_early,
                 "faults": runtime.faults(),
             }
@@ -104,6 +105,7 @@ class Session:
             return
         self.report.merge(output["races"])
         self.finder.analysed.update(output["analysed"])
+        self.finder.skipped.update(output["skipped"])
         self.too_early = sorted({*self.too_early, *output["too_early"]})
         self.faults += output["faults"]
 
@@ -119,6 +121,12 @@ class Session:
                 write(line)
         races, modules = len(seen), len(self.finder.analysed)
         write(f"{races} race(s) found, {modules} module(s) analysed")
+        if skipped := ", ".join(sorted(self.finder.skipped)):
+            write(
+                "Test files skipped, because this version of pytest has changed its"
+                f" assert rewriter: {skipped}",
+                yellow=True,
+            )
         if self.too_early:
             write(f"Not analysed, imported too early: {', '.join(self.too_early)}")
         if faults := [*runtime.faults(), *self.faults]:

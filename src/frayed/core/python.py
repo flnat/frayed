@@ -41,7 +41,7 @@ from _thread import _count, _local
 from collections import deque
 from collections.abc import Callable, Hashable, Iterator, Mapping
 from functools import partial
-from types import FrameType
+from types import CellType, FrameType
 from typing import cast
 
 from frayed.core import events
@@ -867,8 +867,7 @@ class PythonCore:
         key: Key,
         races: deque[Race],
     ) -> None:
-        named = owner if isinstance(owner, type) else type(owner)
-        name = type.__dict__["__qualname__"].__get__(named)
+        name = _owner_name(owner, key)
         for s, other, split in found:
             races.append(Race(s.kind, s.start.site, s.end, other, split, name, key))
 
@@ -961,6 +960,22 @@ def _never_free(*kept: object) -> None:
 
     for each in kept:
         ctypes.pythonapi.Py_IncRef(ctypes.py_object(each))
+
+
+def _owner_name(owner: object, key: Key) -> str:
+    """Name the owner of a location for a report, without running user code."""
+    # A closure variable lives in a cell. No class can be called `nonlocal`.
+    if type(owner) is CellType:
+        return "nonlocal"
+    # A plain dict with a plain name as key holds a module's variables: the keys of its
+    # items are tuples.
+    if type(owner) is dict and type(key) is str:
+        module = owner.get("__name__")
+        if type(module) is str:
+            return module
+    named = owner if isinstance(owner, type) else type(owner)
+    qualname: str = type.__dict__["__qualname__"].__get__(named)
+    return qualname
 
 
 def _can_undo(sequence: _Sequence, effect: Effect) -> bool:

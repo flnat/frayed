@@ -20,6 +20,8 @@ frayed: read-modify-write race on Counter.count
 No lock or hand-off puts these in order.
 ```
 
+The first line names what is shared: `Counter.count` is an attribute, `app.count` is a global variable of the module `app`, and `nonlocal count` is a variable of an enclosing function.
+
 It does not say that the write landed there during this run. It says that nothing prevents it.
 
 A single write such as `self.done = True` is not reported by itself, because Python already keeps single reads and writes intact.
@@ -73,7 +75,7 @@ frayed also accepts an order that comes from `Thread.start`, `Thread.join`, or h
 | `--frayed` | Look for races. Without it, frayed does nothing. |
 | `--frayed-report=warn` | List races at the end instead of failing the tests. |
 
-frayed analyses the modules under pytest's root directory, except virtual environments. To choose the packages yourself, name them in your pytest configuration:
+frayed analyses the modules under pytest's root directory, except virtual environments. That includes your test files and `conftest.py` files. To choose the packages yourself, name them in your pytest configuration. Test files outside those packages are then left out too:
 
 ```toml
 [tool.pytest.ini_options]
@@ -86,10 +88,15 @@ To accept a race, add a comment to one of the lines in the report:
 self.hits += 1  # frayed: ignore
 ```
 
+## Test files
+
+In test files, frayed works together with pytest's assert rewriter, so the messages of failed asserts stay as they are. That rewriter is a private part of pytest. If a new version of pytest changes it, frayed leaves your test files out, runs them as usual, and lists them at the end of the run.
+
+Whatever else frayed can't analyse, such as a single `assert` that it can't find again in pytest's result, is counted at the end of the run as making the analysis incomplete.
+
 ## What frayed can't see yet
 
-- **Test files.** Only modules that your tests import are analysed.
-- **Global and `nonlocal` variables**, such as `global count; count += 1`. A dict in a global variable is tracked.
+- **Globals that a module assigns while it is imported.** The module's own top-level code is not reported for them, also if it has started a thread that uses them.
 - **Lists, sets and other containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked.
 - **A dict that changes during iteration.**
 - **Checks in another function**, such as `if self.has(key): ...`.

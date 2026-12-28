@@ -1,0 +1,325 @@
+"""Races on global and `nonlocal` variables are reported, written in a test file."""
+
+from textwrap import dedent, indent
+
+import pytest
+
+from tests.conftest import Run
+
+RUNS = 30
+
+# Both define `hit`, which runs `body` on a variable that starts out as `start`.
+HOLDERS = {
+    "global": """\
+x = {start}
+
+def make_hit():
+    global x
+    x = {start}
+
+    def hit():
+        global x
+{body}
+
+    return hit
+""",
+    "nonlocal": """\
+def make_hit():
+    x = {start}
+
+    def hit():
+        nonlocal x
+{body}
+
+    return hit
+""",
+}
+NAMES = {"global": "test_app.x", "nonlocal": "nonlocal x"}
+
+UPDATES = {
+    "augmented": "x += 1",
+    "plain": "x = x + 1",
+    "local": "v = x\nx = v + 1",
+    "walrus": "(x := x + 1)",
+}
+
+# Each sets `x` only if there is nothing yet.
+CHECKS = {
+    "is None": "if x is None:\n    x = make()",
+    "truth": "if not x:\n    x = make()",
+    "early return": "if x:\n    return x\nx = make()",
+    "walrus": "if (v := x) is None:\n    x = make()",
+    "local": "v = x\nif v is None:\n    x = make()",
+    "walrus write": "if x is None:\n    (x := make())",
+    "import": "if x is None:\n    import math as x",
+    "from import": "if x is None:\n    from math import pi as x",
+    "def": "if x is None:\n    def x():\n        pass",
+    "class": "if x is None:\n    class x:\n        pass",
+    "for": "if x is None:\n    for x in [make()]:\n        pass",
+    "with": "if x is None:\n    with contextlib.nullcontext(1) as x:\n        pass",
+    "unpacking": "if x is None:\n    x, _ = make(), 1",
+    "match": "if x is None:\n    match make():\n        case x:\n            pass",
+}
+
+LOCK = "lock = threading.Lock()\nmake = object\nimport contextlib\n"
+
+
+def program(holder: str, body: str, start: str, *, locked: bool) -> str:
+    if locked:
+        body = "with lock:\n" + indent(body, "    ")
+    code = HOLDERS[holder].format(start=start, body=indent(body, " " * 8))
+    return f"""{LOCK}
+{code}
+@pytest.mark.parametrize("run", range({RUNS}))
+def test_variable(run):
+    hit = make_hit()
+    together(hit, hit)
+"""
+
+
+@pytest.mark.parametrize("update", UPDATES.values(), ids=UPDATES.keys())
+@pytest.mark.parametrize("holder", HOLDERS)
+def test_unlocked_update_is_reported(run: Run, holder: str, update: str) -> None:
+    result = run("", program(holder, update, "0", locked=False))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        [f"frayed: read-modify-write race on {NAMES[holder]}", "*1 race(s) found*"]
+    )
+
+
+@pytest.mark.parametrize("update", UPDATES.values(), ids=UPDATES.keys())
+@pytest.mark.parametrize("holder", HOLDERS)
+def test_locked_update_is_quiet(run: Run, holder: str, update: str) -> None:
+    result = run("", program(holder, update, "0", locked=True))
+    result.assert_outcomes(passed=RUNS)
+    result.stdout.fnmatch_lines(["*0 race(s) found*"])
+
+
+@pytest.mark.parametrize("check", CHECKS.values(), ids=CHECKS.keys())
+@pytest.mark.parametrize("holder", HOLDERS)
+def test_unlocked_check_is_reported(run: Run, holder: str, check: str) -> None:
+    result = run("", program(holder, check, "None", locked=False))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        [f"frayed: check-then-act race on {NAMES[holder]}", "*1 race(s) found*"]
+    )
+
+
+@pytest.mark.parametrize("check", CHECKS.values(), ids=CHECKS.keys())
+@pytest.mark.parametrize("holder", HOLDERS)
+def test_locked_check_is_quiet(run: Run, holder: str, check: str) -> None:
+    result = run("", program(holder, check, "None", locked=True))
+    result.assert_outcomes(passed=RUNS)
+    result.stdout.fnmatch_lines(["*0 race(s) found*"])
+
+
+def repeated(code: str, body: str) -> str:
+    return f"""{LOCK}
+{dedent(code)}
+@pytest.mark.parametrize("run", range({RUNS}))
+def test_variable(run):
+{indent(dedent(body), "    ")}
+"""
+
+
+QUIET = {
+    "each call has its own variable": (
+        """
+        def counter():
+            n = 0
+
+            def hit():
+                nonlocal n
+                n += 1
+
+            return hit
+        """,
+        "together(counter(), counter())",
+    ),
+    "a parameter with the name of a nonlocal": (
+        """
+        def outer():
+            n = 0
+
+            def change():
+                nonlocal n
+                n = 1
+
+            def add(n):
+                n += 1
+                return n
+
+            return add
+        """,
+        "add = outer()\ntogether(lambda: add(1), lambda: add(2))",
+    ),
+    "a local of the same name as a global": (
+        """
+        n = 0
+
+        def reset():
+            global n
+            n = 0
+
+        def hit():
+            n = 1
+            n += 1
+        """,
+        "together(hit, hit)",
+    ),
+    "names in a class body and a comprehension": (
+        """
+        def hit():
+            n = 0
+
+            def change():
+                nonlocal n
+                n = 1
+
+            class Box:
+                n = 0
+                n += 1
+
+            [n for n in range(3)]
+        """,
+        "together(hit, hit)",
+    ),
+    "a variable made before the function that shares it": (
+        # `n = 0` happens before anything else can have `n`, like a write to `self`
+        # in `__init__`. Nothing orders the two threads: the lists aren't tracked.
+        """
+        def make():
+            n = 0
+
+            def hit():
+                nonlocal n
+                with lock:
+                    n += 1
+
+            return hit
+        """,
+        """
+        published, done = [], []
+
+        def first():
+            published.append(make())
+            while not done:
+                time.sleep(0.001)
+            published[0]()
+
+        def second():
+            while not published:
+                time.sleep(0.001)
+            published[0]()
+            done.append(1)
+
+        together(first, second)
+        """,
+    ),
+}
+
+
+@pytest.mark.parametrize("code, body", QUIET.values(), ids=QUIET.keys())
+def test_what_is_not_shared_is_quiet(run: Run, code: str, body: str) -> None:
+    result = run("", repeated(code, body))
+    result.assert_outcomes(passed=RUNS)
+    result.stdout.fnmatch_lines(["*0 race(s) found*"])
+
+
+def test_one_call_shared_by_two_threads_is_reported(run: Run) -> None:
+    code, _ = QUIET["each call has its own variable"]
+    body = "hit = counter()\ntogether(hit, hit)"
+    run("", repeated(code, body)).assert_outcomes(failed=RUNS)
+
+
+def test_write_in_a_loop_with_the_function_is_reported(run: Run) -> None:
+    # In the second pass, `n = 0` runs while the thread from the first pass may, too.
+    body = """
+    n = 0
+    for attempt in range(2):
+        n = 0
+        if attempt == 0:
+
+            def work():
+                nonlocal n
+                n += 1
+
+            thread = threading.Thread(target=work)
+            thread.start()
+    thread.join()
+    """
+    result = run("", repeated("", body))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        ["frayed: read-modify-write race on nonlocal n", "*n += 1", "*n = 0"]
+    )
+
+
+def test_import_time_values_do_not_interrupt(
+    run: Run, pytester: pytest.Pytester
+) -> None:
+    # The import lock orders `count = 0` before every use, and frayed can't see it.
+    pytester.makepyfile(
+        lazy="""
+        import threading
+
+        lock = threading.Lock()
+        count = 0
+
+        def hit():
+            global count
+            with lock:
+                count += 1
+        """
+    )
+    body = """
+    import sys
+
+    sys.modules.pop("lazy", None)
+    imported, done = [], []
+
+    def first():
+        import lazy
+
+        imported.append(lazy)
+        while not done:
+            time.sleep(0.001)
+        lazy.hit()
+
+    def second():
+        while not imported:
+            time.sleep(0.001)
+        imported[0].hit()
+        done.append(1)
+
+    together(first, second)
+    """
+    run("", repeated("", body)).assert_outcomes(passed=RUNS)
+
+
+APP = """
+cache = None
+
+def get():
+    global cache
+    if cache is None:
+        cache = object()
+    return cache
+"""
+
+
+def test_module_attribute_is_the_global_variable(run: Run) -> None:
+    test = """
+    def reset():
+        app.cache = None
+
+    @pytest.mark.parametrize("run", range(30))
+    def test_reset(run):
+        app.cache = None
+        together(app.get, reset)
+    """
+    result = run(APP, test)
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        ["frayed: check-then-act race on app.cache", "*1 race(s) found*"]
+    )

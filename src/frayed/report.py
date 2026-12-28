@@ -26,6 +26,8 @@ def _name(race: Race) -> str:
         # Never the object's own `repr`, which could run user code.
         key = ", ".join(map(repr, race.key))
         return f"{race.owner}[{key if len(key) <= 60 else key[:57] + '...'}]"
+    if race.owner == "nonlocal":
+        return f"nonlocal {race.key}"
     return f"{race.owner}.{race.key}"
 
 
