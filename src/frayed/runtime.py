@@ -11,7 +11,7 @@ from collections.abc import Callable
 from types import MemberDescriptorType, MethodDescriptorType, WrapperDescriptorType
 from typing import Any
 
-from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key
+from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key, Weak
 
 _core: Core | None = None
 _faults: list[str] = []
@@ -169,20 +169,16 @@ class _Identity:
 
     __slots__ = ("_address", "_get", "_type")
 
-    def __init__(self, key: object) -> None:
+    def __init__(self, key: object, get: Callable[[], object]) -> None:
         self._address = id(key)
         self._type = type(key).__name__
-        self._get: Callable[[], object]
-        try:
-            self._get = weakref.ref(key)
-        except TypeError:
-            self._get = lambda: key
+        self._get = get
 
     def __hash__(self) -> int:
         return self._address
 
     def __eq__(self, other: object) -> bool:
-        if type(other) is not _Identity or self._address != other._address:
+        if not isinstance(other, _Identity) or self._address != other._address:
             return False
         key = self._get()
         return key is not None and key is other._get()
@@ -191,12 +187,19 @@ class _Identity:
         return f"<{self._type}>"
 
 
+class _WeakIdentity(_Identity, Weak):
+    __slots__ = ()
+
+
 def _by_value(key: object) -> Key:
     if type(key) in _BY_VALUE:
         return key
     if type(key) is tuple:
         return tuple([_by_value(part) for part in key])
-    return _Identity(key)
+    try:
+        return _WeakIdentity(key, weakref.ref(key))
+    except TypeError:
+        return _Identity(key, lambda: key)
 
 
 def _is_builtin(owner: object, method: str) -> bool:

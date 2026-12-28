@@ -307,6 +307,77 @@ def test_a_lock_that_was_used_as_a_signal_counts_as_held(run_in_time: Run) -> No
     run_in_time(app, test).assert_outcomes(passed=2)
 
 
+def test_dead_dicts_with_objects_for_keys_do_not_end_the_tracking(
+    run_in_time: Run,
+) -> None:
+    app = """
+    from enum import Enum
+    class Field(Enum):
+        NAME = 1
+        PRICE = 2
+        COUNT = 3
+        PLACE = 4
+    def tidy(event):
+        if Field.NAME in event:
+            event[Field.NAME] = event[Field.NAME].strip()
+        if Field.PLACE in event:
+            event[Field.PLACE] = event[Field.PLACE].strip()
+        if Field.PRICE in event:
+            event[Field.PRICE] += 1
+        if Field.COUNT in event:
+            event[Field.COUNT] += 1
+    def reserve(stock):
+        stock["a"] -= 1
+    """
+    test = """
+    def test_events():
+        def feed():
+            for _ in range(6000):
+                event = {field: "a " for field in app.Field}
+                event[app.Field.PRICE] = event[app.Field.COUNT] = 1
+                app.tidy(event)
+        together(feed)
+        stock = {"a": 100}
+        together(lambda: app.reserve(stock), lambda: app.reserve(stock))
+    """
+    run_in_time(app, test).assert_outcomes(failed=1)
+
+
+def test_a_key_that_frayed_keeps_alive_is_not_freed_inside_an_event(
+    run_in_time: Run,
+) -> None:
+    app = """
+    import threading
+    LOCK = threading.Lock()
+    class Key:
+        __slots__ = ()  # no weak references, so frayed keeps it alive
+        def __del__(self):
+            with LOCK:
+                pass
+    def one():
+        seen = {}
+        key = Key()
+        if key not in seen:
+            seen[key] = 1
+        del seen[key]  # only frayed holds the key from here on
+    def busy():
+        with LOCK:
+            for _ in range(10):
+                seen = {}
+                if 1 not in seen:
+                    seen[1] = 1
+    """
+    test = """
+    def test_keys():
+        def work():
+            for _ in range(2000):
+                app.one()
+                app.busy()
+        together(work)
+    """
+    run_in_time(app, test).assert_outcomes(passed=1)
+
+
 def test_timeout_in_the_middle_of_tracked_code_does_not_hang(run_in_time: Run) -> None:
     # What pytest-timeout does with its signal method.
     app = """

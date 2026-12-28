@@ -13,6 +13,16 @@ type Key = Hashable
 ALL_ITEMS: Key = ()
 
 
+class Weak:
+    """Marks a part of a key that refers to an object without keeping it alive.
+
+    A core lets go of such a part whenever it likes. Any other part that is no plain
+    value may hold the last reference to an object, and freeing it runs user code.
+    """
+
+    __slots__ = ()
+
+
 class SequenceKind(Enum):
     READ_MODIFY_WRITE = "read-modify-write"
     CHECK_THEN_ACT = "check-then-act"

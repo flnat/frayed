@@ -929,7 +929,7 @@ def _holds_objects(key: Key) -> bool:
     """Whether freeing `key` can free an object of the program."""
     if type(key) is tuple:
         return any(map(_holds_objects, key))
-    return type(key) not in _VALUES
+    return type(key) not in _VALUES and not issubclass(type(key), events.Weak)
 
 
 def _never_free(*kept: object) -> None:
