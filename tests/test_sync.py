@@ -1378,11 +1378,11 @@ def test_what_a_signal_handler_raises_comes_out_of_a_patch(
         received = PythonCore.on_receive
         builtins.alarm = False
 
-        def interrupted(self, channel):
+        def interrupted(self, channel, start=False):
             if builtins.alarm:
                 builtins.alarm = False
                 signal.raise_signal(signal.SIGINT)
-            received(self, channel)
+            received(self, channel, start)
 
         PythonCore.on_receive = interrupted
         """

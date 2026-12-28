@@ -143,13 +143,13 @@ def test_scenario(run):
 
 def assert_quiet(output: str) -> None:
     assert f"{RUNS} passed" in output, output
-    assert "0 race(s) found, 1 module(s) analysed" in output, output
+    assert "0 race(s) found, 2 module(s) analysed" in output, output
     assert "incomplete" not in output, output
 
 
 def assert_reported(output: str) -> None:
     assert f"{RUNS} failed" in output, output
-    assert "1 race(s) found, 1 module(s) analysed" in output, output
+    assert "1 race(s) found, 2 module(s) analysed" in output, output
     assert "incomplete" not in output, output
 
 

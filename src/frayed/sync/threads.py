@@ -6,7 +6,7 @@ A thread's clocks are on the condition of the event that says it has started.
 import threading
 from typing import Any
 
-from frayed.sync import Patches, receive, send
+from frayed.sync import Patches, receive, send, take_over
 
 STARTED = "started"
 FINISHED = "finished"
@@ -24,8 +24,7 @@ def install(patches: Patches) -> None:
         start(self)
 
     def tracked_bootstrap(self: Any) -> None:
-        # The one event with which a new thread takes over from its starter
-        receive(self._started._cond, STARTED, start=True)
+        take_over(self._started._cond, STARTED)
         try:
             bootstrap(self)
         finally:

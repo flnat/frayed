@@ -149,10 +149,19 @@ def send(holder: Any, name: str) -> Channel | None:
     return channel
 
 
-def receive(holder: Any, name: str, start: bool = False) -> None:
-    """Call after the real hand-off. For `start`, see `Core.on_receive`."""
+def receive(holder: Any, name: str) -> None:
+    """Call after the real hand-off."""
     if runtime.active():
-        runtime.received(channel_of(holder, name), start)
+        runtime.received(channel_of(holder, name))
+
+
+def take_over(holder: Any, name: str) -> None:
+    """`receive` for the one event with which a new thread takes over from its starter.
+
+    See `Core.on_receive`.
+    """
+    if runtime.active():
+        runtime.received(channel_of(holder, name), start=True)
 
 
 class Patches:
