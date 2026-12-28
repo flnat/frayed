@@ -8,7 +8,7 @@ invariants: [INV-3]
 sources:
   - _bmad-output/initiative-frayed/initiative-frayed.md
   - _bmad-output/experiment-existing-race-detectors/experiment-existing-race-detectors.md
-refined: false
+refined: true
 risk: medium
 ---
 
@@ -26,11 +26,35 @@ frayed's developers see, with one command, how many of 18 real bugs the current 
 
 | ID | Measure | Baseline | Passable | Good | Excellent | How Measured | Owning Stories |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| OKR-1 | Real, already-fixed bugs caught, out of 18: reported before the fix, silent after it | 0 | 9 | 12 | 15 | Benchmark run on every release | not sliced |
+| OKR-1 | Real, already-fixed bugs caught, out of 18: reported before the fix, silent after it | 0 | 9 | 12 | 15 | Benchmark run on every release | S2 |
 
 ## Invariants
 
 - **INV-3 — Evidence:** Every report shall name the file and line of the sequence and of the access that can interrupt it.
+
+## Requirements
+
+"The experiment" is the plan under References. Its rules for choosing and scoring bugs apply here, with frayed in place of the two tools.
+
+- **E02-REQ-01 — Selection:** The benchmark shall hold the first 18 merged public fixes, in the experiment's search order, that meet every one of its selection rules, with at most two per project.
+- **E02-REQ-02 — Entry:** Each entry shall name the fix, the commit before it, the commit after it, the functions the fix changed or added, and the test that runs the faulty code from at least two threads.
+- **E02-REQ-03 — Both versions run:** Each entry's test shall run to completion on free-threaded 3.14 on both commits, in a container without credentials and without network access.
+- **E02-REQ-04 — Search log:** The benchmark shall list every candidate checked, in order, with the rule that excluded it or the word "qualifies".
+- **E02-REQ-05 — Frozen list:** The bug list shall be committed before frayed runs on any of its entries.
+- **E02-REQ-06 — Search limit:** IF 60 candidates are checked and fewer than 15 qualify, THEN the search shall stop and report how many qualify.
+- **E02-REQ-07 — One command:** WHEN a developer runs the benchmark command, the benchmark shall run every entry five times on each commit and print the score.
+- **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function and no run after the fix does.
+- **E02-REQ-09 — Setup check:** IF frayed does not report an unlocked counter, or reports a locked one, THEN the benchmark shall stop without a score.
+- **E02-REQ-10 — Cause of a miss:** WHEN a bug is not caught, the benchmark shall record one cause from the experiment's table: gap, noise or blind spot.
+- **E02-REQ-11 (OKR-1) — Recorded score:** WHEN a run ends, the benchmark shall write the score, the frayed version and the verdict for each bug to a file.
+- **E02-REQ-12 — Stuck run:** IF a single run takes longer than 10 minutes, THEN the benchmark shall stop it and count it as a run without a report.
+
+## Story Coverage Matrix
+
+| Story | Chunky Vertical Slice | Requirements Covered | Binding Invariants | OKRs Moved |
+| --- | --- | --- | --- | --- |
+| **S1** | A frozen list of real bugs that run in a container | E02-REQ-01 to E02-REQ-06 | none | none |
+| **S2** | One command that scores frayed on them | E02-REQ-07 to E02-REQ-12 | INV-3 | OKR-1 |
 
 ## Done when
 
@@ -50,5 +74,8 @@ frayed's developers see, with one command, how many of 18 real bugs the current 
 
 ## Notes
 
+- Decision: 2026-12-28 — The orchestrator refined and sliced this epic under the user's delegation. The user has not reviewed the wording yet.
+- Decision: 2026-12-28 — Two stories instead of one, so that the list is frozen before anything can score it. The user looks at the list between the two.
+- Decision: 2026-12-28 — No epic PRD or design. The experiment already settles selection, scoring and limits.
 - Decision: 2026-12-27 — Collecting the bugs needs no working frayed, so it can run alongside E01. Only the scoring waits.
 - Open question: if fewer than 15 bugs qualify after 60 candidates, is a smaller benchmark enough? The experiment would have stopped there.

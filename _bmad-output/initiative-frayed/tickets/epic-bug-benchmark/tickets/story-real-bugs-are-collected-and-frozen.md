@@ -1,0 +1,60 @@
+---
+id: 1
+type: story
+title: "Real bugs are collected and frozen"
+parent: epic-bug-benchmark
+covers: [E02-REQ-01, E02-REQ-02, E02-REQ-03, E02-REQ-04, E02-REQ-05, E02-REQ-06]
+okrs: []
+invariants: []
+context: [_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md]
+after: []
+refined: true
+hitl: false
+risk: medium
+---
+
+# Real bugs are collected and frozen
+
+## Description
+
+frayed needs an honest measure of how many real bugs it catches. This story builds the list it is measured against: 18 thread-safety bugs that other projects have already fixed, each with the version before the fix, the version after it, and a test that runs the faulty code from several threads.
+
+- **The trap:** a list chosen with frayed in mind would flatter it. The order of the search is therefore fixed in advance, every rejected candidate is logged with its reason, and frayed never runs on a candidate before the list is committed.
+- **The danger:** this runs unfamiliar code. It runs only in a container, without credentials, without the home folder, and without network while a test runs.
+
+## Requirements
+
+- **E02-REQ-01 — Selection:** The benchmark shall hold the first 18 merged public fixes, in the experiment's search order, that meet every one of its selection rules, with at most two per project.
+- **E02-REQ-02 — Entry:** Each entry shall name the fix, the commit before it, the commit after it, the functions the fix changed or added, and the test that runs the faulty code from at least two threads.
+- **E02-REQ-03 — Both versions run:** Each entry's test shall run to completion on free-threaded 3.14 on both commits, in a container without credentials and without network access.
+- **E02-REQ-04 — Search log:** The benchmark shall list every candidate checked, in order, with the rule that excluded it or the word "qualifies".
+- **E02-REQ-05 — Frozen list:** The bug list shall be committed before frayed runs on any of its entries.
+- **E02-REQ-06 — Search limit:** IF 60 candidates are checked and fewer than 15 qualify, THEN the search shall stop and report how many qualify.
+
+## Invariants & Boundaries
+
+- Must not change: anything under `src/`, and frayed's own test run. The benchmark is not part of the published package.
+- Must not contain: source code copied from the listed projects. Entries point at public commits; a test written for an entry is our own.
+
+## Verification
+
+| Case / ID | Input / Condition | Expected Observable Output | Check Method |
+| --- | --- | --- | --- |
+| E02-REQ-01 | The search log, read top to bottom | The first 18 that qualify are the list; no project appears more than twice | Automated check of the list against the log |
+| E02-REQ-02 | Any entry | Both commits exist in the public repository, the second contains the fix, and the named functions are in its diff | Automated check |
+| E02-REQ-03 | Every entry, both commits, network off | Each test finishes, and at least two threads ran a changed function | Container run |
+| E02-REQ-04 | A candidate that was rejected | Its row names one rule and says what was seen | Reading 5 rows against the linked fixes |
+| E02-REQ-05 | The commit that adds the list | No earlier commit or result mentions a frayed run on an entry | Git history |
+| E02-REQ-06 | Fewer than 15 qualify after 60 | The story ends as blocked with the count | Only if it happens |
+
+Verify: one command runs any listed bug's test on both commits in a container without network.
+
+## References
+
+- parent — _bmad-output/initiative-frayed/tickets/epic-bug-benchmark/epic-bug-benchmark.md, section Requirements
+- experiment — _bmad-output/experiment-existing-race-detectors/experiment-existing-race-detectors.md, sections Test and Guardrails (local file, not in the repository)
+- architecture — _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md, section Structural seed and operations
+
+## Notes
+
+- Open question: if fewer than 15 bugs qualify, is a smaller benchmark enough? The user decides, and only if it happens.
