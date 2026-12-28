@@ -71,7 +71,7 @@ id = 7
 type = "bug"
 title = "Some races are hidden, and some harmless code is reported"
 description = "Every race that frayed counts is shown with its places, and the remaining false alarms from the review are gone."
-verify = "The programs of findings F15 to F18, F20 to F24, F26, F30 and F31 in the review give the expected output, and each rule in F32 has a test. C12 and C13 in the review of the detector show F16 and F18 again."
+verify = "The programs of findings F15 to F18, F20 to F24, F26, F30 and F31 in the review give the expected output, and each rule in F32 has a test. C12 in the review of the detector shows F16 again. F18 is fixed with story 3. F23 also covers a check followed by -= on a global or nonlocal variable, without any lock."
 context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-rewriter.md", "_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md", "_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
 after = [4, 6]
 hitl = false
