@@ -152,8 +152,9 @@ def _install_callbacks(patches: Patches, future_class: Any) -> None:
         with self._condition:
             ended = self._state in _ENDED
             if not ended:
-                self._done_callbacks.append(partial(callback, added))
-                add_done_callback(self, fn)
+                # Both in one step. The original would take the condition again, which
+                # not every lock allows.
+                self._done_callbacks += [partial(callback, added), fn]
         if ended:
             _observe(self)
             add_done_callback(self, fn)
@@ -238,15 +239,33 @@ def _install_process_submission(patches: Patches) -> None:
     ) -> None:
         __tracebackhide__ = True
         if cancel_futures:
-            try:
-                # The pool's thread cancels what has not started, for this one.
-                for item in list((self._pending_work_items or {}).values()):
-                    send(item.future._condition, CONDITION)
-            except Exception:
-                runtime.record_fault()
+            # The pool's thread cancels what has not started, for this one. A task that
+            # has started goes on, and its end says nothing about this thread.
+            _send_to_tasks(self, but=_base.RUNNING)
         shutdown(self, wait, cancel_futures=cancel_futures)
 
+    force = executor._force_shutdown
+
+    # `terminate_workers` and `kill_workers` also end what has started.
+    @wraps(force)
+    def tracked_force(self: Any, operation: str) -> None:
+        __tracebackhide__ = True
+        _send_to_tasks(self)
+        force(self, operation)
+
     patches.set(executor, "shutdown", tracked_shutdown)
+    patches.set(executor, "_force_shutdown", tracked_force)
+
+
+def _send_to_tasks(pool: Any, but: str | None = None) -> None:
+    """Hand over to everyone who asks how one of the tasks that `pool` still has
+    ended, leaving out those in state `but`."""
+    try:
+        for item in list((pool._pending_work_items or {}).values()):
+            if item.future._state != but:
+                send(item.future._condition, CONDITION)
+    except Exception:
+        runtime.record_fault()
 
 
 def install(patches: Patches) -> None:

@@ -38,6 +38,8 @@ BARRIER = "barrier"
 _FUTURE = _base.Future.__init__.__code__
 # Marks the condition of a task of a process pool
 PROCESS_TASK = "process_task"
+# What a call goes through on its way from who ends a future to `notify`
+_ENDS_A_FUTURE = (__name__, "frayed.sync.futures", "threading", _base.__name__)
 
 
 def _skip_internal(
@@ -66,9 +68,15 @@ def _told_by_the_pool(condition: object) -> bool:
     The thread that does has heard from everybody who uses the pool, and hands nothing
     of that on. What the task comes after was sent when it was submitted.
     """
-    return has_clock(condition, PROCESS_TASK) and isinstance(
+    if not has_clock(condition, PROCESS_TASK) or not isinstance(
         threading.current_thread(), process._ExecutorManagerThread
-    )
+    ):
+        return False
+    # A done callback of the program runs in that thread too, and can cancel tasks.
+    caller = sys._getframe(1)
+    while caller.f_back and caller.f_globals.get("__name__") in _ENDS_A_FUTURE:
+        caller = caller.f_back
+    return caller.f_globals.get("__name__") == process.__name__
 
 
 class _Answer:

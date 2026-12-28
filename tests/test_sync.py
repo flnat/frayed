@@ -1255,6 +1255,115 @@ def test_a_process_task_comes_after_its_submission(run: Run) -> None:
     run(SHARED, test).assert_outcomes(passed=6)
 
 
+# The thread of a process pool runs the done callbacks of the program as well. What one
+# of those cancels, it cancels for itself.
+def test_a_done_callback_hands_over_the_tasks_it_cancels(run: Run) -> None:
+    app = """
+    class Group:
+        '''Cancels the other tasks once one is done, as a batch runner does.'''
+
+        failed = 0
+
+        def __init__(self):
+            self.others = []
+
+        def note(self):
+            self.failed += 1
+
+        def cancel_others(self):
+            for other in self.others:
+                other.cancel()
+
+        def note_and_cancel(self, future):
+            self.note()
+            self.cancel_others()
+
+        def cancel_and_note(self, future):
+            self.cancel_others()
+            self.note()
+    """
+    test = """
+    import time
+    from concurrent import futures
+
+    def run_batch(done):
+        group = app.Group()
+        with futures.ProcessPoolExecutor(1) as pool:
+            first = pool.submit(time.sleep, 0.5)  # still runs when `done` is added
+            group.others = [pool.submit(time.sleep, 0.01) for _ in range(6)][-1:]
+            first.add_done_callback(done(group))
+            with pytest.raises(futures.CancelledError):
+                group.others[0].result()
+            group.note()
+
+    def test_correct():
+        run_batch(lambda group: group.note_and_cancel)
+
+    def test_racy():
+        run_batch(lambda group: group.cancel_and_note)
+    """
+    result = run(app, test, "-rf")
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(
+        ["*race on Group.failed*", "FAILED test_app.py::test_racy*"]
+    )
+
+
+# A shutdown ends what it cancels, and nothing that has started. `terminate_workers` and
+# `kill_workers` end that too.
+def test_a_shutdown_of_a_process_pool_hands_over_what_it_ends(run: Run) -> None:
+    test = """
+    import time
+    from concurrent import futures
+
+    def stop(seconds, how, outcome):
+        counter = app.Counter()
+        pool = futures.ProcessPoolExecutor(1)
+        # With one worker, the last one has not started when the first one has.
+        tasks = [pool.submit(time.sleep, seconds) for _ in range(6)]
+        while not tasks[0].running():
+            time.sleep(0.01)
+        def first():
+            counter.hit()
+            how(pool)
+        def second():
+            outcome(tasks)
+            counter.hit()
+        together(second, first)
+
+    def test_cancelling_leaves_what_runs():
+        stop(
+            0.1,
+            lambda pool: pool.shutdown(wait=False, cancel_futures=True),
+            lambda tasks: tasks[0].result(),
+        )
+
+    def test_a_plain_shutdown_cancels_nothing():
+        stop(
+            0.1,
+            lambda pool: pool.shutdown(wait=False),
+            lambda tasks: tasks[-1].result(),
+        )
+
+    @pytest.mark.parametrize("end", ["kill_workers", "terminate_workers"])
+    def test_ending_the_workers(end):
+        def broken(tasks):
+            with pytest.raises(futures.BrokenExecutor):
+                tasks[0].result()
+
+        stop(30, lambda pool: getattr(pool, end)(), broken)
+    """
+    result = run(SHARED, test, "-rf")
+    result.assert_outcomes(passed=2, failed=2)
+    result.stdout.fnmatch_lines(
+        [
+            "*race on Counter.n*",
+            "FAILED test_app.py::test_cancelling_leaves_what_runs*",
+            "FAILED test_app.py::test_a_plain_shutdown_cancels_nothing*",
+        ]
+    )
+
+
 # A signal handler can run while frayed is at work in a patch, as when a test times out.
 # What it raises has to arrive.
 def test_what_a_signal_handler_raises_comes_out_of_a_patch(
@@ -1473,6 +1582,31 @@ def test_whoever_sees_a_future_end_receives_it(run: Run) -> None:
     result = run(RULES, test)
     assert result.ret == 0
     assert not result.parseoutcomes().get("failed")
+
+
+# `_condition` is private, but a future with a lock that can be taken only once works
+# without frayed.
+def test_a_callback_can_be_added_whatever_lock_the_future_has(run: Run) -> None:
+    test = """
+    import threading
+    from concurrent import futures
+
+    class Plain(futures.Future):
+        def __init__(self):
+            super().__init__()
+            self._condition = threading.Condition(threading.Lock())
+
+    def test_correct():
+        future, called = Plain(), []
+        add = lambda: future.add_done_callback(called.append)
+        adder = threading.Thread(target=add, daemon=True)
+        adder.start()
+        adder.join(5)
+        assert not adder.is_alive()
+        future.set_result(1)
+        assert called == [future]
+    """
+    run(RULES, test).assert_outcomes(passed=1)
 
 
 def test_notifying_nobody_hands_over_to_whoever_looks_later(run: Run) -> None:
