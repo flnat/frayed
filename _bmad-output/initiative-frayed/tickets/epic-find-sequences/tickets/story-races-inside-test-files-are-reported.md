@@ -50,3 +50,8 @@ Verify: a single test file with a `nonlocal` counter shared by two threads fails
 
 - parent — _bmad-output/initiative-frayed/tickets/epic-find-sequences/epic-find-sequences.md, section Requirements
 - architecture — _bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md (AD-6, AD-9)
+
+## Notes
+
+- Decision: 2026-12-28 — A write of the very object that was just read, as `items += [x]` does on a list, ends its sequence like any other write, but two such writes don't break each other. This holds for variables, attributes and items, and adds a value to `Effect` in the event interface. It replaces a rule of the same day, "such a write loses nothing", which hid real lost updates: with `self.failed |= check()` against `self.failed = True`, plain Python lost the `True` in 31 of 50 runs and frayed was silent (S1 in the second look at this story).
+- Decision: 2026-12-28 — Writes that come from an `import` are not reported (T11 in the review of this story).
