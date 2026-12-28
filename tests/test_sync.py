@@ -266,6 +266,7 @@ def failures():
         with futures.ThreadPoolExecutor(1) as pool:
             task = pool.submit(int, "x")
             log += [outcome(task.result), type(task.exception()).__name__]
+        log.append(outcome(threading.Thread.__new__(threading.Thread).start))
     finally:
         logger.removeHandler(handler)
     return log
@@ -1419,9 +1420,12 @@ def test_what_a_signal_handler_raises_comes_out_of_a_patch(
     def ring(number, frame):
         raise TimeoutError
 
-    @pytest.fixture(autouse=True)
-    def handler():
-        previous = signal.signal(signal.SIGINT, ring)
+    def ring_of_any(*args):
+        raise TimeoutError
+
+    @pytest.fixture(autouse=True, params=[ring, ring_of_any])
+    def handler(request):
+        previous = signal.signal(signal.SIGINT, request.param)
         yield
         signal.signal(signal.SIGINT, previous)
 
@@ -1435,7 +1439,7 @@ def test_what_a_signal_handler_raises_comes_out_of_a_patch(
             call()
         assert not runtime.faults()
     """
-    run(app, test).assert_outcomes(passed=4)
+    run(app, test).assert_outcomes(passed=8)
 
 
 # A hand-off sent after its effect can be seen is received too early now and then.
@@ -1582,6 +1586,66 @@ def test_whoever_sees_a_future_end_receives_it(run: Run) -> None:
     result = run(RULES, test)
     assert result.ret == 0
     assert not result.parseoutcomes().get("failed")
+
+
+def test_a_cancellation_that_is_raised_is_received(run: Run) -> None:
+    test = """
+    import _thread
+    from concurrent import futures
+
+    @pytest.mark.parametrize("ask", ["result", "exception"])
+    def test_correct(ask):
+        counter, future = app.Counter(), futures.Future()
+        cancelled = _thread.allocate_lock()  # unknown to frayed, so it orders nothing
+        cancelled.acquire()
+        def first():
+            counter.hit()
+            assert future.cancel()
+            cancelled.release()
+        def second():
+            cancelled.acquire()
+            with pytest.raises(futures.CancelledError):
+                getattr(future, ask)()
+            counter.hit()
+        together(second, first)
+    """
+    run(RULES, test).assert_outcomes(passed=2)
+
+
+def test_a_callback_that_is_added_as_the_future_ends_is_called(run: Run) -> None:
+    test = """
+    import _thread
+    from concurrent import futures
+
+    def test_correct():
+        counter, future, called = app.Counter(), futures.Future(), []
+        adding = _thread.allocate_lock()  # unknown to frayed
+        adding.acquire()
+
+        class Slow(list):  # holds up the thread that adds, in the middle of that
+            def __iadd__(self, more):
+                adding.release()
+                time.sleep(0.2)
+                return super().__iadd__(more)
+
+        future._done_callbacks = Slow()
+
+        def done(future):
+            counter.hit()
+            called.append(future)
+
+        def first():
+            counter.hit()
+            future.add_done_callback(done)
+
+        def second():
+            adding.acquire()
+            future.set_result(1)
+
+        together(second, first)
+        assert called == [future]
+    """
+    run(RULES, test).assert_outcomes(passed=1)
 
 
 # `_condition` is private, but a future with a lock that can be taken only once works
