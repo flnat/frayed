@@ -37,7 +37,7 @@ The review of the detector adds five more, numbered D1 to D5 here. In that revie
 
 ## Acceptance Criteria
 
-- **BUG-01 — No deadlock:** WHEN a finalizer takes a lock of the program, frayed shall let every program finish that finishes without `--frayed`.
+- **BUG-01 — No deadlock:** WHEN a finalizer takes a lock of the program that its own thread does not hold, frayed shall let every program finish that finishes without `--frayed`.
 - **BUG-02 — No user code under a mutex:** frayed shall run no code of the program while it holds one of its own mutexes, garbage collection included.
 - **BUG-03 — One lock is enough:** WHILE one lock is held for a whole sequence, frayed shall report nothing, whatever objects the function touched in earlier calls.
 - **BUG-04 — Tests are separate:** WHEN a thread outlives a test, frayed shall not compare its accesses with those of an earlier test.
@@ -60,6 +60,7 @@ The review of the detector adds five more, numbered D1 to D5 here. In that revie
 
 ## Notes
 
+- Decision: 2026-12-28 — BUG-01 leaves out a finalizer that waits for a lock of its own thread. This ticket's files can't fix that, so ticket 10 takes it. The guide says until then that such a program can hang.
 - Decision: 2026-12-28 — Objects that frayed kept alive are freed only when a test ends, and above a limit no more are kept (CD1 in the review of the detector). Freeing them in a thread that holds no lock is not enough: the orchestrator found a correct program that still hangs, because another thread waits for that thread.
 - Decision: 2026-12-28 — The core may work without locks of its own, which changes AD-11. Conditions: only operations that CPython documents as atomic, and a stress test in which every race between two threads that arrive at the same moment is found.
 - Decision: 2026-12-28 — The stronger traces moved here from E04, because this ticket rewrites much of the core. The present 35 traces pass on many cores that were broken on purpose.

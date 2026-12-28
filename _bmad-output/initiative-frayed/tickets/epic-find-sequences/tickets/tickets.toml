@@ -1,4 +1,4 @@
-next_id = 10
+next_id = 11
 
 [[entry]]
 id = 1
@@ -98,6 +98,18 @@ title = "The detector misses split locks and slows down over time"
 description = "A split lock is found even inside another lock, and the cost and memory of tracking do not grow with the number of tests, repeated races or short-lived keys."
 verify = "The programs of findings C19 to C26 in the review of the detector report the race or keep a constant cost, and 40,000 short-lived keys in one dict take less than a second."
 context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-detector.md", "_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
+after = [4]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 10
+type = "bug"
+title = "A finalizer that takes a lock can hang under frayed"
+description = "A program whose finalizers take a plain lock finishes under frayed whenever it finishes without it."
+verify = "The pool in the ticket, 40 tests with 600 objects each and normal collection settings, finishes in 30 runs out of 30 on 3.14t and on 3.14 with the GIL."
+context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.md"]
 after = [4]
 hitl = false
 risk = "high"

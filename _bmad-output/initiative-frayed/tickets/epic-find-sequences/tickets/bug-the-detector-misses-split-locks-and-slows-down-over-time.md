@@ -49,6 +49,7 @@ Findings C19 to C26 and C29 in the review of the detector hold a program or numb
 
 ## Notes
 
+- Decision: 2026-12-28 — Ticket 4 makes a tracked `+=` slower: 2,411 to 2,849 ns with one thread, 1,458 to 2,182 ns with four threads on their own objects, 11,047 to 11,269 ns with four threads on one locked counter (the implementer's numbers). This ticket should win that back. Fewer collected objects per event help, and also make the hang of ticket 10 rarer.
 - Decision: 2026-12-28 — BUG-08 includes closure variables: an object in a `nonlocal` variable stays alive after its function has returned, also with one thread (T5 in the review of story 3).
 - Decision: 2026-12-28 — Tests of cost compare a small and a large run, or use a wide limit. A tight time limit would fail on a busy machine.
 - Decision: 2026-12-28 — Ticket 4 rewrites the core, so its result file may already settle some of these.
