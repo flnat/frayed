@@ -7,13 +7,31 @@ clock has reached the step of the access.
 There are two clocks. Locks and hand-offs both advance the `full` clock, only hand-offs
 advance the `handed` clock. The difference shows sequences that are locked piece by
 piece: locks put them in some order, but another thread could still get in between.
+
+The core takes no lock of its own, because almost anything can run in the middle of it:
+a signal handler, a finalizer, or a whole garbage collection. Any of these may raise,
+send events itself, or wait for a lock of the program. So no thread ever waits here.
+Events that arrive while their thread is already in the core are dropped.
+
+What threads share is changed by one operation at a time, in an order that stays usable
+if an exception stops a thread halfway, and loops run over copies. The operations are
+ones that CPython documents as safe without the GIL: `d[k]`, `k in d`, `d.get`, `len`
+and `d.copy` to read a dict; `d[k] = v`, `d.setdefault`, `d.pop` and `d.clear` to change
+it; `set.add` and `in`; appending to and popping from a `deque`. Otherwise attributes
+are only rebound, so that a reader sees either the old value or the new one.
+
+Some objects stay alive only because frayed refers to them. Their finalizers are user
+code, so they are freed in one place, `_free`, and only when a test ends. Freeing them
+sooner, even in a thread that holds no lock, can hang a correct program, because another
+thread may hold a lock and wait for this one.
 """
 
-import itertools
 import sys
 import weakref
-from _thread import _count, _local, allocate_lock
+from _thread import _count, _local
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping
+from functools import partial
 from typing import cast
 
 from frayed.core import events
@@ -27,7 +45,7 @@ from frayed.core.events import (
 )
 
 # Neither is changed once shared, so taking a snapshot is just keeping a reference.
-type Clock = dict[int, int]
+type Clock = dict[object, int]
 # lock -> number of the acquisition
 type Held = dict[_Channel, int]
 
@@ -35,6 +53,11 @@ SHARDS = 64
 # Leftovers of dead objects are removed when a collection has grown to this size, or to
 # twice of what the last cleanup left.
 CLEANUP_SIZE = 64
+# While this many objects wait for their test to end, no more are kept alive. Missing a
+# race is better than keeping ever more of a long test in memory.
+MAX_WAITING = 10_000
+# What `runtime` puts into a key as it is. Anything else in a key refers to an object.
+_VALUES = frozenset({str, bytes, int, float, bool, type(None)})
 
 
 class _Thread:
@@ -48,14 +71,27 @@ class _Thread:
         "handed",
         "held",
         "id",
+        "order",
         "reads",
         "step",
+        "threads",
+        "waiting",
     )
 
-    def __init__(self, id: int, generation: int) -> None:
-        self.id = id
+    def __init__(
+        self,
+        generation: int,
+        threads: dict[object, weakref.ref[_Thread]],
+        waiting: deque[object],
+    ) -> None:
+        # Unique for as long as a clock mentions it, without a counter to share.
+        self.id = object()
+        self.threads = threads
+        self.waiting = waiting
         self.generation = generation
         self.step = 1
+        # Numbers the reads and acquisitions of this thread.
+        self.order = 0
         self.full: Clock = {}
         self.handed: Clock = {}
         self.held: Held = {}
@@ -68,16 +104,21 @@ class _Thread:
         # can run there and send events of its own, which are ignored.
         self.busy = False
 
+    def __del__(self) -> None:
+        # The thread has ended. Its reads can hold the last reference to a key.
+        _keep_back(self.waiting, [key for _, key in self.reads.copy()])
+        self.threads.pop(self.id, None)
+
 
 class _Read:
     __slots__ = ("full", "handed", "held", "order", "site")
 
-    def __init__(self, site: int, thread: _Thread, order: int) -> None:
+    def __init__(self, site: int, thread: _Thread) -> None:
         self.site = site
         self.full = thread.full
         self.handed = thread.handed
         self.held = thread.held
-        self.order = order
+        self.order = thread.order
 
 
 class _Reads:
@@ -90,14 +131,48 @@ class _Reads:
         self.last_write = -1
 
 
+class _Clocks:
+    """What a channel holds. Never changed, only followed by newer clocks."""
+
+    __slots__ = ("full", "generation", "handed", "later")
+
+    def __init__(self, generation: int, full: Clock, handed: Clock) -> None:
+        self.generation = generation
+        self.full = full
+        self.handed = handed
+        self.later: dict[int, _Clocks] = {}
+
+
 class _Channel:
-    __slots__ = ("full", "generation", "handed", "mutex")
+    __slots__ = ("clocks", "holder")
 
     def __init__(self) -> None:
-        self.mutex = allocate_lock()
-        self.full: Clock = {}
-        self.handed: Clock = {}
-        self.generation = 0
+        # Can lag behind. `later` leads to the newest.
+        self.clocks = _Clocks(0, {}, {})
+        # The thread that holds this, while it is a lock.
+        self.holder: object = None
+
+    def newest(self) -> _Clocks:
+        clocks = self.clocks
+        while (later := clocks.later.get(0)) is not None:
+            clocks = later
+        return clocks
+
+    def add(self, generation: int, full: Clock, handed: Clock) -> None:
+        while True:
+            clocks = self.newest()
+            if clocks.generation == generation:
+                new = _Clocks(
+                    generation,
+                    _merge(clocks.full, full),
+                    _merge(clocks.handed, handed),
+                )
+            else:
+                new = _Clocks(generation, full, handed)
+            # Of the threads that add at once, only one gets to follow `clocks`.
+            if clocks.later.setdefault(0, new) is new:
+                self.clocks = new
+                return
 
 
 class _Sequence:
@@ -126,10 +201,10 @@ class _Location:
 
     def __init__(self) -> None:
         # Each by (thread id, site), with only the latest one there.
-        self.writes: dict[tuple[int, int], tuple[int, Held, Effect]] = {}
-        self.sequences: dict[tuple[int, int], _Sequence] = {}
+        self.writes: dict[tuple[object, int], tuple[int, Held, Effect]] = {}
+        self.sequences: dict[tuple[object, int], _Sequence] = {}
         # Steps of the reads that can start a check-then-act sequence.
-        self.checks: dict[tuple[int, int], int] = {}
+        self.checks: dict[tuple[object, int], int] = {}
 
 
 class _Owner:
@@ -157,32 +232,12 @@ class _Strong:
 
 
 class _Shard:
-    __slots__ = ("cleanup_size", "mutex", "owners", "strong")
+    __slots__ = ("cleanup_size", "owners", "strong")
 
     def __init__(self) -> None:
-        self.mutex = allocate_lock()
         self.owners: dict[int, _Owner] = {}
         self.strong: dict[int, _Strong] = {}
         self.cleanup_size = CLEANUP_SIZE
-
-    def clean_up(self) -> list[object]:
-        """Forget dead objects. Free the result after letting go of the mutex."""
-        garbage: list[object] = []
-        if len(self.owners) + len(self.strong) < self.cleanup_size:
-            return garbage
-        for address, strong in list(self.strong.items()):
-            # One reference is in `strong`, one is the argument of `getrefcount`. If the
-            # count is off because other threads are using the object, the worst
-            # outcome is that some accesses are forgotten.
-            if sys.getrefcount(strong.target) <= 2:
-                garbage.append(strong.target)
-                strong.target = None
-                del self.strong[address]
-        for address, owner in list(self.owners.items()):
-            if owner.get() is None:
-                garbage.append(self.owners.pop(address))
-        self.cleanup_size = max(CLEANUP_SIZE, 2 * (len(self.owners) + len(self.strong)))
-        return garbage
 
 
 def _merge(a: Clock, b: Clock) -> Clock:
@@ -202,88 +257,96 @@ class PythonCore:
         self._checks: set[int] = set()
         self._shards = [_Shard() for _ in range(SHARDS)]
         self._local = _local()
-        self._threads: weakref.WeakSet[_Thread] = weakref.WeakSet()
-        self._threads_mutex = allocate_lock()
-        self._thread_ids = itertools.count(1)
-        self._order = itertools.count()
+        # The threads that are alive, by their id.
+        self._threads: dict[object, weakref.ref[_Thread]] = {}
         # Goes up when a test ends. Clocks of an older generation count as empty: they
         # could only order accesses that are forgotten by now.
         self._generation = 0
-        self._races: list[Race] = []
-        self._races_mutex = allocate_lock()
+        self._races: deque[Race] = deque()
+        # Entries of objects that have died.
+        self._dead: deque[_Owner | None] = deque()
+        # Keys and objects of the program that only frayed may still refer to, and the
+        # tables of entries from tests that have ended. All wait for `_free`.
+        self._waiting: deque[object] = deque()
+        self._old: deque[dict[int, _Owner]] = deque()
 
     def register(self, sequences: Mapping[int, Starts]) -> None:
-        self._starts.update(sequences)
-        self._checks.update(
-            site
-            for starts in sequences.values()
-            for site, kind in starts.items()
-            if kind is SequenceKind.CHECK_THEN_ACT
-        )
+        for end, starts in sequences.items():
+            self._starts[end] = starts
+            for site, kind in starts.items():
+                if kind is SequenceKind.CHECK_THEN_ACT:
+                    self._checks.add(site)
 
     def new_channel(self) -> _Channel:
         return _Channel()
 
+    # In every event, `busy` is set inside the `try`, so that an exception raised at any
+    # point leaves the thread as it was.
+
     def on_read(self, owner: object, key: Key, site: int) -> None:
-        thread = self._enter()
-        if thread is None:
+        thread = self._thread()
+        if thread.busy:
             return
         try:
-            # The read can be the use that ends a check-then-use sequence.
-            sequence = self._sequence(thread, owner, key, site)
-            if sequence is not None or site in self._checks:
-                self._access(thread, owner, key, site, sequence, None)
-            slot = (id(owner), key)
-            reads = thread.reads.get(slot)
-            if reads is None or reads.owner() is not owner:
-                self._clean_up_reads(thread)
-                reads = thread.reads[slot] = _Reads(self._reference(owner))
-            reads.by_site[site] = _Read(site, thread, next(self._order))
+            thread.busy = True
+            self._read(thread, owner, key, site)
+            if self._dead:
+                self._tidy()
         finally:
             thread.busy = False
 
     def on_write(
         self, owner: object, key: Key, site: int, effect: Effect = Effect.SET
     ) -> None:
-        thread = self._enter()
-        if thread is None:
+        thread = self._thread()
+        if thread.busy:
             return
         try:
+            thread.busy = True
             sequence = self._sequence(thread, owner, key, site)
             reads = thread.reads.get((id(owner), key))
             if reads is not None and reads.owner() is owner:
-                reads.last_write = next(self._order)
+                thread.order += 1
+                reads.last_write = thread.order
             self._access(thread, owner, key, site, sequence, effect)
+            if self._dead:
+                self._tidy()
         finally:
             thread.busy = False
 
     def on_acquire(self, lock: events.Channel) -> None:
-        thread = self._enter()
-        if thread is None:
+        thread = self._thread()
+        if thread.busy:
             return
         try:
+            thread.busy = True
             source = cast(_Channel, lock)
             depth = thread.depths.get(source, 0)
             thread.depths[source] = depth + 1
             if depth == 0:
-                thread.held = {**thread.held, source: next(self._order)}
-            with source.mutex:
-                full, generation = source.full, source.generation
-            if generation == thread.generation:
-                thread.full = _merge(thread.full, full)
+                thread.order += 1
+                thread.held = {**thread.held, source: thread.order}
+                source.holder = thread.id
+            clocks = source.newest()
+            if clocks.generation == thread.generation:
+                thread.full = _merge(thread.full, clocks.full)
         finally:
             thread.busy = False
 
     def on_release(self, lock: events.Channel) -> None:
-        thread = self._enter()
-        if thread is None:
+        thread = self._thread()
+        if thread.busy:
             return
         try:
+            thread.busy = True
             target = cast(_Channel, lock)
             depth = thread.depths.pop(target, 0)
             if depth > 1:
                 thread.depths[target] = depth - 1
-            elif depth == 1:
+            else:
+                # Also if this thread is not the holder, which `Lock` allows.
+                target.holder = None
+            if depth == 1:
                 thread.held = {
                     held: number
                     for held, number in thread.held.items()
@@ -294,113 +357,209 @@ class PythonCore:
             thread.busy = False
 
     def on_send(self, channel: events.Channel) -> None:
-        thread = self._enter()
-        if thread is None:
+        thread = self._thread()
+        if thread.busy:
             return
         try:
+            thread.busy = True
             self._send(thread, cast(_Channel, channel), hand_off=True)
         finally:
             thread.busy = False
 
     def on_receive(self, channel: events.Channel) -> None:
-        thread = self._enter()
-        if thread is None:
+        thread = self._thread()
+        if thread.busy:
             return
         try:
-            source = cast(_Channel, channel)
-            with source.mutex:
-                full, handed = source.full, source.handed
-                generation = source.generation
-            if generation == thread.generation:
-                thread.full = _merge(thread.full, full)
-                thread.handed = _merge(thread.handed, handed)
+            thread.busy = True
+            clocks = cast(_Channel, channel).newest()
+            if clocks.generation == thread.generation:
+                thread.full = _merge(thread.full, clocks.full)
+                thread.handed = _merge(thread.handed, clocks.handed)
         finally:
             thread.busy = False
 
     def take_races(self) -> list[Race]:
-        with self._races_mutex:
-            races, self._races = self._races, []
-        return races
+        races: list[Race] = []
+        while True:
+            try:
+                races.append(self._races.popleft())
+            except IndexError:
+                return races
 
     def end_test(self) -> None:
         # In this order: an access recorded after its shard was emptied must not lose
         # the hand-offs that follow it.
         self._generation += 1
         for shard in self._shards:
-            with shard.mutex:
-                garbage = (shard.owners, shard.strong)
-                shard.owners, shard.strong = {}, {}
-                shard.cleanup_size = CLEANUP_SIZE
-            # Freed outside the lock, because this can run finalizers.
-            del garbage
-        with self._threads_mutex:
-            threads = list(self._threads)
-        for thread in threads:
-            # An idle thread would otherwise keep these objects alive.
-            thread.reads = {}
-
-    def _enter(self) -> _Thread | None:
-        thread: _Thread | None = getattr(self._local, "thread", None)
-        generation = self._generation
-        if thread is None:
-            thread = _Thread(next(self._thread_ids), generation)
-            self._local.thread = thread
+            self._old.append(shard.owners)
+            self._waiting.append(shard.strong)
+            shard.owners, shard.strong = {}, {}
+            shard.cleanup_size = CLEANUP_SIZE
+        for reference in self._threads.copy().values():
+            idle = reference()
+            if idle is not None:
+                # An idle thread would otherwise keep these objects alive.
+                _keep_back(self._waiting, [key for _, key in idle.reads.copy()])
+                idle.reads = {}
+        thread = self._thread()
+        if thread.busy:
+            return
+        try:
             thread.busy = True
-            with self._threads_mutex:
-                self._threads.add(thread)
-        elif thread.busy:
-            return None
-        elif thread.generation != generation:
-            thread.generation = generation
-            thread.full = {}
-            thread.handed = {}
-            thread.reads = {}
-            thread.cleanup_size = CLEANUP_SIZE
-        thread.busy = True
+            self._tidy()
+            # A finalizer may need a lock that the test has left this thread holding.
+            if not _holds_a_lock(thread):
+                self._free()
+        finally:
+            thread.busy = False
+
+    def _thread(self) -> _Thread:
+        """Return the current thread, ready for the current test."""
+        thread: _Thread | None = getattr(self._local, "thread", None)
+        if thread is None:
+            new = _Thread(self._generation, self._threads, self._waiting)
+            # A finalizer can run just before this and make one first.
+            thread = cast(_Thread, self._local.__dict__.setdefault("thread", new))
+            self._threads[thread.id] = weakref.ref(thread)
+        elif thread.generation != self._generation and not thread.busy:
+            self._start_over(thread)
         return thread
 
-    @staticmethod
-    def _send(thread: _Thread, target: _Channel, hand_off: bool) -> None:
+    def _start_over(self, thread: _Thread) -> None:
+        generation = self._generation
+        _keep_back(self._waiting, [key for _, key in thread.reads.copy()])
+        thread.reads = {}
+        thread.full = {}
+        thread.handed = {}
+        thread.cleanup_size = CLEANUP_SIZE
+        # Last, so that all of this is done again if an exception cuts it short.
+        thread.generation = generation
+
+    def _tidy(self) -> None:
+        """Keep back what the entries of dead objects still refer to."""
+        while True:
+            try:
+                entry = self._dead.popleft()
+            except IndexError:
+                return
+            if entry is not None:
+                _keep_back(self._waiting, list(entry.locations.copy()))
+
+    def _drop(self, owners: dict[int, _Owner], address: int) -> None:
+        entry = owners.pop(address, None)
+        if entry is not None:
+            _keep_back(self._waiting, list(entry.locations.copy()))
+
+    def _free(self) -> None:
+        """Let go of what has waited. Finalizers of the program run here."""
+        while True:
+            try:
+                # The weak references in a table refer back to it. Emptying it here
+                # keeps the garbage collector from picking the moment.
+                self._old.popleft().clear()
+            except IndexError:
+                break
+        while True:
+            try:
+                self._waiting.popleft()
+            except IndexError:
+                return
+
+    def _read(self, thread: _Thread, owner: object, key: Key, site: int) -> None:
+        # The read can be the use that ends a check-then-use sequence.
+        sequence = self._sequence(thread, owner, key, site)
+        if sequence is not None or site in self._checks:
+            self._access(thread, owner, key, site, sequence, None)
+        slot = (id(owner), key)
+        reads = thread.reads.get(slot)
+        if reads is None or reads.owner() is not owner:
+            reference = self._reference(owner)
+            if reference is None:
+                return
+            self._clean_up_reads(thread)
+            reads = thread.reads[slot] = _Reads(reference)
+        thread.order += 1
+        reads.by_site[site] = _Read(site, thread)
+
+    def _send(self, thread: _Thread, target: _Channel, hand_off: bool) -> None:
         full = {**thread.full, thread.id: thread.step}
         handed = {**thread.handed, thread.id: thread.step} if hand_off else {}
-        with target.mutex:
-            if target.generation == thread.generation:
-                full = _merge(target.full, full)
-                handed = _merge(target.handed, handed)
-            target.full = full
-            target.handed = handed
-            target.generation = thread.generation
+        target.add(thread.generation, full, handed)
         thread.step += 1
 
-    def _shard(self, owner: object) -> _Shard:
-        return self._shards[(id(owner) >> 4) % SHARDS]
+    def _shard(self, address: int) -> _Shard:
+        return self._shards[(address >> 4) % SHARDS]
 
-    def _reference(self, owner: object) -> Callable[[], object]:
+    def _reference(self, owner: object) -> Callable[[], object] | None:
+        """Return a reference to `owner` that is good for as long as frayed needs it.
+
+        None if it would have to keep `owner` alive, but too much waits to be freed.
+        """
         try:
             return weakref.ref(owner)
         except TypeError:
-            pass
-        shard = self._shard(owner)
-        with shard.mutex:
-            strong = shard.strong.get(id(owner))
-            garbage: list[object] = []
-            if strong is None:
-                garbage = shard.clean_up()
-                strong = shard.strong[id(owner)] = _Strong(owner)
-        del garbage
+            return self._keep_alive(owner)
+
+    def _keep_alive(self, owner: object) -> _Strong | None:
+        shard = self._shard(id(owner))
+        strong = shard.strong.get(id(owner))
+        if strong is None:
+            # Others change the deque, so its length is only rough. That will do.
+            if len(self._waiting) >= MAX_WAITING:
+                return None
+            self._clean_up(shard)
+            strong = shard.strong.setdefault(id(owner), _Strong(owner))
         return strong
 
-    @staticmethod
-    def _clean_up_reads(thread: _Thread) -> None:
+    def _clean_up(self, shard: _Shard) -> None:
+        """Forget objects that only frayed still refers to, and let them wait."""
+        if len(shard.strong) < shard.cleanup_size:
+            return
+        for address, strong in shard.strong.copy().items():
+            # One reference is in `strong`, one is the argument of `getrefcount`. If the
+            # count is off because other threads are using the object, the worst
+            # outcome is that some accesses are forgotten.
+            if sys.getrefcount(strong.target) <= 2:
+                self._waiting.append(strong.target)
+                self._drop(shard.owners, address)
+                shard.strong.pop(address, None)
+                strong.target = None
+        shard.cleanup_size = max(CLEANUP_SIZE, 2 * len(shard.strong))
+
+    def _new_entry(self, shard: _Shard, owner: object) -> _Owner | None:
+        address = id(owner)
+        owners = shard.owners
+        get: Callable[[], object] | None
+        try:
+            # Takes the entry out when the object dies, before its address can be used
+            # again. Made of C functions only, so that nothing can interrupt it.
+            popped = map(owners.pop, (address,), (None,), strict=True)
+            get = weakref.ref(owner, partial(next, map(self._dead.append, popped)))
+        except TypeError:
+            get = self._keep_alive(owner)
+            if get is None:
+                return None
+        entry = owners.setdefault(address, _Owner(get))
+        if entry.get() is not owner:
+            # Left over because forgetting an object was cut short.
+            self._drop(owners, address)
+            entry = owners.setdefault(address, _Owner(get))
+        return entry
+
+    def _clean_up_reads(self, thread: _Thread) -> None:
         """Forget reads of dead objects."""
         if len(thread.reads) < thread.cleanup_size:
             return
-        thread.reads = {
-            slot: reads
-            for slot, reads in thread.reads.items()
-            if reads.owner() is not None
-        }
-        thread.cleanup_size = max(CLEANUP_SIZE, 2 * len(thread.reads))
+        alive, dead = {}, []
+        for slot, reads in thread.reads.copy().items():
+            if reads.owner() is None:
+                dead.append(slot[1])
+            else:
+                alive[slot] = reads
+        _keep_back(self._waiting, dead)
+        thread.reads = alive
+        thread.cleanup_size = max(CLEANUP_SIZE, 2 * len(alive))
 
     def _sequence(
         self, thread: _Thread, owner: object, key: Key, site: int
@@ -435,39 +594,35 @@ class PythonCore:
         sequence: _Sequence | None,
         effect: Effect | None,
     ) -> None:
-        """Look for races with what other threads did, and record this access.
+        """Record this access, and look for races with what other threads did.
 
         `effect` is None for a read.
         """
         # With no other thread around, every later one is started after this access and
         # thereby ordered. It still has to be compared with threads that have ended.
         alone = _count() == 0
-        reference = None if alone else self._reference(owner)
-        shard = self._shard(owner)
-        garbage: list[object] = []
-        with shard.mutex:
-            entry = shard.owners.get(id(owner))
-            if entry is not None and entry.get() is not owner:
-                garbage.append(shard.owners.pop(id(owner)))
-                entry = None
+        shard = self._shard(id(owner))
+        entry = shard.owners.get(id(owner))
+        if entry is None or entry.get() is not owner:
+            if alone:
+                return
+            entry = self._new_entry(shard, owner)
             if entry is None:
-                if reference is None:
-                    return
-                garbage += shard.clean_up()
-                entry = shard.owners[id(owner)] = _Owner(reference)
-            found = list(self._races_of(entry, thread, key, site, sequence, effect))
-            if not alone:
-                location = entry.locations.get(key)
-                if location is None:
-                    location = entry.locations[key] = _Location()
-                here = (thread.id, site)
-                if sequence is not None:
-                    location.sequences[here] = sequence
-                if effect is not None:
-                    location.writes[here] = (thread.step, thread.held, effect)
-                elif site in self._checks:
-                    location.checks[here] = thread.step
-        del garbage
+                return
+        if not alone:
+            # Recorded first and compared after: of two threads that are here at once,
+            # at least one then sees what the other did.
+            location = entry.locations.get(key)
+            if location is None:
+                location = entry.locations.setdefault(key, _Location())
+            here = (thread.id, site)
+            if sequence is not None:
+                location.sequences[here] = sequence
+            if effect is not None:
+                location.writes[here] = (thread.step, thread.held, effect)
+            elif site in self._checks:
+                location.checks[here] = thread.step
+        found = list(self._races_of(entry, thread, key, site, sequence, effect))
         if found:
             self._report(found, owner, key)
 
@@ -487,7 +642,7 @@ class PythonCore:
                 location = entry.locations.get(place)
                 if location is None:
                     continue
-                for (other, other_site), write in location.writes.items():
+                for (other, other_site), write in location.writes.copy().items():
                     step, held, other_effect = write
                     if other == thread.id or not _can_undo(sequence, other_effect):
                         continue
@@ -500,7 +655,7 @@ class PythonCore:
                     continue
                 # Another thread made the same check. It may not have written, because
                 # it saw a value already, but it could have come first.
-                for (other, check), step in location.checks.items():
+                for (other, check), step in location.checks.copy().items():
                     if other == thread.id or check != start.site:
                         continue
                     split = sequence.splits_a_lock(sequence.end_held)
@@ -510,14 +665,14 @@ class PythonCore:
                         yield sequence, sequence.end, split
         # Sequences of others, and what this thread does after them.
         places = (
-            list(entry.locations.values())
+            entry.locations.copy().values()
             if key == ALL_ITEMS
             else [entry.locations[key]]
             if key in entry.locations
             else []
         )
         for location in places:
-            for (other, end), earlier in location.sequences.items():
+            for (other, end), earlier in location.sequences.copy().items():
                 if other == thread.id:
                     continue
                 if effect is not None:
@@ -542,12 +697,28 @@ class PythonCore:
     ) -> None:
         named = owner if isinstance(owner, type) else type(owner)
         name = type.__dict__["__qualname__"].__get__(named)
-        races = [
-            Race(s.kind, s.start.site, s.end, other, split, name, key)
-            for s, other, split in found
-        ]
-        with self._races_mutex:
-            self._races.extend(races)
+        for s, other, split in found:
+            race = Race(s.kind, s.start.site, s.end, other, split, name, key)
+            self._races.append(race)
+
+
+def _holds_a_lock(thread: _Thread) -> bool:
+    # A `Lock` can be released by another thread, and `held` does not learn of that.
+    return any(lock.holder is thread.id for lock in thread.held)
+
+
+def _keep_back(waiting: deque[object], keys: list[Key]) -> None:
+    """Let those of `keys` wait whose objects might be freed along with them."""
+    for key in keys:
+        if _holds_objects(key):
+            waiting.append(key)
+
+
+def _holds_objects(key: Key) -> bool:
+    """Whether freeing `key` can free an object of the program."""
+    if type(key) is tuple:
+        return any(map(_holds_objects, key))
+    return type(key) not in _VALUES
 
 
 def _can_undo(sequence: _Sequence, effect: Effect) -> bool:

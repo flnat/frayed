@@ -3,20 +3,29 @@
 A trace is a list of steps, `[thread, action, ...]`, run one after the other. Reads and
 writes name a location ("object.key") and a site. A sequence is listed by the site it
 ends at, with its possible starts: a list for read-modify-write, or start and kind.
+
+A race is found by the step that completes it, and is named after the object and the key
+of that step. Its kind is that of the sequence.
 """
 
+import dis
+import itertools
 import json
 import queue
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
+from types import CodeType, FrameType
 from typing import Any
 
 import pytest
 
+from frayed.core import python
 from frayed.core.events import ALL_ITEMS, Core, Effect, SequenceKind
 from frayed.core.python import PythonCore
 
@@ -58,14 +67,13 @@ class Threads:
 
 
 def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
-    core.register(
-        {
-            int(end): {int(start): SequenceKind(kind) for start, kind in starts.items()}
-            if isinstance(starts, dict)
-            else dict.fromkeys(starts, SequenceKind.READ_MODIFY_WRITE)
-            for end, starts in trace["sequences"].items()
-        }
-    )
+    sequences = {
+        int(end): {int(start): SequenceKind(kind) for start, kind in starts.items()}
+        if isinstance(starts, dict)
+        else dict.fromkeys(starts, SequenceKind.READ_MODIFY_WRITE)
+        for end, starts in trace["sequences"].items()
+    }
+    core.register(sequences)
     things: dict[str, Thing] = {}
     channels: dict[str, Any] = {}
     threads = Threads()
@@ -76,7 +84,8 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
         elif action in ("read", "write", "remove", "clear"):
             place, site = details
             name, _, key = place.partition(".")
-            thing = things.setdefault(name, Thing())
+            # A class of its own, because a race names the class of its object.
+            thing = things.setdefault(name, type(name, (Thing,), {})())
             if action == "read":
                 core.on_read(thing, (key,), site)
             elif action == "clear":
@@ -90,15 +99,20 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
                 channels[name] = core.new_channel()
             getattr(core, f"on_{action}")(channels[name])
 
+    found = set[tuple[int, int, int]]()
     try:
-        for thread, *step in trace["steps"]:
-            threads.run(thread, partial(perform, *step))
+        for thread, action, *details in trace["steps"]:
+            threads.run(thread, partial(perform, action, *details))
+            for race in core.take_races():
+                name, _, key = details[0].partition(".")
+                items = ALL_ITEMS if action == "clear" else (key,)
+                assert (race.owner, race.key) == (name, items)
+                assert race.kind is sequences[race.end][race.start]
+                assert race.split_lock == trace.get("split_lock", False)
+                # Both threads can notice the same race, so repeats don't count.
+                found.add((race.start, race.end, race.other))
     finally:
         threads.stop()
-    # Both threads can notice the same race, so repeats don't count.
-    races = core.take_races()
-    assert {race.split_lock for race in races} <= {trace.get("split_lock", False)}
-    found = {(race.start, race.end, race.other) for race in races}
     return [list(race) for race in sorted(found)]
 
 
@@ -159,3 +173,281 @@ def test_nothing_is_kept_while_there_is_only_one_thread() -> None:
         assert not any(shard.owners or shard.strong for shard in core._shards)
     """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def in_time(function: Callable[[], None]) -> None:
+    """Call a function of this module in a process of its own, so that a hang fails."""
+    name = function.__name__
+    code = f"from tests.test_core import {name}; {name}()"
+    root = Path(__file__).parent.parent
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True, timeout=120)
+
+
+def interrupt(
+    action: Callable[[], None],
+    point: int,
+    interruption: Callable[[], None],
+    signals_only: bool = False,
+) -> bool:
+    """Run `action`, and `interruption` before the `point`-th instruction of the core.
+
+    A finalizer can run before any instruction. With `signals_only`, count only the
+    places where CPython calls signal handlers: after a call, on entry to a function,
+    and after a round of a loop. Returns whether `action` got to the `point`-th.
+    """
+    count = 0
+    previous: dict[FrameType, str] = {}
+    tables: dict[CodeType, dict[int, str]] = {}
+
+    def trace(frame: FrameType, event: str, arg: object) -> Any:
+        nonlocal count
+        if frame.f_code.co_filename != python.__file__:
+            return None
+        frame.f_trace_opcodes = True
+        if event == "opcode":
+            if frame.f_code not in tables:
+                instructions = dis.get_instructions(frame.f_code)
+                tables[frame.f_code] = {i.offset: i.opname for i in instructions}
+            before = previous.get(frame, "RESUME")
+            previous[frame] = tables[frame.f_code].get(frame.f_lasti, "")
+            checks = before.startswith(("CALL", "RESUME", "JUMP_BACKWARD"))
+            if checks or not signals_only:
+                count += 1
+                if count == point:
+                    interruption()
+        return trace
+
+    sys.settrace(trace)
+    try:
+        action()
+    finally:
+        sys.settrace(None)
+    return count >= point
+
+
+@contextmanager
+def another_thread() -> Iterator[None]:
+    """Keep a second thread around, so that accesses are recorded."""
+    done = threading.Event()
+    thread = threading.Thread(target=done.wait)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def in_thread(action: Callable[[], None]) -> None:
+    thread = threading.Thread(target=action)
+    thread.start()
+    thread.join()
+
+
+def increment(core: Core, thing: object) -> None:
+    core.on_read(thing, "n", 1)
+    core.on_write(thing, "n", 2)
+
+
+class Stop(BaseException):
+    """Like `KeyboardInterrupt`, or the failure of pytest-timeout."""
+
+
+def raise_at(point: int) -> bool:
+    def stop() -> None:
+        raise Stop
+
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    lock, channel, thing = core.new_channel(), core.new_channel(), Thing()
+
+    def events() -> None:
+        core.on_acquire(lock)
+        increment(core, thing)
+        core.on_release(lock)
+        core.on_send(channel)
+        core.on_receive(channel)
+        core.take_races()
+        core.end_test()
+
+    try:
+        reached = interrupt(events, point, stop, signals_only=True)
+    except Stop:
+        reached = True
+    # Other threads can go on, and this one is still tracked.
+    fresh = Thing()
+    increment(core, fresh)
+    in_thread(partial(increment, core, fresh))
+    in_thread(partial(core.on_acquire, lock))
+    assert core.take_races(), point
+    return reached
+
+
+def raise_at_every_point() -> None:
+    with another_thread():
+        for point in itertools.count(1):
+            if not raise_at(point):
+                return
+
+
+def test_an_exception_can_interrupt_the_core_anywhere() -> None:
+    in_time(raise_at_every_point)
+
+
+def handle_while_a_test_ends(point: int) -> bool:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    things = [Thing() for _ in range(32)]
+
+    def handler() -> None:
+        for thing in things:
+            increment(core, thing)
+
+    def end() -> None:
+        core.take_races()
+        core.end_test()
+
+    handler()
+    return interrupt(end, point, handler)
+
+
+def handle_at_every_point_of_ending_a_test() -> None:
+    with another_thread():
+        for point in itertools.count(1):
+            if not handle_while_a_test_ends(point):
+                return
+
+
+def test_a_handler_can_use_tracked_objects_while_a_test_ends() -> None:
+    in_time(handle_at_every_point_of_ending_a_test)
+
+
+class Noisy:
+    """Has a finalizer and no weak references, so that frayed keeps it alive."""
+
+    __slots__ = ("freed",)
+
+    def __init__(self, freed: list[int]) -> None:
+        self.freed = freed
+
+    def __del__(self) -> None:
+        self.freed.append(1)
+
+
+def test_kept_objects_are_freed_only_when_their_test_ends() -> None:
+    core = PythonCore()
+    lock, freed = core.new_channel(), list[int]()
+
+    def churn() -> None:
+        for _ in range(500):
+            core.on_write(Noisy(freed), "n", 2)
+
+    with another_thread():
+        in_thread(churn)
+        # No event frees them, whether a lock is held or not.
+        core.on_acquire(lock)
+        core.on_write(Thing(), "n", 2)
+        core.on_release(lock)
+        core.on_write(Thing(), "n", 2)
+        core.on_receive(lock)
+        assert not freed
+        core.end_test()
+    assert len(freed) == 500
+
+
+def test_nothing_is_freed_while_the_ending_thread_holds_a_lock() -> None:
+    core = PythonCore()
+    lock, freed = core.new_channel(), list[int]()
+
+    with another_thread():
+        core.on_acquire(lock)
+        core.on_write(Noisy(freed), "n", 2)
+        core.end_test()
+        assert not freed
+        core.on_release(lock)
+        core.end_test()
+    assert freed
+
+
+def test_a_lock_that_another_thread_released_is_not_held() -> None:
+    core = PythonCore()
+    lock, freed = core.new_channel(), list[int]()
+
+    with another_thread():
+        core.on_acquire(lock)
+        in_thread(partial(core.on_release, lock))
+        core.on_write(Noisy(freed), "n", 2)
+        core.end_test()
+    assert freed
+
+
+def test_memory_stays_bounded_in_a_long_test() -> None:
+    core = PythonCore()
+    freed = list[int]()
+
+    with another_thread():
+        for _ in range(40_000):
+            core.on_write(Noisy(freed), "n", 2)
+        # frayed stopped keeping them, so these were freed as usual.
+        assert len(freed) > 20_000
+        core.end_test()
+    assert len(freed) == 40_000
+
+
+def test_a_thread_that_ends_frees_nothing() -> None:
+    core = PythonCore()
+    cache, freed = dict[str, int](), list[int]()
+
+    with another_thread():
+        in_thread(partial(core.on_read, cache, (Noisy(freed),), 1))
+        assert not freed
+        core.end_test()
+    assert freed
+
+
+def meet_at_every_location(rounds: int = 9_000) -> None:
+    """Two threads reach a location at the same moment. Neither may miss the other."""
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    lasting, shared = Thing(), list[object]([None, None])
+    arrived, missed = [0, 0], list[int]()
+
+    def meet(me: int, turn: int) -> None:
+        arrived[me] = turn
+        while arrived[1 - me] < turn:
+            time.sleep(0)
+
+    def work(me: int) -> None:
+        for turn in range(rounds):
+            if me == 0:
+                # New each time, so that both set up its entry or its location at once.
+                shared[:] = [(Thing(), "n"), ({}, "n"), (lasting, turn)][turn % 3]
+            meet(me, 3 * turn + 1)
+            thing, key = shared
+            core.on_read(thing, key, 1)
+            core.on_write(thing, key, 2)
+            meet(me, 3 * turn + 2)
+            if me == 0 and not core.take_races():
+                missed.append(turn)
+            meet(me, 3 * turn + 3)
+
+    threads = [threading.Thread(target=work, args=(me,)) for me in (0, 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert missed == [], f"{len(missed)} of {rounds}"
+
+
+def test_two_threads_at_the_same_moment_find_their_race() -> None:
+    in_time(meet_at_every_location)
+
+
+def run_reporting(action: Callable[[], None], errors: list[BaseException]) -> None:
+    def run() -> None:
+        try:
+            action()
+        except BaseException as error:
+            errors.append(error)
+
+    in_thread(run)

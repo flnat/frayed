@@ -109,4 +109,4 @@ An object that only one thread uses at a time, such as a connection from a pool,
 
 ## Side effects
 
-Results stay the same under frayed, but tests run slower. An object without weak-reference support, such as a `dict`, can be freed later, together with everything in it, at the latest when its test ends.
+Results stay the same under frayed, but tests run slower. An object without weak-reference support, such as a `dict`, can stay until its test ends, together with everything in it, so a finalizer (`__del__`) can run later than without frayed. Code that waits for something only such a finalizer gives back, such as a pool that is refilled from `__del__`, can then block. In a test that throws away many thousands of these objects, frayed stops keeping new ones and can miss races there.

@@ -122,11 +122,11 @@ flowchart LR
 - **Prevents:** the Rust core behaving differently from the Python one.
 - **Rule:** Everything reaches the core through the interface in the Contract index. The Python core stays as the reference and the fallback. One shared set of event traces, with expected verdicts, must pass on both. No other module may import a specific core.
 
-### AD-11 — The core is thread-safe and never runs user code
+### AD-11 — The core takes no lock, and chooses when user code can run
 
 - **Binds:** E01, E03, E04
 - **Prevents:** deadlocks and endless recursion inside the detector.
-- **Rule:** Clocks belong to one thread and need no lock. Access history is split into shards, each behind an original, untracked lock. While holding one, the core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Events raised while a thread is already inside frayed are ignored.
+- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends and nowhere else, and above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored.
 
 ### AD-12 — Races fail tests
 
