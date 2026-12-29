@@ -1,0 +1,12 @@
+import threading
+
+from counter import create_counter
+
+
+def test_counter_from_two_threads() -> None:
+    shared = create_counter()
+    threads = [threading.Thread(target=shared) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
