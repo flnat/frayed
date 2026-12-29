@@ -1,0 +1,17 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["a", "acquire", "L"],
+    ["a", "read", "settings.k", 1, "copy"],
+    ["a", "write", "backup.k", 3, "copy"],
+    ["a", "release", "L"],
+    ["b", "acquire", "L"],
+    ["b", "write", "settings.k", 4, "other"],
+    ["b", "release", "L"],
+    ["a", "acquire", "L"],
+    ["a", "untracked", 1, "copy"],
+    ["a", "write", "settings.k", 2, "copy"],
+    ["a", "release", "L"]
+  ],
+  "races": []
+}

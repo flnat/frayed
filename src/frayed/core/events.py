@@ -13,6 +13,16 @@ type Key = Hashable
 ALL_ITEMS: Key = ()
 
 
+class Weak:
+    """Marks a part of a key that refers to an object without keeping it alive.
+
+    A core lets go of such a part whenever it likes. Any other part that is no plain
+    value may hold the last reference to an object, and freeing it runs user code.
+    """
+
+    __slots__ = ()
+
+
 class SequenceKind(Enum):
     READ_MODIFY_WRITE = "read-modify-write"
     CHECK_THEN_ACT = "check-then-act"
@@ -55,15 +65,37 @@ class Core(Protocol):
     def register(self, sequences: Mapping[int, Starts]) -> None:
         """Add the sequences found in one module, by the site they end at."""
 
-    def new_channel(self) -> Channel: ...
+    def new_channel(self, lock: object | None = None) -> Channel:
+        """Return a channel for a hand-off, or for `lock`.
 
-    def on_read(self, owner: object, key: Key, site: int) -> None:
-        """Call after the real read, also if it found nothing."""
+        A core keeps no lock alive. It can ask later whether `lock` still exists.
+        """
+
+    def on_read(
+        self, owner: object, key: Key, site: int, call: Hashable | None = None
+    ) -> None:
+        """Call after the real read, also if it found nothing.
+
+        `call` tells this call of the program's code from others. A sequence starts
+        only at a read of the call that ends it. A core that is given none finds that
+        out itself, where it can.
+        """
+
+    def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
+        """Call if the line of `site` has read something that is not tracked.
+
+        Such as a property. What the call read there before starts no sequence any more.
+        """
 
     def on_write(
-        self, owner: object, key: Key, site: int, effect: Effect = Effect.SET
+        self,
+        owner: object,
+        key: Key,
+        site: int,
+        effect: Effect = Effect.SET,
+        call: Hashable | None = None,
     ) -> None:
-        """Call after the real write."""
+        """Call after the real write. For `call`, see `on_read`."""
 
     def on_acquire(self, lock: Channel) -> None:
         """Call after the real acquire."""
@@ -74,11 +106,18 @@ class Core(Protocol):
     def on_send(self, channel: Channel) -> None:
         """Call before the real hand-off, such as `Thread.start` or `Queue.put`."""
 
-    def on_receive(self, channel: Channel) -> None:
-        """Call after the real hand-off, such as `Thread.join` or `Queue.get`."""
+    def on_receive(self, channel: Channel, start: bool = False) -> None:
+        """Call after the real hand-off, such as `Thread.join` or `Queue.get`.
+
+        `start` is true for the event with which a thread that was just started takes
+        over from the thread that started it. No other event tells who started a thread.
+        """
 
     def take_races(self) -> list[Race]:
         """Return the races found since the last call."""
 
     def end_test(self) -> None:
         """Forget every access, so that no race spans two tests."""
+
+    def close(self) -> None:
+        """The last call: free what only the core still refers to, if that is safe."""

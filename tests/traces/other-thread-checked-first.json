@@ -1,0 +1,9 @@
+{
+  "sequences": {"2": {"1": "check-then-act"}},
+  "steps": [
+    ["b", "read", "c.k", 1],
+    ["a", "read", "c.k", 1],
+    ["a", "write", "c.k", 2]
+  ],
+  "races": [[1, 2, 2, 3]]
+}

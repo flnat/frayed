@@ -11,7 +11,7 @@ from collections.abc import Callable
 from types import MemberDescriptorType, MethodDescriptorType, WrapperDescriptorType
 from typing import Any
 
-from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key
+from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key, Weak
 
 _core: Core | None = None
 _faults: list[str] = []
@@ -41,11 +41,11 @@ def record_fault() -> None:
         _faults.append(text)
 
 
-def new_channel() -> Channel | None:
+def new_channel(lock: object | None = None) -> Channel | None:
     core = _core
     if core is not None:
         try:
-            return core.new_channel()
+            return core.new_channel(lock)
         except Exception:
             record_fault()
     return None
@@ -78,11 +78,11 @@ def sending(channel: Channel | None) -> None:
             record_fault()
 
 
-def received(channel: Channel | None) -> None:
+def received(channel: Channel | None, start: bool = False) -> None:
     core = _core
     if core is not None and channel is not None:
         try:
-            core.on_receive(channel)
+            core.on_receive(channel, start)
         except Exception:
             record_fault()
 
@@ -131,6 +131,8 @@ class Place:
             try:
                 if _is_plain(self._owner, self._name):
                     core.on_read(self._owner, self._name, self._read)
+                else:
+                    core.on_untracked_read(self._read)
             except Exception:
                 record_fault()
         return value
@@ -165,20 +167,16 @@ class _Identity:
 
     __slots__ = ("_address", "_get", "_type")
 
-    def __init__(self, key: object) -> None:
+    def __init__(self, key: object, get: Callable[[], object]) -> None:
         self._address = id(key)
         self._type = type(key).__name__
-        self._get: Callable[[], object]
-        try:
-            self._get = weakref.ref(key)
-        except TypeError:
-            self._get = lambda: key
+        self._get = get
 
     def __hash__(self) -> int:
         return self._address
 
     def __eq__(self, other: object) -> bool:
-        if type(other) is not _Identity or self._address != other._address:
+        if not isinstance(other, _Identity) or self._address != other._address:
             return False
         key = self._get()
         return key is not None and key is other._get()
@@ -187,12 +185,19 @@ class _Identity:
         return f"<{self._type}>"
 
 
+class _WeakIdentity(_Identity, Weak):
+    __slots__ = ()
+
+
 def _by_value(key: object) -> Key:
     if type(key) in _BY_VALUE:
         return key
     if type(key) is tuple:
         return tuple([_by_value(part) for part in key])
-    return _Identity(key)
+    try:
+        return _WeakIdentity(key, weakref.ref(key))
+    except TypeError:
+        return _Identity(key, lambda: key)
 
 
 def _is_builtin(owner: object, method: str) -> bool:
@@ -213,6 +218,17 @@ def _item_read(owner: object, key: object, site: int, method: str) -> None:
         try:
             if _is_builtin(owner, method):
                 core.on_read(owner, (_by_value(key),), site)
+            else:
+                core.on_untracked_read(site)
+        except Exception:
+            record_fault()
+
+
+def _untracked_read(site: int) -> None:
+    core = _core
+    if core is not None:
+        try:
+            core.on_untracked_read(site)
         except Exception:
             record_fault()
 
@@ -245,10 +261,8 @@ class Item:
         __tracebackhide__ = True
         try:
             value = self._owner[self._key]
-        except KeyError:
+        finally:  # also if there is no such item
             _item_read(self._owner, self._key, self._read, "__getitem__")
-            raise
-        _item_read(self._owner, self._key, self._read, "__getitem__")
         return value
 
     @value.setter
@@ -267,8 +281,10 @@ class Item:
 def contains(key: object, owner: Any, site: int) -> bool:
     """Stands in for `key in owner`."""
     __tracebackhide__ = True
-    found = key in owner
-    _item_read(owner, key, site, "__contains__")
+    try:
+        found = key in owner
+    finally:
+        _item_read(owner, key, site, "__contains__")
     return found
 
 
@@ -276,21 +292,32 @@ def method(owner: Any, name: str, site: int) -> Any:
     """Stands in for `owner.name` where that is called, such as `cache.pop(key)`."""
     __tracebackhide__ = True
     bound = getattr(owner, name)
-    if _core is None or not issubclass(type(owner), dict):
+    if _core is None:
         return bound
     try:
-        if (
-            not _is_builtin(owner, name)
-            or getattr(bound, "__self__", None) is not owner
-        ):
-            return bound
+        tracked = (
+            issubclass(type(owner), dict)
+            and _is_builtin(owner, name)
+            and getattr(bound, "__self__", None) is owner
+        )
     except Exception:
         record_fault()
+        tracked = False
+    # Of these methods only `get` reads in a way that can start a sequence.
+    reads = name == "get"
+    if not tracked:
+        if reads:
+            _untracked_read(site)
         return bound
 
     def call(*args: Any, **kwargs: Any) -> Any:
         __tracebackhide__ = True
-        result = bound(*args, **kwargs)
+        try:
+            result = bound(*args, **kwargs)
+        except BaseException:
+            if reads:
+                _untracked_read(site)
+            raise
         try:
             _called(owner, name, site, args, kwargs, result)
         except Exception:

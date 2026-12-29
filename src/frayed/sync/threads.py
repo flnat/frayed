@@ -22,7 +22,7 @@ def install(patches: Patches) -> None:
         start(self)
 
     def tracked_bootstrap(self: Any) -> None:
-        runtime.received(self.__dict__.get("_frayed_started"))
+        runtime.received(self.__dict__.get("_frayed_started"), start=True)
         try:
             bootstrap(self)
         finally:

@@ -29,11 +29,18 @@ class Session:
         runtime.activate(self.core)
         sys.meta_path.insert(0, self.finder)
         if hasattr(os, "register_at_fork"):
-            # Another thread could hold one of the core's locks while this one forks.
+            # A child gets the locks as they are, and another thread may hold the one
+            # that faults are recorded with.
             os.register_at_fork(after_in_child=runtime.deactivate)
 
     def stop(self) -> None:
         runtime.deactivate()
+        # After Ctrl-C or `pytest.exit` no test has ended, and objects still wait. Their
+        # finalizers have to run now: while Python shuts down, much of it is gone.
+        try:
+            self.core.close()
+        except Exception:
+            runtime.record_fault()
         if self.finder in sys.meta_path:
             sys.meta_path.remove(self.finder)
         self.patches.undo()
