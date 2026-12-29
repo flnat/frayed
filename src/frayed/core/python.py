@@ -32,6 +32,9 @@ closed. Freeing them sooner, even in a thread that holds no lock, can hang a cor
 program, because another thread may hold a lock and wait for this one. What a test drops
 while it leaves its thread holding a lock waits until that thread holds none, and is
 never freed if that does not happen.
+
+In the child of a fork the core frees none of them, because the parent does. It only
+lets go of those that the child still uses, right at the fork.
 """
 
 import os
@@ -349,6 +352,8 @@ class PythonCore:
         # may need.
         self._postponed: deque[object] = deque()
         self._postponed_old: deque[dict[int, _Owner]] = deque()
+        # Whether this is the child of a fork.
+        self._forked = False
 
     def register(self, sequences: Mapping[int, Starts]) -> None:
         for end, starts in sequences.items():
@@ -534,7 +539,25 @@ class PythonCore:
         finally:
             thread.busy = False
 
+    def on_fork(self) -> None:
+        self._forked = True
+        # What this test is using is let go of. A key that keeps an object alive, and
+        # what an earlier test left, stay: to tell those apart takes going through all
+        # that the core holds, which after a long test costs each child seconds.
+        for shard in self._test.shards:
+            for strong in shard.strong.copy().values():
+                # One reference is in `strong`, one is the argument of `getrefcount`.
+                if _refcount(strong.target) > 2:
+                    strong.target = None
+
     def close(self) -> None:
+        if self._forked:
+            # Shutting Python down would free what is still held here. Finalizers that
+            # the parent runs would run again then, or wait for a lock that a thread
+            # held that the child didn't inherit. Not done at the fork, where the import
+            # that this needs can wait for one too.
+            _never_free(self)
+            return
         thread = self._thread(self._test)
         thread.test_began = 0  # any lock that is still held counts now
         self.end_test()

@@ -1056,3 +1056,54 @@ def test_a_missing_ctypes_is_told_on_stderr(
         core.on_write(Noisy(list[int]()), "n", 2)
         core.close()
     assert ("without ctypes" in capsys.readouterr().err) is (ctypes == "missing")
+
+
+class Named:
+    """Like `Noisy`, but tells which one was freed."""
+
+    __slots__ = ("freed", "name")
+
+    def __init__(self, freed: list[str], name: str) -> None:
+        self.freed, self.name = freed, name
+
+    def __del__(self) -> None:
+        self.freed.append(self.name)
+
+
+def test_in_the_child_of_a_fork_only_what_is_in_use_is_finalized() -> None:
+    core = PythonCore()
+    lock, freed, shared = core.new_channel(), list[str](), dict[str, int]()
+
+    def key(thing: object) -> Key:
+        return (runtime._by_value(thing),)  # as rewritten code makes it
+
+    with another_thread():
+        # Dropped, and kept with what a test left that had a lock held.
+        core.on_acquire(lock)
+        core.on_write(Named(freed, "left by a test"), "n", 2)
+        core.end_test()
+        core.on_release(lock)
+        # Dropped, and taken off the objects by a cleanup.
+        core.on_write(Named(freed, "cleaned up"), "n", 2)
+        for shard in core._shards:
+            shard.cleanup_size = 0
+            core._clean_up(shard)
+        # Dropped, as an owner, as an owner and as a key, and only as a key.
+        core.on_write(Named(freed, "owner"), "n", 2)
+        twice = Named(freed, "owner and key")
+        core.on_write(twice, "n", 2)
+        core.on_write(shared, key(twice), 2)
+        core.on_read(shared, key(Named(freed, "key")), 1)
+        del twice
+        owner, item = Named(freed, "owner in use"), Named(freed, "key in use")
+        core.on_write(owner, "n", 2)
+        core.on_write(shared, key(item), 2)
+    core.on_fork()
+    assert freed == []
+    del owner
+    assert freed == ["owner in use"]  # at once, as without frayed
+    del item  # a key stays: frayed doesn't look whether it is in use
+    core.close()
+    del core
+    gc.collect()
+    assert freed == ["owner in use"]

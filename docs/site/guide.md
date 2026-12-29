@@ -153,6 +153,8 @@ frayed does not change what your code computes, but tests run slower. An object 
 
 If a test ends while its own thread still holds a lock that it took, frayed keeps what that test dropped until the thread holds no lock, because a finalizer could need it. A lock that no longer exists doesn't count. If the thread never lets go of one that does, those finalizers don't run at all.
 
+In the child of a fork, a finalizer runs when the child drops the last reference, as without frayed. frayed frees nothing there that only it refers to, because the parent has dropped that and finalizes it. Some finalizers don't run in the child at all, although they would without frayed: that of an object without weak-reference support that frayed has seen used as a key, that of one that it keeps from a test that left a lock held, and that of one that only a thread-local of another thread referred to at the fork.
+
 **A program that never hangs can hang under frayed**, if it has a finalizer that takes a `threading.Lock`. A garbage collection can start in frayed's code while a thread holds that lock, and the finalizer then waits for its own thread. This is not rare: the more such objects a test run creates, the more likely it is. It can also happen without a collection, if a thread runs on past the end of a test, such as a thread of a module fixture: frayed drops what it kept when the test ends, and such a finalizer can then wait for a lock of that thread. To give something back from a finalizer, use `queue.SimpleQueue`: Python documents its `put` as safe there.
 
 In a test that throws away many thousands of objects without weak-reference support, frayed stops keeping new ones and can miss races there.

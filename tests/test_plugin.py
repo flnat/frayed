@@ -588,9 +588,15 @@ def test_pytest_can_go_on_in_a_forked_child(run: Run) -> None:
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
-def test_a_forked_child_can_end_while_a_finalizer_needs_a_lock(run: Run) -> None:
-    # frayed keeps the slot. Freed only as Python shuts down, it would wait for the
-    # lock for good.
+@pytest.mark.parametrize("ending", ["os._exit", "sys.exit", "pytest.exit"])
+@pytest.mark.parametrize("holder", ["forking thread", "other thread"])
+def test_a_forked_child_can_end_while_a_finalizer_needs_a_lock(
+    run: Run, monkeypatch: pytest.MonkeyPatch, holder: str, ending: str
+) -> None:
+    monkeypatch.setenv("HOLDER", holder)
+    monkeypatch.setenv("ENDING", ending)
+    # frayed keeps the slot, which the parent has dropped. Freed in the child, even as
+    # Python shuts down there, it would wait for the lock for good.
     app = """
     import threading
 
@@ -614,21 +620,118 @@ def test_a_forked_child_can_end_while_a_finalizer_needs_a_lock(run: Run) -> None
                 self.pool.free += 1
     """
     test = """
-    import os, signal, warnings
+    import os, signal, sys, warnings
 
     def test_fork():
         pool = app.Pool()
         app.Slot(pool).use()
-        pool.lock.acquire()
+        held, done = threading.Event(), threading.Event()
+
+        def hold():
+            pool.lock.acquire()
+            held.set()
+            done.wait()
+            pool.lock.release()
+
+        holder = threading.Thread(target=hold)
+        if os.environ["HOLDER"] == "other thread":
+            holder.start()
+            held.wait()
+        else:
+            pool.lock.acquire()
         with warnings.catch_warnings(action="ignore"):
             pid = os.fork()
         if pid == 0:
             signal.alarm(10)  # ends a child that waits
+            if os.environ["ENDING"] == "os._exit":
+                os._exit(0)
+            if os.environ["ENDING"] == "sys.exit":
+                sys.exit(0)  # a failed test for pytest, which goes on in the child
             pytest.exit("child", 0)
-        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
-        pool.lock.release()
+        status = os.waitpid(pid, 0)[1]
+        # Let go of first, so that a failure can't leave the other thread waiting.
+        if holder.ident:
+            done.set()
+            holder.join()
+        else:
+            pool.lock.release()
+        assert os.waitstatus_to_exitcode(status) in (0, 1)  # 1 for the failed test
     """
     run(app, test).assert_outcomes(passed=1)
+
+
+# Says goodbye over a pipe. frayed can't watch it without keeping it alive.
+LEASE = """
+import os
+
+class Lease:
+    __slots__ = ("log", "uses")
+
+    def __init__(self, log):
+        self.log = log
+        self.uses = 0
+
+    def use(self):
+        self.uses += 1
+
+    def __del__(self):
+        os.write(self.log, b"goodbye\\n")
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("children", [1, 2], ids=["child", "child of a child"])
+def test_a_forked_child_runs_no_finalizer_of_the_parent(
+    run: Run, monkeypatch: pytest.MonkeyPatch, children: int
+) -> None:
+    monkeypatch.setenv("CHILDREN", str(children))
+    test = """
+    import os, signal, warnings
+
+    READ, WRITE = os.pipe()
+
+    def test_fork():
+        app.Lease(WRITE).use()
+        child = False
+        for _ in range(int(os.environ["CHILDREN"])):
+            with warnings.catch_warnings(action="ignore"):
+                pid = os.fork()
+            if pid:
+                assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+                break
+            child = True
+            signal.alarm(10)  # ends a child that waits
+        if child:
+            pytest.exit("child", 0)
+
+    def test_how_often():
+        assert os.read(READ, 100) == b"goodbye\\n"
+    """
+    run(LEASE, test).assert_outcomes(passed=2)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("frayed", [False, True], ids=["plain", "frayed"])
+def test_a_forked_child_finalizes_what_it_drops_at_once(run: Run, frayed: bool) -> None:
+    test = """
+    import os, signal, warnings
+
+    READ, WRITE = os.pipe()
+
+    def test_fork():
+        lease = app.Lease(WRITE)
+        lease.use()
+        with warnings.catch_warnings(action="ignore"):
+            pid = os.fork()
+        if pid == 0:
+            signal.alarm(10)  # ends a child that waits
+            del lease
+            os.write(WRITE, b"dropped\\n")
+            pytest.exit("child", 0)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+        assert os.read(READ, 100) == b"goodbye\\ndropped\\n"
+    """
+    run(LEASE, test, frayed=frayed).assert_outcomes(passed=1)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")

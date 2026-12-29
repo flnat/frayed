@@ -132,5 +132,13 @@ class Core(Protocol):
     def end_test(self) -> None:
         """Forget every access, so that no race spans two tests."""
 
+    def on_fork(self) -> None:
+        """Call in the child of a fork, right after it. Only `close` may follow.
+
+        The parent runs the finalizers of what only the core refers to, so the child
+        never may. The core lets go of what the child still uses, as far as it can tell
+        cheaply, so that the child finalizes that when its own code drops it.
+        """
+
     def close(self) -> None:
         """The last call: free what only the core still refers to, if that is safe."""

@@ -54,6 +54,10 @@ class Session:
         self.forked = True
         runtime.deactivate()
         self._remove_finder()
+        try:
+            self.core.on_fork()
+        except Exception:
+            runtime.record_fault()
 
     def _remove_finder(self) -> None:
         sys.meta_path[:] = [f for f in sys.meta_path if f is not self.finder]
@@ -62,9 +66,9 @@ class Session:
         _running.remove(self)
         runtime.deactivate()
         # After Ctrl-C or `pytest.exit` no test has ended, and objects still wait. Their
-        # finalizers have to run now: while Python shuts down, much of it is gone. Also
-        # in the child of a fork, where a lock that one of them needs may be held. The
-        # core has no mutex that a lost thread could hold.
+        # finalizers have to run now: while Python shuts down, much of it is gone. In
+        # the child of a fork the core frees nothing, and makes sure that shutting down
+        # doesn't either.
         try:
             self.core.close()
         except Exception:

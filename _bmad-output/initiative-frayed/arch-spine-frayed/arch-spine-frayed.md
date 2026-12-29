@@ -209,6 +209,7 @@ class Core(Protocol):
     def on_receive(self, channel: Channel, start: bool = False) -> None: ...  # after join, get; `start` in a new thread
     def take_races(self) -> list[Race]: ...              # after each phase of a test
     def end_test(self) -> None: ...                      # forgets every access
+    def on_fork(self) -> None: ...                       # in the child of a fork, only `close` follows
     def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 
