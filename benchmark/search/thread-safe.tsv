@@ -1,0 +1,654 @@
+# fetched: 2026-12-28T14:29:11Z
+# query: "thread-safe" is:pr is:merged is:public language:python created:2008-01-01T00:00:00Z..2026-12-28T14:00:00Z <repo: for each>
+# repositories: 3092, the ranked ones that GitHub calls Python
+# results: 6541; below, newest first, those whose title matches
+# name	created	merged	merge commit	title
+numpy/numpy#33831	2026-12-24T18:06:40Z	2026-12-24T19:27:12Z	d87babe8a58dd2ba2fceb07934a69195ae4d16a6	BUG: make SeedSequence.spawn thread safe using critical section (#33569)
+pytorch/tensordict#3978	2026-12-22T02:20:27Z	2026-12-22T03:47:44Z	97137eca5c5f7117c82537c44da3a4a8d5f9575c	[BugFix] Locking and unlocking roots that share a sub-tensordict, and sharing non-tensor data, no longer race between threads
+pytorch/tensordict#3962	2026-12-21T11:16:55Z	2026-12-21T12:31:11Z	d326b91a938b6643e6e6134562104c8c845e46e0	[Doc] Document thread safety and free-threaded Python
+holoviz/panel#9427	2026-12-20T09:10:05Z	2026-12-20T12:32:06Z	71bd77eca250cdd8608e72eab1125afd1b4b6c3f	fix: Make OAuth active-user tracking thread-safe across loops
+mlflow/mlflow#28948	2026-12-16T09:08:38Z	2026-12-16T09:45:57Z	4131466c35ae3186014c1c70e5583a2d78547a29	Fix flaky `test_multipart_download_limits_and_sorts_chunk_errors` by not relying on thread-unsafe `call_count`
+mlflow/mlflow#28934	2026-12-16T07:14:18Z	2026-12-16T07:49:28Z	b3f31a085a8894db494c16ff2f278d61e8b71a0a	Fix race in Azure Data Lake `test_log_artifacts` by using per-file client mocks
+mlflow/mlflow#28921	2026-12-16T01:47:40Z	2026-12-16T07:46:15Z	4f092aa46e6732c22b07918f66d3827e6fd8ea6d	Type trace attachment `blob:` URLs as downloads unless rendered inline
+spatialaudio/python-sounddevice#651	2026-12-14T20:30:03Z	2026-12-26T09:06:18Z	228985695b4120c7cd7c372679f1f4bcdf92dc42	Make start(), stop(), abort() and close() thread-safe
+googleapis/google-cloud-python#19524	2026-12-14T13:08:47Z	2026-12-17T10:10:24Z	67df1aa37f9c9acc2a44bff552c437180563750c	fix(spanner): make lazy properties and Database.close() thread-safe
+pschanely/CrossHair#635	2026-12-09T14:49:06Z	2026-12-09T15:09:57Z	f347fcf8fa07c5f9afd8eaa172012bfe08dad665	Enable concurrent dec_ref on the z3 context to fix cross-thread GC crashes
+ccxt/ccxt#31544	2026-12-09T06:49:00Z	2026-12-09T10:16:41Z	e5e6b2a21d7f4f7df031f3105d4c52c70551cab9	fix(go): make options, market tables, ws caches and the order book thread-safe again
+PostHog/posthog#149475	2026-12-07T21:01:59Z	2026-12-09T01:24:30Z	84fddf74026d92edf46ac95318cad9b518cb2b09	feat(mcp): export opentelemetry traces from the hono runtime
+pydantic/pydantic-ai#16455	2026-12-07T16:04:54Z	2026-12-15T10:27:23Z	65b9c7cad2f29d098373952d97f49ea816f183d5	Run concurrent durable work as units with their own identity on DBOS, Absurd and pgtask, so recovery no longer depends on start order
+unslothai/unsloth#21794	2026-12-06T06:36:43Z	2026-12-06T08:02:39Z	74952eda6d58cf46c884f5e5113bc8c7994b6390	Muon: CPU bf16 NS opt-in respects explicit ns_dtype and is thread safe
+DataDog/dd-trace-py#22397	2026-12-04T12:18:20Z	2026-12-10T13:26:22Z	6db8450b836f7d9fdc96cedcba121a969e30fc0c	fix(internal): start ddtrace threads eagerly instead of from application threads [backport 4.17]
+PrimeIntellect-ai/verifiers#3337	2026-12-03T17:50:37Z	2026-12-03T19:05:48Z	05938226c12a163e109f0ae5c218c553bef610c7	perf(trace_store): move JSON serialization and artifact writes outside write_lock
+numpy/numpy#33569	2026-12-03T14:02:43Z	2026-12-23T17:40:13Z	853684d7d6c91e24a34e8da1536bfa096c3fb9d0	BUG: make SeedSequence.spawn thread safe using critical section
+snowflakedb/snowpark-python#4601	2026-12-02T23:27:08Z	2026-12-14T19:38:37Z	9683ca61a5d8c6c7166f95965b47c848c52b8379	SNOW-4675388: Exclude loaded Modin internals from DataFrame source traces
+snowflakedb/snowpark-python#4598	2026-12-02T19:22:44Z	2026-12-15T21:25:24Z	bd2217228e7c4ee182d1adab40a7f179f0958ca2	SNOW-4672708: Preserve SQL bytes and inline ownership during trace cleanup
+snowflakedb/snowpark-python#4597	2026-12-02T19:17:44Z	2026-12-12T00:24:08Z	89aaaa83ad50181319df8f8cfabd59f532dfab70	SNOW-4672769: Trace missing objects to their unique plan reference
+snowflakedb/snowpark-python#4594	2026-12-02T18:59:47Z	2026-12-10T21:10:16Z	13fb18edca215e096e24de99edc32c21cf63c6a9	SNOW-4672573: Trace async SQL failures using submission-local context
+unslothai/unsloth#20523	2026-12-01T14:08:46Z	2026-12-02T16:35:23Z	d6c8a7d8174d5ab1fab83a190c270507ff57fdba	Studio: download S3 speech audio clips concurrently
+apache/iceberg-python#4527	2026-11-30T06:34:38Z	2026-12-03T14:29:07Z	251bfa9ed5205024d10537ba91f1358759af5792	Use cachetools to make the manifest content cache thread-safe
+scipy/scipy#26878	2026-11-29T03:19:51Z	2026-12-04T16:47:35Z	40960087786198b6a7a35612ab3857e32d64598f	BUG: spatial, interpolate: make `Delaunay.transform` thread-safe and fix use after free
+numpy/numpy#33486	2026-11-27T07:02:50Z	2026-11-28T20:20:32Z	61ae52f1aef6b3a4e2d62af9ea830cc24a7784bb	DOC: fix thread-safe parametrization example
+pydantic/pydantic-ai#14658	2026-11-26T10:31:38Z	2026-11-26T14:33:03Z	9f2f69a0b571f5e4e40df4c7349b7e483d7ba0ae	Document thread-safety requirements for sync tools
+aiogram/aiogram#2079	2026-11-22T01:43:33Z	2026-11-22T20:26:14Z	cd560e2cd6e78d2644698bd0b5c2a4d94a7336b7	F-01: Thread-safe MemoryStorage
+jax-ml/jax#42776	2026-11-19T19:17:52Z	2026-11-19T19:53:20Z	a2065d9042425c27baf88c534ce7b322ab30844f	[jax-buildcop] Mark `LaxTest.testMulhiForwardCompatLowering` as thread-unsafe
+chdb-io/chdb#808	2026-11-19T13:56:45Z	2026-12-10T02:17:33Z	fd3c219f733d27eb78f17a48590f999c87ed1b69	Pool in-memory connections and make Python and DataStore execution thread-safe
+snowflakedb/snowpark-python#4514	2026-11-16T21:31:03Z	2026-11-20T00:07:40Z	4b32be9b3b76404d29b34aed32ad6eea0951d14b	SNOW-4412751: Keep empty lines of the SQL when removing trace comments
+astropy/astropy#20859	2026-11-13T19:02:04Z	2026-11-14T16:13:56Z	1cb2c2851cd7e55170895f4668980f80a3f44f17	Make SigmaClip thread-safe by not storing bounds on the instance
+datahub-project/datahub#21191	2026-11-11T16:05:39Z	2026-11-13T13:35:58Z	ce86e3161b54bd6118a96901022a6e90f3fe4654	feat(ingest/qlik-sense): trace on-prem QVD lineage from load scripts
+DataDog/dd-trace-py#21672	2026-11-11T12:12:37Z	2026-11-19T10:54:57Z	ab4811701668a7c12431e61398ef95b87b41f31d	fix(internal): hold ddtrace threads until module cloning completes
+openai/openai-agents-python#5722	2026-11-10T08:57:10Z	2026-11-10T14:04:27Z	8884220947153e70bb4953e10a6d521855454796	Native command environments, trace metadata, and original history
+numpy/numpy#33265	2026-11-09T22:55:39Z	2026-11-10T01:28:55Z	a062c1860bc40b09d9c9b26f203e610d50b2ac66	REV: "BUG: make SeedSequence.spawn thread safe (#32889)"
+unslothai/unsloth#17171	2026-11-08T20:53:23Z	2026-11-24T02:07:51Z	1053bacf2bd427689bc10961ad6d47e1efcf7b45	Studio: prevent model load thread-unsafety by making accelerate's init_empty_weights per-thread so concurrent skeleton builds cannot leave torch patched
+facelessuser/soupsieve#359	2026-11-07T18:52:02Z	2026-11-07T19:25:29Z	21970f490260aa46da9c655fa3861d7115d39c93	Make SoupSieve thread safe
+numpy/numpy#33225	2026-11-05T20:52:50Z	2026-11-06T03:01:35Z	dc5436cd64276cafee826d581133264d1df60f8d	BUG: make SeedSequence.spawn thread safe (#32889)
+vllm-project/vllm#65932	2026-11-05T15:00:19Z	2026-11-12T05:39:15Z	cfe069c9e229dea2ae71acaa1b76f50a2fa98982	[Bugfix][Frontend] Pool HF fast tokenizers in BaseRenderer so concurrent truncation stays per request
+snowflakedb/snowpark-python#4464	2026-11-03T23:21:38Z	2026-11-06T21:22:57Z	9c94411868a0e05ab50ceb4608a96d947e5d5753	SNOW-4422355: Use the lightweight DataFrame trace for the error experience and remove its AST dependency
+snowflakedb/snowpark-python#4463	2026-11-03T22:35:27Z	2026-11-05T22:31:33Z	dcc9b8a9282fed35be47303e08a8b859c4c10489	SNOW-4422355: Record a lightweight DataFrame trace next to the AST for the debug features
+bootphon/phonemizer#226	2026-11-02T15:19:20Z	2026-11-02T15:39:58Z	7234b50949f27239b0be30a97c6e7a0b062a56a8	Fix 3.4.0 regressions: festival import error and thread-unsafe backend cache
+PostHog/posthog-python#1167	2026-11-01T11:11:23Z	2026-11-02T15:56:42Z	9ebfb87ce3eefb2f3672c99e1b4f083013fe864b	fix(flags): treat concurrent fallback-cache eviction as a cache miss
+gordon-code/cuid2#73	2026-10-30T16:40:23Z	2026-10-30T19:11:50Z	7b26e8de3994c60e8d5e3d49991d0b6d9f90fe2d	fix(generator): makes generator state fork- and thread-safe
+unslothai/unsloth#15786	2026-10-28T14:28:12Z	2026-10-29T10:08:53Z	f6f13c006f98c97629f0fb7c552776b417ef76d6	Studio: fetch ShareGPT+image row images concurrently, in row order
+hardbyte/python-can#2116	2026-10-27T04:27:36Z	2026-11-26T21:18:00Z	5304e1ba152fb7e2f6666931093842a7488d9b94	fix: share ThreadSafeBus send lock with default periodic tasks
+scipy/scipy#26491	2026-10-24T18:55:48Z	2026-10-25T07:04:02Z	718b69b177ab76f9ba6459a468b2be889ddb2510	BUG: io.matlab: make savemat thread-safe
+pyathena-dev/PyAthena#1344	2026-10-24T05:33:50Z	2026-11-12T00:50:48Z	6589eb6efeeddbd83e9faf07b879f6bd4270afa1	Run the batch operations of S3FileSystem concurrently (GH-1322)
+langchain-ai/deepagents#7209	2026-10-23T20:16:10Z	2026-10-23T20:34:22Z	5a3039b4b63464b8d62b573bac142b7d0cd76470	perf(code): cache LangSmith secret redaction across traced runs
+docling-project/docling#4941	2026-10-21T16:28:44Z	2026-10-28T07:58:46Z	868768fe2cf92086f04c3fb080aa3ded8dbba914	fix(ocr): stop concurrent conversions from crashing the tesserocr engine
+BerriAI/litellm#47680	2026-10-20T23:06:59Z	2026-10-26T22:40:20Z	7045139c3a6fe81f80895cb3887882056b5755fe	fix(router): stop concurrent deployment deletes from crashing deployment lookups
+beartype/plum#343	2026-10-20T11:57:17Z	2026-12-04T08:51:37Z	a7be3413cf7f7755e0e4086885116664c6a964d2	Preserve registrations added during concurrent resolution
+BerriAI/litellm#47468	2026-10-20T01:23:41Z	2026-10-26T18:44:30Z	38f318e73659c5ae73c7ce26f387e1933ba210e9	fix(otel): decide per-team Arize sampling from the trace id so every pod agrees
+pydantic/pydantic-ai#10663	2026-10-19T23:03:13Z	2026-10-20T04:43:29Z	d81cd29c38819e259f11bcea6b22574d8c9fb40a	Align request trace serialization on `v1`
+pydantic/pydantic-ai#10605	2026-10-19T03:02:28Z	2026-10-19T03:22:00Z	b90f46813e7f659640c75d1a581576e6ad5bac39	Export native `douwebot` traces to Logfire
+PostHog/posthog#117304	2026-10-14T20:21:26Z	2026-10-14T20:57:23Z	897c8ba28cd63ff88ea6a0c13e5d4a7ea5b59c13	feat(data-warehouse): add 2 missing tables to the Dynatrace source
+getlogbook/logbook#674	2026-10-10T23:13:43Z	2026-10-10T23:31:18Z	e849755309a007ed9156af21073513afcfa9a652	Make network syslog formatting thread-safe
+airbytehq/airbyte-python-cdk#1200	2026-10-06T07:58:54Z	2026-10-06T09:31:36Z	74a2f5e8be87ffc39a78d75d3f7fe7b3fae9498d	fix(http): make the sqlite request cache thread-safe
+numpy/numpy#32889	2026-10-05T18:41:05Z	2026-11-03T15:18:52Z	651234f9e9dff32ad2b32bc857b8c4a2a2f1f677	BUG: make SeedSequence.spawn thread safe
+numpy/numpy#32878	2026-10-05T13:59:33Z	2026-10-05T15:24:02Z	52aa19f54c6444fbd3cf5d486e5bb93977e6ea3f	TST: Make buffer-info corruption test thread-safe
+scipy/scipy#26316	2026-09-30T17:18:00Z	2026-10-16T18:45:20Z	998d4a7650609829b0348afccdf2e7106bb18aed	TST: stats, special: make slow tests thread-safe under pytest-run-parallel
+python-pillow/Pillow#10082	2026-09-29T17:15:04Z	2026-11-16T21:06:02Z	9139a8f18fa8a32637846fe4a21afc118f509078	Add handbook page for thread safety advice
+Blosc/python-blosc2#713	2026-09-21T20:05:41Z	2026-09-24T15:13:43Z	bf8ae3c57f06700b8e664df3534bf0990ab5f7ee	Fix two NDArray thread-safety bugs blocking free-threaded support (#555)
+microsoft/mssql-python#797	2026-09-17T22:12:18Z	2026-12-15T07:18:40Z	c1854af3a2f3130ad9b79547728f579950807469	FIX: Prevent connection pool size drift when close races failed open (#746)
+astropy/astropy#20425	2026-09-17T13:41:30Z	2026-09-17T20:42:29Z	44da8ea4890877df41ab12dbc36eadc6b5fbf679	Fix a race condition in ``WCS.__deepcopy__``
+snowflakedb/snowpark-python#4372	2026-09-15T05:52:01Z	2026-09-18T21:25:21Z	465f3e1d41d32109ca11715f3b917dde8c5af2d4	Document thread safety in the Session class docstring
+PostHog/posthog-python#957	2026-09-14T22:06:27Z	2026-09-18T14:11:52Z	7abd976e27d2716903c0493987593a392c9d6135	feat(traces): wire tracing into the client
+PostHog/posthog-python#956	2026-09-14T22:06:23Z	2026-09-18T14:11:51Z	186d204368f2016471b82a952d98b147bd03ca7a	feat(traces): before_span_send hook
+PostHog/posthog-python#955	2026-09-14T22:06:19Z	2026-09-18T14:11:50Z	5563ab93a04a6e2a374aa2cddac28fce8c0b64b1	feat(traces): per-span limits and exception stacktraces
+PostHog/posthog-python#954	2026-09-14T22:06:15Z	2026-09-18T14:11:48Z	6786b5f2d6b51ea0d5523dc822492894885dbd6e	feat(traces): span export queue with retries
+PostHog/posthog-python#953	2026-09-14T22:06:12Z	2026-09-18T14:11:47Z	ff7decc273547864b45a2415d26673537b76e82e	feat(traces): span pipeline
+PostHog/posthog-python#952	2026-09-14T22:06:09Z	2026-09-18T14:11:46Z	d7d43c85c8cbf1b740a720e9b0fd89d4d34c80bf	feat(traces): span batch transport
+jannikmi/timezonefinder#681	2026-09-14T09:41:03Z	2026-09-15T19:57:42Z	2bfe4e4aab9d01cf4d09ec9a547748741339a843	FT-4: make the thread-safety documentation say one thing
+xhluca/bm25s#198	2026-09-14T06:50:58Z	2026-09-18T15:57:40Z	e21ca718464054fbdaf5ce51160399e496f878f4	Add support for GIL-free concurrency
+Kludex/uvicorn#3134	2026-09-12T16:34:27Z	2026-09-24T19:58:35Z	cd7ef6d31c1a09a3653f326cda7813d35ffd6082	Remove races from supervisor tests
+googleapis/google-cloud-python#18329	2026-09-10T08:30:31Z	2026-10-13T09:21:10Z	f2a791f3c30d800ebe637e41ba88e99130142a11	perf(spanner): optimize built-in metrics hot path and harden concurrency
+jax-ml/jax#40528	2026-09-08T09:20:00Z	2026-09-08T09:37:06Z	21ac7e003f0e1a1258b7b6cbdce39735cd6cdc74	[pallas] Use thread-safe `jtu.ignore_warning` instead of `warnings.filterwarnings`
+confluentinc/confluent-kafka-python#2350	2026-09-07T09:35:00Z	2026-09-18T09:29:03Z	aa81db7d5a2389e7f15b3ebd6193046548ea2c67	[NOGIL] Make Message class methods thread safe
+beartype/plum#316	2026-09-04T19:53:52Z	2026-09-14T18:33:37Z	09cded65bd7cb28d98f8ec03d37ea7c3657ad2a7	fix(function): do not cache a resolution a concurrent clear invalidated
+jax-ml/jax#40468	2026-09-04T16:44:26Z	2026-09-04T17:35:14Z	e5d9421e116abf76de6229cae19da21ededc5b76	Make PyArray thread-safe.
+BerriAI/litellm#39654	2026-09-03T22:03:12Z	2026-09-08T23:23:22Z	3165951e6d0b795290ddb18453984a14bff9bf5c	feat(otel v2): send a key's or team's whole trace to its own destination
+confluentinc/confluent-kafka-python#2346	2026-09-03T10:16:48Z	2026-09-04T09:32:33Z	c55f7ae909f0c68b53a1fb98d05bebc3599d6fa5	[NOGIL][Cherry Pick] Guard AdminClient against concurrent close() vs method-call races
+cupy/cupy#10242	2026-08-31T13:16:43Z	2026-08-31T15:19:33Z	f04d51e6a620fc863c5b57dc4de6d7ffbf9801da	TST: Mark test as thread-unsafe (mutates global pinned allocator)
+aws/aws-durable-execution-sdk-python#685	2026-08-27T04:32:16Z	2026-08-31T17:13:10Z	b29edadf7e9ef1b50229bb88531f5f3a1534a203	feat(otel): add structured trace-context types and execution-trace resolver
+tableau/server-client-python#1871	2026-08-24T14:52:33Z	2026-09-09T05:43:22Z	fa69a606a4b956ac582c4ee3e261dd7060a33cae	Make Server thread-safe with per-thread sessions
+home-assistant/core#180010	2026-08-24T14:22:42Z	2026-08-24T17:24:45Z	404dd9267a43483b0c70265f2eb1ba45330a2b28	Fix freezegun thread race dropping recorder events in tests
+holoviz/param#1171	2026-08-24T07:57:34Z	2026-08-24T09:31:55Z	b2f6f8572335312f61444d5ec680560427c82dd5	Fix thread-unsafe init cache rebuild and unmask errors
+ultralytics/ultralytics#25885	2026-08-21T11:51:17Z	2026-08-21T14:13:30Z	3a6542320f007e762bff53a13c2bc441ff2ffeb4	Make restricted checkpoint loading thread-safe and 40% faster, simplify RLE prior
+jelmer/dulwich#2366	2026-08-20T17:42:25Z	2026-08-23T22:49:59Z	8afc2ef78ab8f2de4e236c0e97c86b619f52bac8	Make Pack.get_raw thread-safe
+BerriAI/litellm#37603	2026-08-20T09:11:37Z	2026-08-23T02:13:48Z	d447be15b965a052e49a2d3c0b9f538d85c9d865	feat(newrelic): per-team New Relic trace routing via team callbacks
+jelmer/dulwich#2365	2026-08-19T18:00:03Z	2026-08-19T19:40:06Z	9025b1b6877fae3cda00c79a387eeb6f2b990a02	Make concurrent ``PackData`` reads thread-safe by mmap-ing pack contents
+microsoft/agent-framework#7757	2026-08-19T08:14:05Z	2026-09-16T04:46:58Z	0ad2e4460cefc405e509379b9c35cf5544d764c0	Python: fix: make concurrent FileCheckpointStorage saves not race on a shared temp path
+PostHog/posthog#84547	2026-08-18T15:33:20Z	2026-08-20T12:12:50Z	48dc9ff8be7d860a2a80631bfbd42659fcbfe988	chore(ci): trace every master workflow run into PostHog
+PrimeIntellect-ai/prime#842	2026-08-14T03:30:41Z	2026-08-18T21:44:20Z	1c8b8ba697792f2f91fa6bcfc364d7b4f1857dc8	async traces client
+scikit-learn/scikit-learn#34729	2026-08-11T14:53:07Z	2026-11-30T16:33:57Z	99aac4ff098811ab702ef992164682a6cfa7b6f3	MNT Test for thread safety contract: inference methods shouldn't modify the estimator
+pika/pika#1682	2026-08-10T22:26:14Z	2026-08-11T16:26:24Z	2f5fc98c281e2ef3bfb38319c6995f636fd8e8f2	Rename ThreadSafeConnection/Channel to Connection/Channel
+pika/pika#1680	2026-08-10T09:43:58Z	2026-08-10T19:56:00Z	141f84579159599165fcf24b99e52890af8c2fbc	Fix: gh-1679 (Reject work scheduled on a closed ThreadSafeConnection)
+marin-community/marin#7996	2026-08-05T19:52:33Z	2026-08-14T04:57:27Z	3b4c296836c63c0f271bf9c1c1d49a075ccd9768	[zephyr] Read chunk-file schemas concurrently in _unify_frame_schemas
+BerriAI/litellm#35866	2026-08-05T00:51:57Z	2026-08-07T00:07:43Z	988ee8b85ddeaaadc98875777e12c380fb3c618a	fix(proxy): promote caller metadata trace fields into litellm_metadata
+pydantic/pydantic-ai#7007	2026-07-31T22:04:13Z	2026-12-08T21:08:15Z	f2eae9f9ae228664e53718d12c69f6fd4217f426	Add `max_tool_concurrency` to `Agent`
+scylladb/python-driver#949	2026-07-30T07:27:39Z	2026-08-01T02:29:07Z	d99dc460db7066dbafd15103198c1085b3c6623e	test: fix TcpProxy close/race in NLB test helper (test_client_routes.py)
+kedro-org/kedro#5695	2026-07-27T12:16:47Z	2026-08-19T15:05:53Z	5608cd79c8c3ecfeba83896eb8d8f1273d4eb305	Fix thread safety in `_ProjectPipelines`
+keras-team/keras#23326	2026-07-24T23:51:30Z	2026-07-28T23:14:31Z	0f351d158c9e4c1ab0d8ec1b6b86984162d1a8b0	Fix TraceContext error for NNX backend reported in https://github.com/keras-team/keras/issues/23289
+confluentinc/confluent-kafka-python#2315	2026-07-23T20:34:13Z	2026-07-24T15:19:18Z	e59ad0fc453769bb1a3d71390d9145d9b1a8c147	Fix race conditions
+PrefectHQ/prefect#22571	2026-07-21T16:38:33Z	2026-07-22T13:49:59Z	2ce58a6eca46c85d3305de478a0d5ca2ec5dc3bc	Guard non-thread-safe TTLCache in `_read_toml_file` with a lock
+ray-project/ray#64899	2026-07-21T09:17:32Z	2026-07-28T01:30:15Z	e3fda936f884246738bf2fa7e5226167842c8fd7	[Core] Fix spurious OwnerDiedError during graceful raylet shutdown
+googleapis/google-cloud-python#17774	2026-07-20T14:56:51Z	2026-07-21T09:30:21Z	0719f1ec1d4146dbfc96d24c95b7ccafd31ab447	fix(proto-plus): make Marshal thread-safe and handle race conditions
+narwhals-dev/narwhals#3807	2026-07-20T08:55:20Z	2026-11-29T12:11:11Z	3781efde49548967ae079ce422ec683505824562	fix: thread-safety for DuckDB and `narwhals.sql`, with a free-threading test suite
+open-telemetry/opentelemetry-python#5437	2026-07-19T01:13:07Z	2026-07-31T17:43:45Z	cd298d545dfdd04a16906e934a0f8b31bf834090	opentelemetry-sdk: make methods on FixedSizeExemplarReservoirABC thread safe
+pika/pika#1651	2026-07-17T01:15:51Z	2026-07-28T21:01:43Z	2e7e1e784f1b56de041aa0670f7354dc8a2f4232	Bound work queues in `ThreadSafe*` adapters.
+fastapi/fastapi#16013	2026-07-16T14:41:51Z	2026-07-16T14:57:38Z	7fe315c21afb8a57a2b559772e0f7ced7e5d071a	🐛 Refactor router route building to make it thread-safe, mainly relevant for tests running in parallel threads (uncommon)
+fsspec/filesystem_spec#2073	2026-07-14T01:58:25Z	2026-09-23T14:49:53Z	20bc7272ce70b75aa1b6af175a6acd269d049c1c	Make async lock initialization thread-safe
+beartype/plum#281	2026-07-13T20:55:38Z	2026-07-19T23:47:27Z	7168ff494722829e6f140b3a99bde3ccc88caefd	Make concurrent dispatch resolution thread-safe (#274)
+pydantic/pydantic#13438	2026-07-13T17:28:08Z	2026-07-16T20:13:57Z	bcdee29e0943f0cd1ce9d1da3aeeb2fb87cf0a16	Make model rebuilding logic thread safe
+unslothai/unsloth#7099	2026-07-13T07:45:35Z	2026-07-15T09:46:55Z	4beb0a3a5f30d6a98d26c71d93c22067a2c418b5	Studio: force-terminate a stuck training stop after a grace period
+fsspec/filesystem_spec#2064	2026-07-09T10:07:39Z	2026-07-20T16:59:56Z	918451a300667f1032e7c794f710a827581d99ba	fix: Make Cached metaclass instance instantiation thread-safe and fork-safe
+scikit-learn/scikit-learn#34449	2026-07-08T16:07:02Z	2026-07-10T16:18:04Z	6b9e392862ac86f6a3f3b71ee89622d5af49bb4e	TST Fix test_frozen.py not thread safe
+BerriAI/litellm#32397	2026-07-07T23:37:46Z	2026-07-08T05:47:04Z	d6cbf6e7e320f64138ccb0bcb847baae394fde2b	feat(ui): expose MCP max_concurrent_requests in server create and edit forms
+unslothai/unsloth#6918	2026-07-07T02:39:21Z	2026-07-07T02:43:16Z	8ba46b566a2740de4fba3cdf85ef503b005e8034	Studio: close switch/cancel races during model load
+microsoft/agent-framework#6935	2026-07-06T15:47:24Z	2026-07-06T16:24:49Z	c09408cbd67d6d2f24521a911e9d9991e876c8f7	.NET: Fix flaky OpenTelemetryAgentTests via thread-safe activity collector
+pika/pika#1637	2026-06-29T14:10:32Z	2026-07-08T11:24:54Z	5970a5c6b1dfaeb76497cdb83813e07a2e77f141	Add ThreadSafe examples for publisher confirms and long-running publisher
+scrapinghub/dateparser#1346	2026-06-29T11:05:19Z	2026-08-24T14:59:12Z	cd9bb13e63f41eb5f44074cfdc73a41aa62293e1	Make thread-safe
+launchdarkly/python-server-sdk#451	2026-06-25T16:56:18Z	2026-07-16T15:50:31Z	eb172d2cb84f0bde2f033e15b4d1573726305028	chore: Add async support classes for concurrency and HTTP transport
+redis/redis-py#4136	2026-06-25T15:22:54Z	2026-07-03T10:29:34Z	ef83cd8aac814481f18e30921736a7222daa6b7d	fix(hiredis): raise ConnectionError instead of AttributeError on concurrent disconnect
+snowflakedb/snowpark-python#4265	2026-06-23T21:55:15Z	2026-06-26T00:06:54Z	85e4254d4e082c06b2bb2b22f2521e9049af0145	SNOW-3654851: escape single quote and backslash in Lineage.trace
+plotly/dash#3824	2026-06-17T15:14:16Z	2026-06-30T14:02:06Z	a28a4584dbd964a0442573fa62b6d5ded6625b1c	Bugfix: Fix quart threadedrunner stop graceful shutdown
+python/mypy#21620	2026-06-16T10:53:01Z	2026-06-16T15:42:52Z	0cd154158ab2829a2f8c7a2728c7d4ed55e8f193	[mypyc] Make function wrappers thread-safe on free-threaded builds
+python/mypy#21616	2026-06-15T15:30:16Z	2026-06-15T18:04:28Z	0da2bbdb9e90f264738e24fa7881c27d97d8bf65	[mypyc] Make some dict primitives thread-safe on free-threading builds
+python/mypy#21614	2026-06-15T14:14:30Z	2026-06-15T18:05:05Z	22a9cfd1595798810e27ef145ea4c989ccdcc883	[mypyc] Make list remove and index thread-safe on free-threaded builds
+statsmodels/statsmodels#9842	2026-06-15T10:23:18Z	2026-06-15T12:25:02Z	b5a94e2790f54ac788b198a517ea4ca95e545c51	TST: ATtempt to avoid rare failures in thread-safe
+unslothai/unsloth#6159	2026-06-10T17:29:21Z	2026-06-10T17:47:52Z	50e4e9c45902cd6241f75ed2b4aeb8a56bbb8928	Studio: gracefully disable MTP when the model has no head or drafter
+jax-ml/jax#38353	2026-06-10T14:54:50Z	2026-06-10T15:19:07Z	ae7fcea37e4c8e0a0db05969896ea829a6543a77	Refactor JAX config and name stack decorators to be thread-safe and re-entrant.
+UKGovernmentBEIS/inspect_ai#4183	2026-06-09T08:42:17Z	2026-06-26T13:28:22Z	98da95b460f1cc29374890a4550d3bb15544b260	Add read_eval_log_samples_by_id for concurrent subset reads
+PostHog/posthog#61967	2026-06-06T08:05:51Z	2026-06-07T17:02:19Z	8c8e6c61ccdea79c295763d7004b587dee98fcfe	chore(tasks): de-flake start=latest stream test by removing fakeredis race
+astropy/astropy#19862	2026-06-03T13:25:37Z	2026-09-16T13:59:41Z	f9790e390ccd60493ce34603e3e62714eda42469	Avoid NaN <-> UNDEFINED conversions in astropy.wcs to improve thread-safety
+scikit-learn/scikit-learn#34187	2026-06-02T17:55:29Z	2026-06-09T08:30:05Z	fab08f7d7b3b3be3ce81d6e0c33b1e9368b2a098	PERF Thread-safe binary tree (BallTree/KDTree), makes KNeighborsClassifier as much as 2-3× faster
+streamlit/streamlit#15404	2026-06-02T16:09:52Z	2026-06-04T16:09:11Z	c10111bdde817d56c261de1cace155ef01599576	[refactor][Parallel Fragments] PagesManager thread safety: atomic set_pages_and_resolve() and lock-protected get_pages()
+DataDog/dd-trace-py#18400	2026-06-02T10:45:57Z	2026-06-03T16:05:10Z	43666e0a82e9d917437204705b831902f3897df9	fix(tracing): fix extra_services race condition in SharedStringFile
+saghul/pycares#315	2026-05-29T12:20:38Z	2026-05-29T13:35:27Z	240e9d5de0cd9847e9c00aa651e157eee6e2d5c7	Make all Channel methods thread-safe
+ifduyue/python-xxhash#154	2026-05-28T15:38:22Z	2026-05-30T07:25:39Z	945da729d7081c256cab54788ff795a6ad3c9433	Add per-object locking for thread safety, sub-interpreter and free-threaded Python support
+stanfordnlp/dspy#9840	2026-05-27T11:30:06Z	2026-05-27T14:04:16Z	46c88455f8cc1a213f8da71473abe3f400882e28	Make lazy optional imports thread-safe
+BerriAI/litellm#28876	2026-05-26T13:30:09Z	2026-05-26T13:33:49Z	75758a25b35d70af68fa84e786135d2e072b1c0d	feat(arize): route Phoenix traces via per-project TracerProviders
+marin-community/marin#5930	2026-05-23T05:40:17Z	2026-05-23T06:18:41Z	1084a9a9d5785ce0621cb7662dcb41eb660807c8	iris: thread-safe lazy resolve in ActorClient.rpc_client
+scikit-image/scikit-image#8190	2026-05-22T14:26:27Z	2026-05-22T15:18:42Z	4ea6678d47cc7127815174303365a15e2f194fbb	TST: delete unnecessary pytest thread-unsafe marks
+marin-community/marin#5906	2026-05-21T22:53:48Z	2026-05-22T03:59:06Z	4e55ea8346d8a07dfda9e6360896537718e28321	fray: thread-safe lazy resolve in IrisActorHandle
+networkx/networkx#8659	2026-05-21T22:08:36Z	2026-06-07T22:29:25Z	e187ba20b38583a329c960062e4b9e0f23c8fc74	BUG: Make argmap._lazy_compile thread-safe
+alisaifee/limits#352	2026-05-21T20:48:49Z	2026-06-22T23:46:19Z	f7d1eef524a55301956a21a07853423632605b80	Make memory storage threadsafe
+pytorch/tensordict#1711	2026-05-21T19:04:29Z	2026-05-21T19:05:53Z	a231f85294a61d4e174f5a40a7173607590bd38a	[BugFix] Attempting to make tensordict device transfer marking thread safe [Duplicate]
+pallets-eco/cachelib#461	2026-05-13T12:17:08Z	2026-05-13T21:02:17Z	e1a1a02c578e915dc75761b5a0dc2093e7e00853	Make `SimpleCache` backend thread-safe
+CodSpeedHQ/pytest-codspeed#120	2026-05-12T23:37:29Z	2026-05-12T23:37:43Z	fda1fbc5f59ea9db783a13a2052c872d22ed9d28	feat(hooks): declare native extension free-thread safe
+rq/django-rq#795	2026-05-11T13:12:41Z	2026-05-11T13:19:07Z	ecd824c3a9a9b7843390f030ccb137141d85620d	Handle stale job registry entries gracefully in admin templates
+OpenHands/software-agent-sdk#3191	2026-05-10T15:56:57Z	2026-05-29T04:44:28Z	9d65e9f140a40f9aed2cde0aa0659a5867f1bf7d	Fix RemoteConversation FINISHED stop-hook race
+stbenjam/skillsaw#131	2026-05-10T11:14:28Z	2026-05-10T12:21:56Z	e37a0f7102661bb69596e6a7811f17f4d57c16bc	fix: thread-safe per-file cache invalidation in parallel LLM fix
+PostHog/posthog#58163	2026-05-08T16:54:24Z	2026-05-08T17:25:05Z	20e91e3a13c765e3aaa9636f677b1eca93f634cf	fix(phai): Freezegun leaks and fails concurrent Temporal workers
+pika/pika#1582	2026-05-08T14:44:32Z	2026-06-02T14:51:04Z	3ecafc69897d7c7ca2c15ce8e463d40acf15451c	Add ThreadSafeConnection: fix _tx_buffers race and thread-safety bugs
+airbytehq/airbyte-python-cdk#1015	2026-05-07T09:01:09Z	2026-05-19T13:35:53Z	f67a9d99a3013c6d1af1c97e7e4272c60ce85a91	fix(concurrent-cdk): enforce runtime cap on concurrent partition generators to prevent deadlock
+agno-agi/agno#7797	2026-05-04T19:53:31Z	2026-06-12T15:48:55Z	9b57a1db7a3c9ee034c32a98814860de4aa92393	fix: remove per-response Gemini cleanup causing thread-safety race
+DataDog/dd-trace-py#17773	2026-04-30T04:39:52Z	2026-05-31T18:08:14Z	86fc5da539bf64b9fedef51bbd2c76b5f3802d8a	feat(aws_durable_execution): persist trace context across suspend/resume
+streamlit/streamlit#14969	2026-04-29T15:53:00Z	2026-05-07T08:11:16Z	23cfb85b8528c2000080af5fe37321a2a919afcb	[refactor][ParallelFragments] Replace bare set fields on ScriptRunContext with ThreadSafeSet
+rq/rq#2395	2026-04-29T08:48:40Z	2026-05-09T09:03:58Z	6b3955c3415119d19f168a7032889a864c1e67fb	fix race condition preventing restarting worker
+vllm-project/vllm#41181	2026-04-29T01:25:39Z	2026-05-05T14:04:02Z	20dcd984f9a49b8dc69c400486eed50953cb16cf	[Bugfix] Fix `RuntimeError: Already borrowed` by adding thread-safe Hugging Face fast-tokenizer wrappers
+vllm-project/vllm#40059	2026-04-16T20:41:46Z	2026-04-24T01:20:31Z	c9bf77df92a3526575756f576127268474068e96	[BUG]: fix HF tokenizer concurrent borrow in tool parsers
+nolar/kopf#1303	2026-04-16T16:43:31Z	2026-04-16T17:14:04Z	25713889e1cd9215a7918c9f42d781b4314e87a8	Improve thread safety in debug mode of event loops
+pika/pika#1546	2026-04-16T01:00:40Z	2026-04-27T13:53:18Z	558f85ec0f1842d73c8e70a31e9f66a084fef83f	Jpaluska/add threadsafe publisher example
+cupy/cupy#9866	2026-04-14T13:39:39Z	2026-04-14T22:32:57Z	1ba8ffab9758751be606d1c8f73ed614438b6364	BUG: Make `cutensor` bindings threadsafe (and some small fixes)
+ray-project/ray#62548	2026-04-13T02:15:29Z	2026-04-17T20:25:53Z	70b52debd8ee7c200d65f63b38225be8e0d4dd2d	[serve] Fix race condition in multiplex LRU cache update using move_to_end()
+astropy/astropy#19559	2026-04-10T17:57:32Z	2026-04-24T09:24:31Z	d690055a0e06c1f776ffed025d97ccbb5c2bfaf1	BUG: ensure thread safety in `set_temp_(cache|config)` context managers
+datahub-project/datahub#16964	2026-04-09T12:50:00Z	2026-04-20T13:50:21Z	25b2e08af339b275d89c9af5bd2e1758ecf2e8a3	fix(ingestion/registry): add threading lock to prevent race condition in PluginRegistry
+mlflow/mlflow#22470	2026-04-08T13:56:28Z	2026-04-08T14:59:38Z	bafb3b7da639cec25b8c8e614c806ed68951233d	Fix teardown stall in `test_otel_trace_received_telemetry_from_mlflow_client`
+numpy/numpy#31184	2026-04-07T18:03:46Z	2026-04-09T21:28:49Z	563c6049923e52f37a31198019b53ec564a50c7a	BUG: Use dict to store ufunc loops (fixes thread-safety)
+marin-community/marin#4440	2026-04-06T16:38:31Z	2026-04-06T18:04:26Z	bb7db99759d25f4c43d40b4de9cb8d736cb4922f	[rigging] Fix S3Lease thread-safety: per-lock-path botocore client
+OpenHands/software-agent-sdk#2719	2026-04-06T10:50:56Z	2026-04-08T06:39:45Z	e2459a33ecaf5b6d4f63c49f67c90b0683271ded	feat(tools/task): make TaskManager thread-safe for parallel execution
+PostHog/posthog#53127	2026-04-01T22:29:40Z	2026-04-02T13:28:36Z	398cffbc0b8c36af65e975af42daea9709cee78c	feat(messaging): optimize backfill performance with single JSONExtract and concurrent filters
+scylladb/python-driver#766	2026-03-26T10:06:42Z	2026-09-11T23:10:34Z	aa1915d3e53f43f6cbcde1d845fe37b3b8cfe098	fix: test_successful_wait_for_connection test: make HashableMock thread-safe to fix flaky Windows CI
+langchain-ai/langgraph#7274	2026-03-25T15:13:09Z	2026-04-29T22:23:32Z	40ab009c62fe0a4b2e99d3119a72c0c6b73edd32	feat: allow graph to graceful shutdown/drain by request
+apache/airflow#64156	2026-03-24T10:48:06Z	2026-03-25T07:12:32Z	-	[v3-1-test] Fix `TypeError` crashes on `/users/list` and `/roles/list` in FAB UI caused by concurrent API schema requests
+huggingface/transformers#44924	2026-03-22T11:46:49Z	2026-03-23T16:13:24Z	dda546845f97eb4c6e22df6a2b7fbd865199ada4	Continuous batching thread safety
+bastibe/python-soundfile#480	2026-03-21T23:58:05Z	2026-04-20T12:17:26Z	13f8e205a550a34804d00853d0a409353d0c246f	Fix sf_error(NULL) race condition under concurrent open failures
+apache/airflow#63986	2026-03-20T12:32:24Z	2026-03-24T10:01:23Z	f6621f3015d6686c7c18061d1d3b46b7745be107	Fix `TypeError` crashes on `/users/list` and `/roles/list` in FAB UI caused by concurrent API schema requests
+datahub-project/datahub#16579	2026-03-13T17:57:38Z	2026-03-13T21:12:58Z	d8199278f8838de3c9e15fc8aec9834c4c291185	fix(bigquery): pass explicit credentials to GCP clients for thread safety
+BerriAI/litellm#23542	2026-03-13T11:23:44Z	2026-03-14T17:15:36Z	24ae5cc3979438921ac57c49b47a46644e6f8c5e	fix: silent metrics race condition
+crewAIInc/crewAI#4827	2026-03-13T02:14:56Z	2026-03-13T19:28:12Z	c5a8fef118b461e8053d14a78c2a53b87982c647	fix: add cross-process and thread-safe locking to unprotected I/O
+microsoft/agent-framework#4662	2026-03-12T22:08:31Z	2026-03-18T00:53:43Z	c74b1b08eb2f579386563c34f2817a6697f03bb9	.NET: Fix race condition issue in FanInEdge while processing messages.
+scipy/scipy#24799	2026-03-12T20:04:01Z	2026-03-25T08:55:11Z	5ca1cdc59fa690774003376e63d74c7580490f0b	ENH: spatial.KDTree: make thread-safe via immutability
+skypilot-org/skypilot#9068	2026-03-12T18:34:05Z	2026-03-12T20:26:04Z	78bdba5bcd6b8cbcab7d2604b5903eac156f5a51	[API Server] Fix concurrent Alembic migration crash on startup
+awslabs/aws-embedded-metrics-python#140	2026-03-12T13:29:55Z	2026-03-18T23:22:24Z	fec9edb76e55dd2ec79733851e77dd0fe1c44346	fix: use sys.stdout.write for thread-safe output in StdoutSink
+OpenHands/software-agent-sdk#2383	2026-03-11T05:27:24Z	2026-03-23T16:11:33Z	fbd848bdfad14dc1c88ee0c6130dded9ab4ff087	fix: use asyncio.Event() for thread-safe initialization state
+marin-community/marin#3460	2026-03-09T22:48:14Z	2026-03-09T23:50:15Z	911593119e3e47524d79068c3c465c284f67987d	Fix smoke test: remove psutil dependency, fix concurrent SQLite reads
+bridgecrewio/checkov#7456	2026-03-05T17:15:51Z	2026-03-08T07:31:25Z	e99bc8653bee197560ff14b1a4039d9661da710f	fix(secrets): eliminate race condition in secrets scanner when running concurrently with other scanners
+huggingface/huggingface_hub#3887	2026-03-05T09:51:36Z	2026-03-06T11:57:10Z	35a97422e77e01ab45bbe9be9c592818fa6f981d	[Release notes] doc diffs, better skill, concurrent fetching, configurable opencode, summary
+braintrustdata/braintrust-sdk-python#23	2026-03-03T00:14:18Z	2026-03-05T16:57:31Z	7da14b1a295c8f912b6b93ec55ec759242a50108	fix: Make ADK and pydantic integration wrappers thread safe
+skypilot-org/skypilot#8973	2026-03-02T23:27:04Z	2026-03-04T18:42:32Z	9292140fecb778ccb5255a7c8d412ecc08a8b701	Fix Casbin RoleManager race condition in /users endpoint
+DataDog/datadog-lambda-python#733	2026-03-02T03:42:14Z	2026-03-02T15:14:36Z	e5ab49a86d44829843c007ef6f1f55ce5917d460	fix(profiling): Update Profiler.start() call to match the new dd-trace-py API
+numpy/numpy#30902	2026-02-27T20:04:46Z	2026-03-04T18:04:03Z	70e82ab5165c94e2c74469bf2f213fbf6e8572de	BUG: Fix tracemalloc tracking of allocations
+eternnoir/pyTelegramBotAPI#2565	2026-02-27T07:16:59Z	2026-04-01T22:33:45Z	d2f9b7a63d551c8501544f251b6449a2771252d7	[fix] use thread-local aiohttp.ClientSession, as it is not thread-safe
+vllm-project/vllm#35420	2026-02-26T16:12:24Z	2026-02-27T19:51:37Z	234a65b781d9dc51d28aebb208096baa8fe0458e	[Bugfix] Add monkeypatch to prevent race condition from writing
+OpenHands/software-agent-sdk#2224	2026-02-26T15:58:33Z	2026-02-27T12:44:41Z	e24df60a87ca3df54464bbeb46f18fb20cf2342e	fix(tool): race condition in dynamic Action wrapper class creation
+BerriAI/litellm#22169	2026-02-26T09:09:21Z	2026-02-26T10:54:20Z	ecbefc073507aaf4dbf57a589df1a5302b2dfbd9	fix: arize phoenix nested traces
+BerriAI/litellm#22103	2026-02-25T16:37:19Z	2026-02-28T11:55:23Z	bfdea4227a92d6b8a50bc2b242c2995071a9a2d6	feat: ability to trace metrics datadog
+ray-project/ray#61281	2026-02-24T11:17:07Z	2026-03-02T08:17:16Z	c73d04e1a7392509f7556fdff27afe899a0672cf	[core] Sync wait for metrics exporter init to avoid getenv/setenv race
+ray-project/ray#61280	2026-02-24T06:19:04Z	2026-02-25T04:27:36Z	f8d5149ba8c70cf4b1dc24c454bb4f20259a9c3d	[core][rdt] Split out rdt serialization and make rdt ser thread-safe
+BerriAI/litellm#21970	2026-02-24T02:30:54Z	2026-02-24T05:00:38Z	9495f4e941bbe8e686b92e2622d657c878e1f916	fix(ollama): thread api_base to get_model_info + graceful fallback
+agno-agi/agno#6695	2026-02-23T23:17:00Z	2026-02-24T03:00:50Z	586cdb7fa84b2f0de24c299079758fedc1d87f6d	fix: thread-safe metrics + TTFT overwrite guard
+agno-agi/agno#6693	2026-02-23T22:52:41Z	2026-02-23T23:03:52Z	b501e26aa7b8e737d0bf6aa269f5d86ca461533b	fix: thread-safe metrics accumulation via isolated collectors
+ccxt/ccxt#27966	2026-02-23T07:19:17Z	2026-02-23T09:06:43Z	f9feb8886dfb00152386d56eaa090fb649bc3716	fix(go): make some WS structs thread-safe
+apache/airflow#62326	2026-02-22T15:34:49Z	2026-02-24T07:12:24Z	5605d32a9865f1d13076c493b7f26a1bef27df0a	[v3-1-test] Fix race condition in auth manager initialization (#62214)
+ray-project/ray#61195	2026-02-20T06:50:30Z	2026-02-28T00:24:08Z	d85ed289254942e2fdcceffa1ff17c96254064d4	[core] upgrade grpc to 1.58.0 to fix getenv races
+meta-pytorch/data#1529	2026-02-19T22:47:33Z	2026-02-20T21:02:12Z	d9f48ee0e012364f28f222bc2de99ecc43743eb8	Adding a thread safe RNG utility function
+marimo-team/marimo#8373	2026-02-19T16:15:19Z	2026-02-19T17:49:18Z	19db1c0015d945780101825910863b4515b71be3	fix: thread-safe watchdog callbacks and deterministic file watch test
+marimo-team/marimo#8353	2026-02-18T03:19:29Z	2026-02-19T00:33:49Z	ee5ccad8845334e42b2f75f2ffa7306119147d5f	fix: thread-safe redirection of console outputs in run mode
+BerriAI/litellm#21233	2026-02-15T00:51:43Z	2026-03-03T18:29:54Z	d384f7c3203aae7de05806ed229e1f5ffc8171f1	feat: support per-request enable_json_schema_validation for thread safety
+certbot/certbot#10576	2026-02-13T18:05:17Z	2026-02-13T21:08:06Z	4c61a450d4a843c66baab6d5d9a42ce0554e99d7	Reset mock call count using reset_mock since new thread-safe implementation means it can no longer just be set to 0
+BerriAI/litellm#20986	2026-02-11T19:15:19Z	2026-02-12T05:37:28Z	8f28c680d6b0c73b9a4159e7b239b93e04ba4034	fix(cache): prevent DualCache async batch check-then-act race
+PrefectHQ/prefect#20616	2026-02-10T14:31:48Z	2026-02-10T14:48:28Z	2209d552d47edb2abf9987bba66a04f81c4a6af0	Fix flaky threaded client lifespan test by using thread-safe counters
+streamlit/streamlit#13849	2026-02-06T17:36:31Z	2026-02-28T00:47:27Z	c0cf3909922d595b297793bd12c1d2977677b97d	Fix spinner clear_transient race condition during rapid reruns
+huggingface/transformers#43765	2026-02-05T12:24:02Z	2026-02-06T16:08:47Z	f8f2834e1a82970f93e06f9bb076a361ca2d70c0	[core] Faster and thread-safe `check_model_inputs` implementation
+langchain-ai/langchain#34983	2026-02-02T18:40:02Z	2026-02-02T22:12:56Z	631ca011f41e25166d2e7388c3f6a5be4cdc948a	fix(prompty): add thread-safety to InvokerFactory singleton
+airbytehq/airbyte-python-cdk#883	2026-01-27T12:03:06Z	2026-02-03T14:39:17Z	15542def10ee028a4bee6462c999462f85382bec	fix(oauth): add thread-safe token refresh with double-checked locking
+skypilot-org/skypilot#8705	2026-01-27T03:03:18Z	2026-01-30T00:00:15Z	46500d3ec29a844121fd367d2333ae56b887abbc	[k8s] fix race condition in k8s client construction
+confluentinc/confluent-kafka-python#2178	2026-01-24T22:16:55Z	2026-01-26T19:23:03Z	25973e07bea1a95d1e5af865a427ae3dafd8a55a	Ensure use of cachetools is thread-safe
+livekit/agents#4585	2026-01-22T06:13:08Z	2026-01-22T19:24:43Z	2b01b3ccae105fddb689adf8997e50cbb1fbf446	fix: Add thread-safe initialization to _DefaultLoadCalc singleton
+mlflow/mlflow#20206	2026-01-22T01:36:37Z	2026-01-28T04:44:49Z	b628b63aa756fd862992138f444b1922866a0921	Fix duplicate traces in semantic kernel autolog
+DataDog/dd-trace-py#16131	2026-01-21T17:35:00Z	2026-01-30T14:44:19Z	04fb6c510ebcc7d51d7f09bf68ec8d650c5ca251	feat(llmobs): add concurrent sync eval support for experiments
+pandas-dev/pandas#63783	2026-01-20T23:51:18Z	2026-02-08T18:13:13Z	8cfd376b58a9f7346825238c33be070760586d5e	BUG: Fix data races in block internals
+DataDog/dd-trace-py#16103	2026-01-20T14:20:54Z	2026-01-28T21:23:56Z	a602b43db98e1d38bd6a7b2559b921c92148796a	chore(tracer): move span name and service to native
+cupy/cupy#9621	2026-01-19T20:28:09Z	2026-01-21T03:31:48Z	3a4277488c3c9dd01cf3604aca73ee1a7eddbafd	BUG: Fix RandomState thread safety (and memory initialization)
+scikit-hep/awkward#3805	2026-01-18T13:10:01Z	2026-01-24T19:46:46Z	2e25dd171af29dff7e37b686c6099d073e7dc376	fix: make named axis thread-safe and start testing using multiple threads in CI
+cupy/cupy#9616	2026-01-17T04:43:13Z	2026-01-17T21:11:17Z	1e3076984f269c0457bc6f6cbca723e6da068792	[backport] Make FFT config more thread-safe and adatapt FFT tests
+PyThaiNLP/pythainlp#1213	2026-01-16T21:48:08Z	2026-01-17T21:05:26Z	7ff7488e51e92a21b695fb5051a1f85ec4ad0f0d	Ensure thread-safety for word_tokenize() wrapper functions
+scikit-learn/scikit-learn#33080	2026-01-14T14:13:58Z	2026-01-15T09:07:51Z	0707e6287f128d824860d970896d414d9d96da7c	TST Mark test_logreg_l1 as thread-unsafe
+statsmodels/statsmodels#9742	2026-01-13T18:40:33Z	2026-01-13T23:39:11Z	681fe80221888e9d9c87e52515c51e354e890ae9	TST: Enable thread safe tests
+PostHog/posthog#44897	2026-01-13T14:38:05Z	2026-01-13T14:53:06Z	bf836ff3df7218f06acb323c3386bbd314c3b96c	fix(embed): process messages concurrently
+milvus-io/pymilvus#3193	2026-01-13T06:37:33Z	2026-01-13T06:59:22Z	8fac0385bdadb5af6b29257f2b1fe9828f731c35	[Backport 2.6] Refactor: Introduce thread-safe GlobalSchemaCache for gRPC handlers (#3188)
+cupy/cupy#9585	2026-01-12T14:00:08Z	2026-01-14T05:44:10Z	f453c9d7df7f1d4cf05ca714b200d285fbb587d2	TST: Reorganize cublas tests for thread-safety
+ray-project/ray#60048	2026-01-12T10:13:08Z	2026-01-15T21:18:13Z	c9ff1647c8066d075a01424b5b115feb2a541094	[Core] Fix use-after-free race condition in OpenTelemetry gauge metric callback during shutdown
+milvus-io/pymilvus#3188	2026-01-09T10:02:15Z	2026-01-13T06:37:22Z	27d1440885a5599e728263e3ffbc6790976e6b7a	Refactor: Introduce thread-safe GlobalSchemaCache for gRPC handlers
+redis/redis-py#3897	2025-12-23T11:57:08Z	2026-01-05T18:04:17Z	c3895217eab1b701a1390dfa4ff57cc3bcc3a812	Fixed potential race condition between call_later() and run_forever()
+ray-project/ray#59536	2025-12-18T10:29:05Z	2026-01-16T22:11:48Z	04f1d42700912fbf9b3d2e1e907b08d1d1c426c2	[core] Fix drain state propagation race condition
+open-telemetry/opentelemetry-python#4861	2025-12-17T11:40:32Z	2026-02-12T14:54:15Z	681384e8484232816614bc78bcb5fa36412b78fe	opentelemetry-sdk: Implement tracer configurator
+cupy/cupy#9523	2025-12-15T20:27:44Z	2026-01-17T04:42:52Z	e95af33a3936d4954c74f5817afa1f9a18765d99	Make FFT config more thread-safe and adatapt FFT tests
+sympy/sympy#28769	2025-12-15T15:36:23Z	2026-03-21T19:35:41Z	99e8816659474b2365c9cf533f430f9e016a7a45	fix(ntheory): Make ntheory functions thread-safe
+home-assistant/core#158504	2025-12-09T23:00:40Z	2025-12-10T15:38:34Z	d57801407b4d59eacfc477409d0e0bc1bf2f8ed7	Fix flaky test_calls_not_allowed by using thread-safe event signaling
+anthropics/claude-agent-sdk-python#391	2025-12-04T16:27:55Z	2025-12-04T22:27:01Z	2d67166cae749d2d416dd110ab440c07f114b02e	fix: add write lock to prevent concurrent transport writes
+PrefectHQ/prefect#19625	2025-12-04T14:17:18Z	2025-12-04T18:56:52Z	3da1e5e3c058284a35a877003142acdab72be509	Add client-side caching for concurrency limits
+numpy/numpy#30373	2025-12-04T11:21:53Z	2025-12-11T16:42:18Z	067f8b0d397d1cb1f4146b41771d4d3ea26236cd	DOC: Improve cross-links in thread safety documentation
+ray-project/ray#58947	2025-11-24T20:35:49Z	2025-11-26T00:29:18Z	9b217e9ad01763e0b78c9161a4ebdd512289a748	[core] Make Accessor Node Address and Liveliness Cache Thread Safe
+numpy/numpy#30254	2025-11-18T17:47:05Z	2025-11-19T12:10:59Z	0ecf7805870507d6c0bbfa97f529eb82741284d0	BUG: fix data race in ufunc scalar fast path
+scipy/scipy#24012	2025-11-18T08:43:35Z	2025-11-18T23:55:38Z	6de23560aa342db7cc60e7fc3f4fa652e7afe447	TST: optimize.minimize: make trust-constr test thread safe by not sharing HessianUpdateStrategy
+ray-project/ray#58606	2025-11-13T23:07:25Z	2025-11-14T17:08:11Z	33d631650ca7c45c8606d884c706dc8808d70c39	[core] (ray-get 3/n) Making concurrent ray.get requests for the same object from the same worker thread-safe.
+jax-ml/jax#33231	2025-11-10T23:25:34Z	2025-11-11T00:41:55Z	771054454b9d754b6c2662ccb7ad76fafff40164	In the multiprocess pjit_test, don't launch cross-process executables concurrently.
+confluentinc/confluent-kafka-python#2120	2025-11-03T18:28:48Z	2025-11-03T21:45:45Z	f37ec787bd3532b0da7a6f3d36dfa84bc2be4003	Ensure schemaId initialization is thread-safe
+dagster-io/dagster#32686	2025-10-30T20:11:21Z	2025-10-30T21:31:09Z	346e9a29727d16cc9e9bdf37b9bc3bc85ae9ae2a	Fix race condition when multiple threads are generating job snapshots/job config at once
+numpy/numpy#30101	2025-10-30T09:39:11Z	2025-10-30T17:27:27Z	2f291c2899d59a974a96a875c1f4ffd7c7215a00	TST: Add thread-safe testing guidelines
+ray-project/ray#58182	2025-10-27T02:15:37Z	2025-11-11T20:13:13Z	711d9453828fecebb91b9642e799b4b0b4a493f7	[core] Make GlobalState lazy initialization thread-safe
+jax-ml/jax#32864	2025-10-24T22:17:33Z	2025-10-27T13:56:42Z	a38e4690373b8e57062f250ffdaaffd63c4f9cf9	Tag some more TF-using tests as thread unsafe.
+UiPath/uipath-python#762	2025-10-22T19:09:08Z	2025-10-24T15:42:50Z	b23fbbdf54f6c802ce22e66247d60416bd408770	fix: resolve BucketsService caching bug and improve thread safety
+huggingface/diffusers#12515	2025-10-21T00:20:25Z	2026-01-09T19:43:14Z	2dc9d2af5013cd384f6953fc8afe2a2bf5faaa7b	Add thread-safe wrappers for components in pipeline (examples/server-async/utils/requestscopedpipeline.py)
+jax-ml/jax#32753	2025-10-20T16:26:09Z	2025-10-20T18:17:02Z	a2dc3656502d3c253b8fe49017d269032b704853	Enable parallel testing for hypothesis tests if hypothesis is new enough to be thread-safe.
+ray-project/ray#57911	2025-10-20T15:19:59Z	2025-10-21T03:50:17Z	3af465022d34f3a18bd2d5832eab519f54efc429	[core] (ray-get 2/n) Making ray.get thread-safe
+jax-ml/jax#32740	2025-10-19T15:52:52Z	2025-10-20T12:11:42Z	5c7a946205033df1b07b61110a69793117d06ed2	Mark the TensorFlow test in image_test as thread-unsafe.
+pydantic/pydantic-ai#3133	2025-10-10T03:27:58Z	2025-10-15T09:48:00Z	afccc1b960b14d9c7ca842c9b139bde9a662c3be	Fix `RunUsage.tool_calls` being undercounted due to race condition when running tools in parallel
+astropy/astropy#18692	2025-10-08T12:30:52Z	2025-10-09T12:05:41Z	bccd4bc510611e12133b8907fee22334fc9fb85a	Avoid race condition in multi-threaded environments in _components_and_classes_cache
+jax-ml/jax#32377	2025-10-06T14:54:18Z	2025-10-06T15:10:29Z	df93fde677047caee9e63ab8fb0c3b38c4276e72	Mark RoundTripToTfTest as thread-unsafe.
+ray-project/ray#57198	2025-10-05T06:15:59Z	2025-10-16T13:39:53Z	f0d03aa80928230ee189d4fb8453e07d7da1cca0	[core] Fix raylet shutdown race(s)
+numpy/numpy#29858	2025-10-02T03:39:52Z	2025-10-14T17:18:32Z	c0d939e7c4977a3c3bac2eb0b86d297f38b3d3b2	TST: Make temporary file usage thread safe
+streamlit/streamlit#12673	2025-09-30T17:56:06Z	2025-10-14T14:21:03Z	44caa2ab93a88f7aac07686ee2271b46e0b1d373	Make our Python Altair code thread-safe
+numpy/numpy#29816	2025-09-26T01:17:56Z	2025-10-16T18:14:35Z	72c4b8c9d0fc252806b50d894cd834383c638764	TST: Mark thread-unsafe tests
+microsoft/agent-framework#925	2025-09-25T20:17:17Z	2025-09-26T15:45:10Z	9614eea8751880f2dfa06a74390ecb654e5680cc	.NET: Solidify Concurrency Model for Inproc Workflows
+OpenHands/software-agent-sdk#443	2025-09-23T10:11:44Z	2025-09-24T07:22:50Z	4fd5015c1486919ae5cc22bf7ec428d76aa69b84	Fix concurrent user messages sent while agent is finishing
+crewAIInc/crewAI#3502	2025-09-11T15:06:18Z	2025-09-11T21:32:51Z	1a70f1698ee2b82d9d5b1acf8cb0f449e7cd6c88	feat: add thread-safe platform context management
+pyvista/pyvista#7946	2025-09-10T21:27:58Z	2025-09-11T14:42:16Z	6ae897237cf0e15582e9bc7e86d37d6db3ab8745	Make extract_cells and extract_points thread-safe with no side effects
+ray-project/ray#56351	2025-09-08T21:10:08Z	2025-09-23T20:25:52Z	6015b144884ddc338cb1311d4a49b8c3f5ba2a32	[core] Add concurrency guards to gcs node manager
+aio-libs/aiohttp#11469	2025-09-04T12:46:25Z	2025-09-04T14:15:38Z	8d41e026f99c9080a3c8fa2d00667602752b0202	[PR #11464/945837cc backport][3.13] fix thread safety of http writer
+aio-libs/aiohttp#11468	2025-09-04T12:46:10Z	2025-09-04T14:15:56Z	8a7bd004b548d1c556f358df914694575f139761	[PR #11464/945837cc backport][3.12] fix thread safety of http writer
+aio-libs/aiohttp#11464	2025-09-04T05:33:21Z	2025-09-04T12:46:00Z	945837cc2d04341cd54df57f17444b8f9a349eb4	fix thread safety of http writer
+airbytehq/airbyte-python-cdk#743	2025-09-03T06:16:46Z	2025-09-05T18:38:06Z	c40125a2a684755824fab36c14a5a9c6488c687a	chore: clean up ConcurrentDeclarativeSource only processing DefaultStream and streamline inheritance to Source interface
+ray-project/ray#56124	2025-08-31T06:21:11Z	2025-09-02T21:56:53Z	f465fc3feed7d743e8fb414d73eac3d7e63484b9	Fix non thread safe asyncio task creation in router
+airbytehq/airbyte-python-cdk#732	2025-08-28T04:35:41Z	2025-08-29T18:43:09Z	ef09cde1212602d6a5dc2d392ddb836e1db9d0d4	fix: avoid using globals for record counting during concurrent declarative stream reads
+osmcode/pyosmium#299	2025-08-26T15:56:46Z	2025-08-26T17:34:22Z	82865cd5e56f693a6acb02cb29aba4b3a1cebc7e	Make Timstamp cast thread-safe
+Azure/azure-sdk-for-python#42655	2025-08-22T20:13:14Z	2025-09-08T14:53:02Z	1ea266b4029cf87757c24cc0aae277902db1a3e8	Added logic for race conditions and global instance for customer SDKStats
+python-cffi/cffi#188	2025-08-21T20:41:18Z	2025-09-03T15:33:11Z	e94a7b68060e736229457eecc50df7a4ff2397fa	Add CFFI thread safety docs
+airbytehq/airbyte-python-cdk#712	2025-08-19T00:17:10Z	2025-08-22T21:54:31Z	2b07f9338e64f98eef8a88b06ba45cb9ff7fb359	fix(connector-builder): Re-revert "fix: revert remerge concurrent cdk builder change because of flaky test"
+vllm-project/vllm#22978	2025-08-15T09:31:47Z	2025-08-15T23:56:17Z	236b864e4f74c4018e1111e0d5b787d54b37c694	[BugFix] Make `run_once` thread-safe
+vllm-project/vllm#22877	2025-08-14T05:08:04Z	2025-08-14T10:44:29Z	eb08487b18f4be3cc8dbe6776c2d69d223b3737c	[BugFix] Threadsafe close async zmq sockets
+airbytehq/airbyte-python-cdk#704	2025-08-08T07:20:06Z	2025-08-26T17:23:54Z	4475c5730633d780105f5271351aa0a1ab00d88a	chore(concurrent_declarative_source): Integrate ManifestDeclarativeSource into ConcurrentDeclarativeSource
+HypothesisWorks/hypothesis#4502	2025-08-08T04:56:01Z	2025-08-08T15:23:13Z	b8990bd0aaf37b85525f6237d21ad135e240ece6	Add "Hypothesis is now thread-safe" blog post
+airbytehq/airbyte-python-cdk#699	2025-08-05T22:58:44Z	2025-08-07T19:36:04Z	addd4431f514cc135fd36eca8f2216db96eb8756	fix(connector-builder): remerge concurrent cdk builder changes
+traceloop/openllmetry#3215	2025-08-02T09:17:59Z	2025-08-03T18:19:28Z	c3c03a1223aab3fd3ab455da9b5f119ad0f8d9cb	fix(openai-agents): use framework's context to infer trace
+skypilot-org/skypilot#6422	2025-07-29T21:06:33Z	2025-07-29T21:47:33Z	30c7146e2e8f4e0de69f0e99504ebb7678e80048	[db] make engine definition thread safe
+snowflakedb/snowpark-python#3606	2025-07-29T18:46:51Z	2025-08-04T21:27:38Z	92463f0afaceee3068beffb0385ee52dc7bb0c77	Trace SQL error to DF bug fixes
+traceloop/openllmetry#3143	2025-07-16T08:09:03Z	2025-07-17T19:38:18Z	67b93f58f6b17439f22ad8257c055c67c667747c	fix(openai-agents): fix broken traces with agents handoff on run_stream
+ray-project/ray#54584	2025-07-14T16:48:59Z	2025-08-18T19:04:29Z	6326b2c539d4337019dc5107b569e272fc8a8fcf	[core] Call `__ray_shutdown__` method during actor graceful shutdown
+crewAIInc/crewAI#3157	2025-07-14T13:33:09Z	2025-07-14T14:05:42Z	b6d699f76412027cb94b97c30a0973e91ec4197c	Implement thread-safe AgentEvaluator
+microsoft/agent-framework#179	2025-07-12T01:14:45Z	2025-07-12T01:50:51Z	80c1e2ee0a3c972afdf4784b40b942bd21dad12d	Allow InProcessRuntime subscriptions to be processed concurrently
+google/adk-python#1853	2025-07-09T04:52:37Z	2025-07-10T15:55:24Z	10197db0d752defc5976d1f276c7b5405a94c75b	feat: Make InMemoryMemoryService thread-safe
+HypothesisWorks/hypothesis#4461	2025-07-02T08:06:22Z	2025-07-02T19:55:02Z	c66d886876d707eec8921fee705f75fc1b31ed59	Make the `ensure_free_stackframes` warning thread-safe
+aws-powertools/powertools-lambda-python#6889	2025-06-30T09:17:56Z	2025-06-30T09:37:10Z	f5b391b27c86b777381480a91a6b151ab88c91bd	chore(ci): refactor thread safe tests
+HypothesisWorks/hypothesis#4453	2025-06-28T23:51:54Z	2025-07-03T02:32:11Z	25c272ee7795136211abddaaa6b487933afa4354	Make `deprecate_random_in_strategy` thread safe
+ccxt/ccxt#26308	2025-06-28T10:12:35Z	2025-07-01T12:10:56Z	8f77f3377b51502a9f02f21676482fda1cc46aaa	feat: make Options and Currencies thread-safe in go [wip]
+celery/celery#9770	2025-06-18T22:06:07Z	2025-07-01T02:49:02Z	6d8bfd1d1d3031e8c198a834a3a7bcddb7266620	Add xfail test for RabbitMQ quorum queue global QoS race condition
+snowflakedb/snowpark-python#3469	2025-06-16T21:07:23Z	2025-06-20T21:59:27Z	2f7549d2da06e01a204eec3927c2b3f76a6bed01	SNOW-2108634: Adding python source trace to debug context
+ray-project/ray#53781	2025-06-12T21:44:06Z	2025-06-16T14:18:07Z	861b319f1265c7ffee622f3df277e933cfcfc6e5	[core] Fix GCS subscribers map race condition
+zeromq/pyzmq#2103	2025-06-12T11:04:31Z	2025-06-12T11:33:27Z	b11f12652394924dd4c4a18ae4bf664e5ff10777	[experimental] support socket.FD on draft thread-safe sockets
+numpy/numpy#29099	2025-05-31T13:33:45Z	2025-05-31T16:34:17Z	9a26c6336b9cd34be8476980855fb6860f97d01f	BUG: f2py: thread-safe forcomb (#29091)
+numpy/numpy#29091	2025-05-30T12:07:09Z	2025-05-31T08:26:07Z	f925c0cefc05e4619bd7554eb6c301e7e5934685	BUG: f2py: thread-safe forcomb
+scipy/scipy#23082	2025-05-30T11:55:12Z	2025-06-02T04:53:09Z	f2d22b2308bc0269e18fe2f27fe6ab17540a4ac9	TST: linalg: thread-safe rng
+ray-project/ray#53425	2025-05-30T00:10:57Z	2025-06-02T18:59:23Z	255f7a92ad608dbeed880ade608aed26de567ddf	Update chaos testing utility to simulate grace period
+airbytehq/airbyte-python-cdk#568	2025-05-28T16:18:26Z	2025-06-12T11:02:36Z	795a8960938b01b43e8204a43906addd2315dd4c	fix(concurrent-perpartition-cursor): Fix memory issues
+twisted/twisted#12460	2025-05-25T17:02:41Z	2025-05-31T20:44:30Z	187dcceade34c0cbc4d3e758edfaf88581345a86	#12458 Fix `rebuild()` to handle changing `sys.modules` gracefully
+datahub-project/datahub#13616	2025-05-23T16:41:54Z	2025-05-23T18:39:43Z	62ab7d817fd82dc789000e05b33ce1a2a413632e	fix(config-servlet): fix config endpoint to be thread-safe
+ApeWorX/web3.py#3705	2025-05-20T23:28:21Z	2025-05-22T16:53:20Z	89d8145c40b0c567f039205d18a33aed77524d30	thread safety: context vars for batching context
+crewAIInc/crewAI#2818	2025-05-12T17:34:16Z	2025-05-12T19:05:14Z	f700e014c9e6494ad693a6e48a5da7594efc88ad	fix: address race condition in FilteredStream by using context managers
+mlflow/mlflow#15619	2025-05-07T23:36:20Z	2025-05-08T14:10:56Z	742aba78db6fc93f2d872b0b1d06ffa76103d1f0	Fix `is_model_traced`
+google/etils#707	2025-04-03T10:03:20Z	2025-04-03T10:13:41Z	769a9f8cc174694318937d5677e75c28daf7b701	Update ecolab to support DeepMind adhoc thread safe backend
+google/orbax#1776	2025-04-02T12:25:08Z	2025-04-02T17:56:05Z	f19a117eceaed20e97f40dddbb802c51ecdeb6fe	Implement a Signaling Client Interface and add implementations using JAX Distributed Client and a Thread Safe Key Value Store.
+mlflow/mlflow#15156	2025-03-28T02:57:05Z	2025-04-03T08:27:33Z	a2e4bb0d218e17860458dd492c604be55c06703a	Remove in-memory TRACE_BUFFER to avoid stale cache problem
+scipy/scipy#22742	2025-03-26T12:50:25Z	2025-03-27T03:31:29Z	2a330d119f4adcf40bbed677e2c659c556c4b10c	CI/MAINT: make special.errstate thread-safe and run pytest-run-parallel on special/stats
+snowflakedb/snowpark-python#3194	2025-03-26T04:36:45Z	2025-03-26T16:54:04Z	da58daa147641de07f854985852a9a27aefdf8f3	SNOW-2006135 : Remove preview warning for lineage.trace API
+procrastinate-org/procrastinate#1352	2025-03-22T09:53:38Z	2025-06-14T07:07:24Z	e8666e09d6588291e537a4d4b1a82b4c3d338abd	Thread safe In Memory Connector
+deepset-ai/haystack#9028	2025-03-12T15:12:04Z	2025-03-14T11:31:06Z	6366f6577ee8d939f52708f70d36f7cb94038eb8	chore: Use thread safe import in `import_class_by_name` utility function
+apache/airflow#47533	2025-03-08T13:38:07Z	2025-04-08T23:56:02Z	7612f4ba68b7a6d767107f35accb9910776590ad	Implement concurrent directory transfer in SFTPOperator
+mlflow/mlflow#14901	2025-03-07T06:13:09Z	2025-03-17T01:30:15Z	ffe770e63f41c9845ebf50b19637acb80032a3cc	[langchain] Link traces to logged model
+confluentinc/confluent-kafka-python#1930	2025-03-01T02:12:35Z	2025-03-12T17:28:42Z	497ef2ab4a3fc0d85b89dad563054eca4fccff74	DGS-19840 Ensure use of DEK object is thread-safe
+ipython/ipykernel#1366	2025-02-27T08:41:19Z	2025-02-27T09:42:40Z	7a18189a8c9f41139fcfee5160f41992657bab9c	Make kernelbase._eventloop_set event thread-safe
+jax-ml/jax#26698	2025-02-24T11:07:19Z	2025-02-24T15:36:23Z	aeff675eda6b5c56b95796b2f69cb016410c4638	Mark error_check_test as thread-unsafe.
+snowflakedb/snowpark-python#3057	2025-02-21T00:36:22Z	2025-02-21T21:47:06Z	f0f8c676c5b5812c6010c0b2ac3ad12f2a8c2da9	SNOW-1943700: minor thread-safe bugfix
+airbytehq/airbyte-python-cdk#343	2025-02-17T16:04:28Z	2025-02-24T12:08:52Z	4991e07fb6c46f56d7774231c88f3d4a9681f633	feat(concurrent perpartition cursor): Add parent state updates
+ray-project/ray#50375	2025-02-10T08:10:28Z	2025-03-25T20:27:33Z	665db0e55c53903e85c3dcfa8fe15c2b7aeb7625	[core] Introduce ConcurrentFlatMap and use for InMemoryStoreClient
+ray-project/ray#50350	2025-02-08T09:33:08Z	2025-02-09T16:49:50Z	2699fe21e71e930769b4607a9cdab1907d44d43e	[core] Make get runtime context thread-safe
+ray-project/ray#50310	2025-02-07T15:31:01Z	2025-02-10T21:24:56Z	49ada0019f13908d48aba25e96f61e46631d2302	[core] Add grace period for core worker to initialize in IO worker
+snowflakedb/snowpark-python#2981	2025-02-06T21:21:58Z	2025-02-14T23:41:01Z	f1e1f256b86f16088c0ba9833a275ad4494fe7a1	SNOW-1909920: Remove stacktrace from query-tag
+google/orbax#1586	2025-02-06T03:55:50Z	2025-02-07T17:23:14Z	8cb9d8a16506e550816d542b110a336543b1a03b	Refactor CheckpointInfo list to a thread-safe class, `CheckpointInfos`.
+airbytehq/airbyte-python-cdk#279	2025-01-28T12:10:38Z	2025-01-28T19:32:50Z	d3186182e57f18fab3a3662d689c527083e181b6	feat(low-code concurrent): Add `use_global_cursor` flag to ConcurrentPerPartitionCursor
+neptune-ai/neptune-fetcher#168	2025-01-28T09:34:29Z	2025-01-29T09:05:20Z	65cecb0ac6a7f1edccdbfdcf2252508aaf37c3b9	Make the API client cache thread safe, and refactor it a bit
+CalebBell/fluids#74	2025-01-28T01:39:47Z	2025-01-28T03:06:45Z	675c658a2bfda1c7f9dad5e1fb756f4a2723d74b	Upgrade ATMOSPHERE_NRLMSISE00 to be thread safe - steps towards GIL less python
+snowflakedb/snowpark-python#2945	2025-01-27T22:27:45Z	2025-01-28T18:15:03Z	da41facf16aaed85f6655ee2ca40c9e991f058d3	SNOW-1894152: Fix test_lineage_trace failure
+jax-ml/jax#26126	2025-01-27T17:23:56Z	2025-01-27T17:40:19Z	893197fc9a78a37b082daf26a145daf8ef8baad9	[JAX] Add a note that setting environment variables in tests is not thread-safe.
+neptune-ai/neptune-fetcher#165	2025-01-27T16:10:27Z	2025-01-29T13:15:09Z	03e4c3897c2d80acd3e67d90e333acb03275f96f	Make Context-related functions thread-safe, and some other enhancements
+snowflakedb/snowpark-python#2940	2025-01-27T03:55:53Z	2025-01-27T20:56:46Z	f01dae3d317990f27665b6d5f3c8bb3d4ac604b4	SNOW-1720855: Re-add param protection for thread-safe updates
+PrefectHQ/prefect#16850	2025-01-24T16:54:43Z	2025-01-29T22:39:38Z	85f58f4ee425b067e33828e45f3666b9066e2f01	use task groups for concurrent queue consumers
+ray-project/ray#50040	2025-01-23T19:23:37Z	2025-01-23T21:48:00Z	427bcbcd608a563edd594b2b5530ba9e095b23b0	[core] Fix tqdm manager thread safe
+langchain-ai/langgraph#3158	2025-01-23T00:08:40Z	2025-01-23T15:37:04Z	633596367495b4baa5a447a1aa62bcf4cd6275b9	Make scratchpad counters thread-safe
+python-poetry/poetry#10062	2025-01-16T17:35:38Z	2025-01-28T04:35:09Z	11d76b6ecc917d3808768681050cd4743ffaeb15	fix(keyring): make keyring unlock thread safe
+jax-ml/jax#25850	2025-01-12T14:57:38Z	2025-01-13T10:51:43Z	91ffb640a863ae49a3943d8d9b8aaf78bde81ddf	Use thread-safe initialization of LAPACK kernels.
+airbytehq/airbyte-python-cdk#185	2024-12-21T01:53:26Z	2025-01-09T21:30:29Z	0e7802a4c485355d8d5abaa5f23b48b682dc4eb7	feat(Low-Code Concurrent CDK): Make SimpleRetriever thread-safe so that different partitions can share the same SimpleRetriever
+jax-ml/jax#25626	2024-12-20T02:32:48Z	2025-01-09T17:51:21Z	7718ac539ab95e97ed5b0a08afff8d00a5942b59	Switch to a new thread-safe utility for catching warnings.
+stanfordnlp/dspy#1959	2024-12-19T06:46:46Z	2025-02-24T06:30:31Z	4f2d2f826079288944ccc2172097cb3b862cf951	Introduce `dspy.Refine`, `dspy.BestOfN` and fix thread safety for `dspy.ChainOfThoughtWithHint`
+scipy/scipy#22125	2024-12-18T18:41:52Z	2025-03-07T14:21:00Z	f0821cda44532ff6a8530abf5d5bc4df099fa154	TST: stats: ensure tests are thread-safe
+airbytehq/airbyte-python-cdk#150	2024-12-06T18:44:54Z	2024-12-09T17:07:16Z	547a4a29a06ff79cc249b6a06d3f84d38123928a	fix(concurrent): Fix memory issue following concurrency in source-jira
+ray-project/ray#49112	2024-12-05T23:15:19Z	2024-12-09T06:02:22Z	81ebf06b185faffde396a87404451eb22d166358	[Core] Make periodical runner thread safe.
+airbytehq/airbyte-python-cdk#111	2024-12-04T11:35:39Z	2025-01-23T08:53:43Z	44592437b3eb42c5103c7708de52312f893a0aa7	feat(Low-Code Concurrent CDK): Add ConcurrentPerPartitionCursor
+ray-project/ray#49022	2024-12-03T02:17:45Z	2024-12-03T22:00:28Z	1b7a35537999340b1dd6ae63d7212ac0a37ce669	[core] Fix potential data race for random number generator
+scipy/scipy#21965	2024-11-28T17:00:06Z	2024-12-03T20:57:44Z	445bc783d36622ec1236c2cc3a38d19a6f5b7571	ENH: special: ensure tests are thread-safe
+scipy/scipy#21954	2024-11-26T21:39:06Z	2024-12-03T19:57:49Z	7466219fb545a7b774c820ce22ae04826c59cd80	ENH: sparse: ensure thread-safety
+snowflakedb/snowpark-python#2679	2024-11-25T21:38:08Z	2024-11-27T19:56:25Z	263f71e3c79f952542f58428623358bdbfde85f2	SNOW-1673185: update contributing.md to reflect thread-safe changes
+ray-project/ray#48868	2024-11-22T15:32:17Z	2024-12-03T18:00:53Z	f06833ea3b488d05ca39fcb44bf10c986e80125b	[RLlib] APPO (new API stack) enhancements vol 05: Auto-sleep time AND thread-safety for MetricsLogger.
+google/grain#630	2024-11-21T14:15:08Z	2024-11-22T04:48:42Z	8954853b1a2808bc309f3c933292fc3e9b9a7141	Adds a note mentioning that `DatasetIterator` is not thread-safe.
+home-assistant/core#130557	2024-11-13T19:59:09Z	2024-11-14T08:45:09Z	4200913d03489f67e8ca332dda0800c6d1303588	Fix non-thread-safe operation in powerview number
+snowflakedb/snowpark-python#2547	2024-10-31T18:29:51Z	2024-11-01T18:02:56Z	2b3eeb2415f02e032046335ea50152283b227895	NO-SNOW: Fix docs for lineage.trace
+scikit-learn/scikit-learn#30176	2024-10-30T13:54:24Z	2024-11-01T06:23:58Z	a2448b5ce8778b76f8d8c6e7b0ef9b6cca9c7313	FIX Make RFECV thread-safe when used with joblib threading backend
+dbt-labs/metricflow#1472	2024-10-21T19:03:39Z	2024-10-21T19:44:49Z	c0589ef5cba72e4b7bab63dbd0952a33d795b84c	Make ID generation thread-safe
+snowflakedb/snowpark-python#2477	2024-10-18T17:12:13Z	2024-10-18T23:16:09Z	75fb2fe883f96dbabf47a7700f20112b7de39969	NO-SNOW Thread-safety check quote/backtick fix
+mlflow/mlflow#13456	2024-10-17T09:02:13Z	2024-10-29T00:27:52Z	487db1f6c9b62c40ccfcba76c25defdabbcc4acc	Make MLflow run thread-safe
+mlflow/mlflow#13419	2024-10-15T12:17:16Z	2024-11-04T03:52:19Z	766cfa85ba3dbb97ec3380f8baf763b470c23c7c	Make autolog enabling / disabling thread-safe
+scikit-learn/scikit-learn#30041	2024-10-10T10:19:02Z	2025-08-22T17:01:50Z	f19ff9c596faf62940b2498d8c315e2bb01e03a6	Make the test suite itself thread-safe to be able to detect thread-safety problems with or without free-threading
+snowflakedb/snowpark-python#2401	2024-10-04T18:08:20Z	2024-10-17T19:57:28Z	367dd230f4b4b6ac92d388bbe16021b4d0dca9c4	SNOW-1720835 param protect thread-safe client side changes
+google-gemini/deprecated-generative-ai-python#583	2024-10-03T22:30:42Z	2024-10-24T18:05:03Z	db8221af3ebe86dfec32a0f012beeda8659a6656	fix: thread-safe discovery API setup (Issues#327)
+sysid/sse-starlette#112	2024-10-02T15:37:51Z	2024-10-10T19:51:05Z	ec270e2fad1b1b95d41e619372f1bd5bd8168e48	chore (docs): Add documentation note and example about thread safety
+mlflow/mlflow#13305	2024-10-02T14:59:29Z	2024-10-03T03:32:59Z	731508771c39c2318f7674969480bf5baedbb621	Llama workflow Trace
+wandb/wandb#8461	2024-09-21T18:58:59Z	2024-09-24T09:16:36Z	cd713cd8d566866ee562470546d1ff4c93f7e796	fix: refactor monitor::buffer and fix data race in it
+snowflakedb/snowpark-python#2323	2024-09-19T00:20:49Z	2024-10-04T17:39:17Z	4d4e257c1f7e9afa57fa909acb8a5f088825c13f	SNOW-1546090 add merge gate for future thread safe updates
+snowflakedb/snowpark-python#2312	2024-09-17T21:31:06Z	2024-10-14T21:31:57Z	7c22750230884db4bd3e2df448bf3736f4abd7c5	SNOW-1418523 Make Session thread safe
+snowflakedb/snowpark-python#2309	2024-09-17T20:16:15Z	2024-10-04T17:07:17Z	bd0528de220be4c8c8a4b428d0ce7bc7ab461a86	SNOW-1663726 make temp table cleaner thread safe
+snowflakedb/snowpark-python#2302	2024-09-17T02:44:31Z	2024-10-04T16:58:44Z	5672a1db4e8c7dd0c939c873658f4b5349415784	SNOW-1663726 make session config updates thread safe
+snowflakedb/snowpark-python#2289	2024-09-12T22:19:10Z	2024-09-25T17:06:57Z	42d6e19da8bc1c22c3cd84f6e484d12db6a2fd0e	SNOW-1418523: make udf and sproc registration thread safe
+snowflakedb/snowpark-python#2282	2024-09-11T23:57:40Z	2024-09-25T16:50:04Z	5f140abaf55f9f9d83467239a6282a5bd3240fac	SNOW-1418523 make analyzer server connection thread safe
+aws-powertools/powertools-lambda-python#5141	2024-09-08T18:28:41Z	2024-10-22T08:16:40Z	d3698d28fac133eb51b174b1726ee6723909c8de	feat(logger): add thread safe logging keys
+celery/celery#9222	2024-09-01T02:15:12Z	2024-09-08T11:03:38Z	8951306d200e887962cbc121ab5421624a3114c0	print is not thread-safe, so should not be used in signal handler
+snowflakedb/snowpark-python#2185	2024-08-28T22:59:14Z	2024-09-11T18:07:01Z	7d54d207c336098abbb616356806e39ca43cd313	SNOW-1418543 make local testing thread safe
+pydot/pydot#407	2024-08-17T21:17:38Z	2024-08-19T19:50:44Z	7c02040240b49e6c2d95be38d8aceba3f60adff1	Warn about thread safety where appropriate
+abseil/abseil-py#297	2024-08-17T00:03:30Z	2024-08-20T07:31:22Z	b284c34614b72fe6dc0bb8fd950ae1b5b767a350	Make _cleanup_unregistered_flag thread-safe.
+numpy/numpy#27145	2024-08-08T20:10:01Z	2024-08-09T21:18:59Z	0273e05930be7a91f5fb189ae18f28747dc478fe	ENH: fix thread-unsafe C API usages
+google/grain#494	2024-07-09T23:17:52Z	2024-07-11T19:50:45Z	4ffeba02e619b22815803f8ffd0d340117311a50	Make PrefetchLazyDatasetIterator thread-safe.
+mongodb/mongo-python-driver#1660	2024-06-06T23:01:22Z	2024-06-11T19:50:26Z	8c35d1e481ed9e2990ac9fbc42d2fa2a0d8e8c44	PYTHON-4482 Make _ServerSessionPool lock-free and still thread safe
+csernazs/pytest-httpserver#324	2024-06-05T14:16:03Z	2024-06-15T08:35:36Z	b56037d00d4f95f8d48754ee94efc6fdeb72ba30	Enable processing concurrent requests in separate threads
+pytest-dev/pytest#12359	2024-05-23T18:16:45Z	2024-05-24T11:16:44Z	889d9b28d786c75b66f4d1acb80123bdb341639c	Add thread safety section to flaky test docs
+tefra/xsdata#1042	2024-05-19T12:23:22Z	2024-05-19T12:31:15Z	ff5e7593361115be95a21d7d9ee0049be440f6b0	fix: Avoid using not-threadsafe arnings.catch_warning
+home-assistant/core#117487	2024-05-15T08:43:39Z	2024-05-15T10:08:25Z	37c55d81e38d9e3359af2d8bec7dcc51fd682721	Fix non-thread-safe state write in tellduslive
+home-assistant/core#117467	2024-05-15T00:48:11Z	2024-05-15T04:49:58Z	d29084d6fcb685bfe2e1216b9154bb788f78d3db	Improve thread safety check messages to better convey impact
+home-assistant/core#117392	2024-05-14T01:06:59Z	2024-05-14T13:20:31Z	7871e9279b300e1037fb98497feabf4dbb2cf8c2	Adjust thread safety check messages to point to developer docs
+scipy/scipy#20671	2024-05-08T21:44:19Z	2024-07-16T10:02:33Z	b4970179a16d8b353dd5790189748b9d69b0807f	ENH: interpolate: fix concurrency issues throughout
+home-assistant/core#117026	2024-05-07T17:33:42Z	2024-05-07T20:15:30Z	fc3c384e0ac136de733e0dae355e6430777fb10b	Move thread safety in label_registry sooner
+home-assistant/core#116859	2024-05-05T14:10:14Z	2024-05-05T20:58:38Z	092a2de3407a3514560eb932a1cf4904467a1b33	Fix non-thread-safe operations in amcrest
+home-assistant/core#116829	2024-05-05T01:11:04Z	2024-05-05T13:43:39Z	cb9914becd1e8fa336cbddf1036d53018dff803a	Fix non-thread-safe state write in lutron event
+open-feature/python-sdk#331	2024-05-04T21:03:20Z	2024-06-07T14:53:51Z	5abcf3b157f0f1ef6655a64abf1229ab84ad190e	fix: make global hooks thread safe
+open-feature/python-sdk#329	2024-05-02T01:07:30Z	2024-05-02T14:42:43Z	3217575f4f87587751e47707384c344c185b684c	fix: event handler methods are not thread-safe
+home-assistant/core#116513	2024-05-01T13:09:20Z	2024-05-01T13:23:34Z	c39d3b501efc809effee734738266c90753c039d	Fix non-thread-safe operations in ihc
+home-assistant/core#116475	2024-04-30T20:37:24Z	2024-04-30T20:47:28Z	d524baafd2f74616797c49bbd956f095a7bc09e8	Fix non-thread-safe operation in roon volume callback
+scipy/scipy#20619	2024-04-30T17:44:25Z	2024-05-28T12:56:39Z	69cd453280b156806611926a2f2eff0819cc05a2	ENH: spatial: serialize concurrent calls to QHull
+home-assistant/core#116263	2024-04-26T19:12:22Z	2024-04-27T07:25:19Z	244433aecaf8602781a7ab20a17d67f2734fe1ac	Move thread safety check in entity_registry sooner
+numpy/numpy#26348	2024-04-25T21:09:55Z	2024-04-30T20:19:34Z	05f8351d3e41b64f8125026581884a20ec6f3053	NOGIL: Make loop data cache and dispatch cache thread-safe in nogil build
+home-assistant/core#116184	2024-04-25T17:32:40Z	2024-04-25T18:26:11Z	cc791295871645e38f09b11356e969f5fbdf6d3c	Make Roborock listener update thread safe
+home-assistant/core#116070	2024-04-24T00:01:27Z	2024-04-24T01:31:44Z	f2336a5a3abff6c6ed17baf17c5c931631ec5420	Fix non-thread-safe operation in harmony
+home-assistant/core#116069	2024-04-23T23:57:46Z	2024-04-24T01:32:07Z	b1b8b8ba00c5e2a55e1b65fd1c434cb2d89659ed	Fix non-thread-safe operations in wake_on_lan
+home-assistant/core#116068	2024-04-23T23:49:00Z	2024-04-24T01:33:19Z	9d54aa205be26e172e89ed40d5be520ecf8c1caf	Fix non-thread-safe operations in html5
+home-assistant/core#116065	2024-04-23T23:01:50Z	2024-04-24T00:19:18Z	f9c2cd73f555d8e9e98f327d8cee6e86ce367a04	Fix non-thread-safe operations in media_extractor
+run-llama/llama_index#12638	2024-04-07T23:02:50Z	2024-04-08T22:31:30Z	893c40572a9645ef0616fcf2b5232e4966c3eebe	Thread-safe instrumentation
+ccxt/ccxt#21870	2024-03-22T15:59:04Z	2024-03-22T18:53:51Z	dfe454ec97e109d256ed63ffcef897c4513c9b9a	fix(cs): make this.options thread-safe
+psf/requests#6667	2024-03-20T11:51:17Z	2024-05-15T20:07:26Z	9a40d1277807f0a4f26c9a37eea8ec90faa8aadc	Avoid reloading root certificates to improve concurrent performance
+pyg-team/pytorch_geometric#9001	2024-03-01T16:58:25Z	2024-03-01T18:24:02Z	849ca0a9b723866c0b681da1cfb2a041618aa54a	Make `MessagePassing` interface thread-safe
+home-assistant/core#111768	2024-02-28T22:27:18Z	2024-02-29T00:00:18Z	61f6df527e5b08d67b282d8f4fba7b941a9cbc3c	Import cryptography early since importing openssl is not thread-safe
+ray-project/ray#43015	2024-02-06T20:30:04Z	2024-02-06T23:43:32Z	f47a816fe50029edd586d6233364d61a87bb2321	[data] fix a race condition issue in OpBufferQueue
+Azure/azure-sdk-for-python#34019	2024-01-25T21:35:42Z	2024-02-07T00:43:26Z	85b15e399a05308b36130e52961baaab9b691160	[Cosmos] make response_hook thread safe for the async client
+scientific-python/lazy-loader#90	2024-01-25T20:11:40Z	2024-01-30T22:39:45Z	a33f3f9fe9cc753cf125592e0daf6ef624887fda	Make `lazy_load.load` partially thread-safe
+DataDog/dd-trace-py#8163	2024-01-22T11:49:38Z	2024-01-23T16:53:47Z	75461c90dcd479ef0bc95fa0de5cf44f60fa6d5a	fix(internal): make caching thread-safe [backport 2.5]
+DataDog/dd-trace-py#8162	2024-01-22T11:49:36Z	2024-01-24T09:59:02Z	2b576e3004a61027a5e0d699725ffc2bf9f20e07	fix(internal): make caching thread-safe [backport 2.4]
+DataDog/dd-trace-py#8120	2024-01-16T17:17:35Z	2024-01-22T11:49:18Z	5768a9e331cbd892786ef9d09dbf96cf0b6ff43e	fix(internal): make caching thread-safe
+Azure/azure-sdk-for-python#33790	2024-01-10T22:39:07Z	2024-01-25T16:55:38Z	27316b3a56ae9181e050afa2df2381d5872b54a0	[Cosmos] make response_hook thread safe for the sync client
+huggingface/huggingface_hub#1953	2024-01-04T15:47:09Z	2024-01-05T10:38:14Z	36ad912feeba9c704c7fac1999ec586b8c0e194a	Fix thread-safety when fetching user secret in Google Colab
+rasterio/rasterio#2988	2023-12-19T18:01:01Z	2023-12-19T18:40:33Z	c46333727990d924afab91cd0c202c0e47d68eaa	Thread-safe state for visopener and a change note
+ray-project/ray#41931	2023-12-14T22:02:09Z	2023-12-15T02:32:20Z	6faef85cc8c38768758c722915ba99f5122383f3	[Core][cherry-pick] Make PythonGcsClient to be thread safe
+ray-project/ray#41777	2023-12-10T02:05:23Z	2023-12-14T21:57:17Z	d9b7b33ca2b80939a211016566055639c94e2987	[Core] Make PythonGcsClient to be thread safe
+ultralytics/ultralytics#6185	2023-11-07T17:28:44Z	2023-11-08T14:20:06Z	795b95bdcb22d788c1a062b47d1fe871d768c806	`ultralytics 8.0.208` automatic thread-safe inference
+DataDog/dd-trace-py#7413	2023-10-30T11:10:17Z	2023-11-16T20:54:20Z	d35000f9767a385c8821864aa2988884795a0af5	fix(tracing): concurrency bug in calculating health metrics
+langchain-ai/langchain#11368	2023-10-03T22:38:48Z	2023-10-04T03:18:15Z	06f39be1c21c8a47e0f68e2fa82cf7cf3e7ae226	Wfh/eval max concurrency
+Textualize/textual#3275	2023-09-11T10:29:07Z	2023-09-11T12:25:32Z	9e29982ebb28b8971a1d52dc5e85dcd7b41b5373	Make notify thread-safe
+ranaroussi/yfinance#1675	2023-09-04T20:09:32Z	2023-09-17T20:47:57Z	32e569f65273f1dceef6b33fffa244073bfbe513	Replace sqlite3 with peewee for 100% thread-safety
+Azure/azure-sdk-for-python#31772	2023-08-23T15:50:04Z	2023-09-28T20:34:40Z	e2b73c746f3919a7be43799715828930ce4b8316	[EH+SB] Thread Safety Documentation
+run-llama/llama_index#7331	2023-08-20T07:15:33Z	2023-08-20T15:59:12Z	1b19d0187537a0f6cbcb6ac55e1a627c3c3b6d5a	fix callback trace ids (make them a context var)
+ray-project/ray#38601	2023-08-18T02:52:25Z	2023-08-19T14:47:14Z	4c4abc9fb693e4d98b317a3b1dcf73f0333a9ada	[Core] Fix the comment about thread safety of PushManager in object_manager.cc
+giampaolo/psutil#2282	2023-08-01T06:09:03Z	2023-08-01T06:10:04Z	ef666acbd201ef37cdff5ff3257fe37da860980a	psutil.cpu_percent() is not thread safe (fixes #1703)
+boto/botocore#2985	2023-07-18T10:29:29Z	2023-07-30T02:15:04Z	22ca5282f30da5dd30cdaf8e0742fa98920aeb34	Avoid a KeyError when a ComponentLocator is being called concurrently
+openai/whisper#1511	2023-07-09T03:48:41Z	2023-11-06T10:28:51Z	7dfcd56304a7025f949a3d69bd38eb0916622453	Use thread-safe loading of mel matrix IN audio.py
+wandb/wandb#5727	2023-06-15T08:38:02Z	2023-06-20T10:56:33Z	e89babc98c96e564eb98526270965cad4f572d9f	fix(sdk): improve lazy import to be thread-safe
+dagster-io/dagster#14801	2023-06-14T20:59:31Z	2023-06-14T21:26:05Z	9881d1fbe8b56ac9366026c4d5b5f0532b5473c4	merge thread safe ephemeral instance tests
+stanfordnlp/dspy#63	2023-05-27T01:59:52Z	2023-05-27T01:59:59Z	b26333e96770ce3cefe72b00eb0ef803be41bd7c	Revert "Making the DSP context window thread safe"
+stanfordnlp/dspy#61	2023-05-27T00:16:42Z	2023-05-27T00:16:53Z	2e8dbe1c0c955961479f74de2ff1f25e7fe82914	Making the DSP context window thread safe
+streamlit/streamlit#6632	2023-05-04T22:24:25Z	2023-05-05T06:17:52Z	819272ce54ecfbc5403a77bd91255104421dfd0d	Avoid thread safety mishap
+PrefectHQ/prefect#9343	2023-04-26T23:04:08Z	2023-04-27T15:36:45Z	c8582e4c329201dc255de8d928b2f433f803607f	Fix race condition in event loop thread start
+joblib/joblib#1428	2023-04-18T21:44:59Z	2023-04-24T15:04:52Z	41b70ff10c293bd292465456434620e406d90d88	CLN make generator exit thread safe
+aws-powertools/powertools-lambda-python#2046	2023-03-24T06:20:08Z	2023-03-24T06:24:08Z	f5824eef30972f23c0b7c8544a9aa16cdfa20ae1	docs(logger): warn append_keys on not being thread-safe
+dagster-io/dagster#13043	2023-03-20T19:20:20Z	2023-03-22T18:08:31Z	61cc090acd4e9570ceaac67ab3250827496af63e	[instance] make local artifact directory scheme thread safe
+ray-project/ray#33335	2023-03-15T18:30:38Z	2023-03-15T20:22:22Z	0bbafc313567bac4bdd9eaa277fff3d3bc4fa95d	[data] [tdqm] Make bar manager thread-safe
+home-assistant/core#89732	2023-03-15T07:42:32Z	2023-03-15T12:54:02Z	a244749712705c798e3f56278d8be5917506c364	Make StatesMetaManager thread-safe when an entity_id is fully deleted from the database and than re-added
+pypa/virtualenv#2517	2023-03-12T14:52:09Z	2023-03-12T17:23:07Z	d48565f2a7a3096fd45bf11ca194ea095bdae9ac	Make `ReentrantFileLock` thread-safe and, thereby, fix race condition in `virtualenv.cli_run`
+sympy/sympy#24882	2023-03-09T11:27:52Z	2023-03-10T01:49:06Z	0b1650a2703768e730129c6a0a06718a9c67a487	fix(core): make symbol thread-safe
+pymodbus-dev/pymodbus#1404	2023-03-03T19:31:52Z	2023-03-03T19:42:58Z	f6eb90aa8ba1bd37fd54e358256d205c5bcf5efd	Add note about not being thread safe.
+ray-project/ray#32800	2023-02-24T01:29:08Z	2023-02-25T02:33:18Z	e888c7c6e191c93dd1d3c553b8a99d6f72986e68	[data] [streaming] Fix deque race condition and increase max tasks in flight per actor
+ray-project/ray#32798	2023-02-24T01:01:35Z	2023-02-24T21:03:54Z	ceafef83470bcc291ee583b654883e1fc379b5e8	[core] Fix the race condition in the new resource broadcasting.
+joblib/loky#384	2023-02-21T09:43:25Z	2023-02-21T16:48:07Z	2d09cd9886a1727a4fba79078ac4980c6e5e1467	FIX thread safe gc/atexit clean up
+aws/aws-encryption-sdk-python#562	2023-02-17T00:04:15Z	2023-02-24T18:15:32Z	7a07b161d51900066c131627f9f7330acb926d3b	docs: Add Thread safety section to README
+python-injector/injector#215	2023-02-12T11:54:26Z	2023-02-12T12:51:15Z	87826b354286bd6c269ee9308310c3eb6b7d75cf	Fix an Injector.get() thread safety regression
+aws-powertools/powertools-lambda-python#1899	2023-02-06T07:57:20Z	2023-02-09T09:21:38Z	cca99baf8282b73aa2013583cbe7fdcff81ab824	fix(idempotency): make idempotent_function decorator thread safe
+xhtml2pdf/xhtml2pdf#668	2023-01-25T08:34:20Z	2023-01-25T15:04:01Z	8fc8222486d8bd350831b890afd5bea8a13286e5	Thread safe temp files
+deepset-ai/haystack#3709	2022-12-13T12:55:19Z	2022-12-21T17:08:42Z	e266cf6e29f78df751d9dbe7a505886579233aa5	fix: Make `InferenceProcessor` thread safe
+PrefectHQ/prefect#7865	2022-12-12T23:08:01Z	2022-12-13T21:06:10Z	a368874d1b145c1ec5201e5efd3c26ce7c1e8611	Add thread-safe async primitives `Event` and `Future`
+PrefectHQ/prefect#7789	2022-12-06T18:12:44Z	2022-12-06T22:22:55Z	76d3d6ee97099a3b3b60f457fd81cbaf9c381de6	Add lock to ensure that alembic commands are not run concurrently
+PostHog/posthog#12861	2022-11-18T10:42:45Z	2022-11-21T07:16:23Z	4ea25abbabc927a59c5a0df6ed823547647fe15f	chore(time-to-see-data): Make ClickHouse query tagging thread-safe
+aws-powertools/powertools-lambda-python#1732	2022-11-17T11:33:09Z	2022-11-17T12:53:19Z	302a68ef696f483e040512e38c70b02cb7ef3b41	docs(idempotency): add missing Lambda Context; note on thread-safe
+aws-powertools/powertools-lambda-python#1724	2022-11-16T00:06:56Z	2023-02-10T11:43:35Z	32d11e0e341097f8cd7fa3dac16ce8b9835f328e	feat(batch): add async_batch_processor for concurrent processing
+getmoto/moto#5643	2022-11-06T05:35:53Z	2022-11-07T20:03:07Z	3c26da6f6480e2b0b0ea09c5d89ec9dd7ea58c38	Fix Race Condition in Parallel AWS Lambda Server Mode Tests
+deschler/django-modeltranslation#657	2022-11-05T10:42:11Z	2022-11-08T14:13:18Z	4927b6cb636a3f63eb25d944337f3633060bf0af	Make Context Managers (`fallbacks` and `auto_populate`) Thread Safe
+temporalio/sdk-python#189	2022-11-04T17:06:24Z	2022-11-07T16:08:35Z	87fd1936b086efce88c8bc88cc1ce09425a7234f	Clarity on client thread safety and sync activity cancel
+ranaroussi/yfinance#1105	2022-10-22T21:41:43Z	2022-10-23T15:43:53Z	9e0152aae496171c2eea099bb6edabd38a077a26	Fix and improve timezone cache concurrency
+jurismarches/luqum#82	2022-10-08T19:22:27Z	2022-10-11T07:32:40Z	162f35697129bd1f621e9f2aa8617ab40c9d06a0	feat: add a thread safe parse function
+optuna/optuna#4033	2022-09-30T02:28:53Z	2022-10-24T00:02:13Z	182c75177627d098e49501200f149594c5329baa	Fix a concurrency bug of JournalStorage `set_trial_state_values`.
+celery/kombu#1596	2022-09-12T14:07:28Z	2022-09-23T11:29:34Z	6ae9fac150305bb6ee83192a4cccf54613efcb2f	Solve Kombu filesystem transport not thread safe
+celery/kombu#1595	2022-09-09T13:47:55Z	2022-09-09T16:52:54Z	afcde0a0bd6fc7554146dc8f177702a723043516	Revert "Solve Kombu filesystem transport not thread safe"
+celery/kombu#1593	2022-09-06T05:15:38Z	2022-09-07T15:54:28Z	8699920e050727d385a6d5a19c939e55a86688d6	Solve Kombu filesystem transport not thread safe
+Pyomo/pyomo#2514	2022-08-28T10:07:25Z	2022-09-13T18:58:22Z	7c70cd8dd2806222d9ed8e6e988c724f65b7821e	Fix #2475 - Implement "thread safe" proxies for singleton instances (PauseGC, TempFileManager)
+litestar-org/litestar#386	2022-08-20T18:19:53Z	2022-08-21T07:35:11Z	c03b2195f124c4e8ba3c7a494b88f0e2540c9d2e	Issue #385 cache is not thread safe
+pyvista/pyvista#3146	2022-08-10T14:32:48Z	2022-08-13T00:29:43Z	f243d6810d5863142ccb10eae8e5bdfd5f83ddad	Fix filesystem races caused by pyvista.examples.downloads
+skypilot-org/skypilot#1040	2022-08-03T16:24:43Z	2022-08-05T21:52:43Z	4c4061e7c3b21819b85b35ac64a807b0d540b898	Make multiple threads creating their own sky.Dag() thread-safe.
+datahub-project/datahub#5405	2022-07-15T10:04:27Z	2022-07-15T10:58:59Z	5b61bcc4e03455e339ae1bfabd2ba0e22b1c74c5	fix(gms): Change MessageDigest to be thread safe
+pex-tool/pex#1854	2022-07-14T12:39:52Z	2022-07-14T16:15:46Z	bd9cc35500f530fe4c5233712f6fc2a60ebbfdbf	Fix `pex --lock ...` concurrent download errors.
+meltano/sdk#718	2022-06-13T13:28:14Z	2022-06-13T19:05:38Z	81f5063f288693fd2b93de6f0978043cee310448	chore(deps-dev): bump viztracer from 0.15.2 to 0.15.3
+empicano/aiomqtt#114	2022-05-26T20:33:03Z	2022-05-27T19:28:32Z	2a9bee534d2700b759df600e77158d78a71a520c	client: Fix thread safety in socket close callback
+gaogaotiantian/viztracer#242	2022-05-16T20:36:17Z	2022-05-17T00:34:12Z	276e8b731281c8cdf23c5ba09fb4e79a8dc4973d	Make viztracer thread-safe without the GIL
+nipy/nibabel#1103	2022-05-07T17:41:53Z	2022-05-09T09:33:03Z	9fbddef7c1db44a68bda9192c363f1c5a1c5aa27	DOC: Update documentation for InTemporaryDirectory to mark it as not thread-safe
+streamlit/streamlit#4568	2022-03-30T17:59:31Z	2022-03-31T22:15:50Z	53344f7a6e765284fa431311ca86465ed5b561cc	ForwardMsgQueue: no longer thread-safe
+getsentry/sentry-python#1368	2022-03-11T07:30:55Z	2022-03-14T15:59:56Z	de0bc5019c715ecbb2409a852037530f36255d75	(fix) Change context manager type to avoid race in threads
+ray-project/ray#22893	2022-03-08T05:29:26Z	2022-03-08T17:23:41Z	1e4d7bc1f46b1faf10d155024ded6b5152f283f3	[Core] make StringIdMap thread safe
+liormizr/s3path#102	2022-03-01T16:35:06Z	2022-03-21T08:59:17Z	261aabc9d6649a7e67d76689967b314bcffdfe32	Fix #97: Concurrency Issue
+celery/kombu#1489	2022-02-02T16:50:07Z	2022-03-24T14:49:18Z	aab2588c4ab2f8fd67c6d1c6be3243504b028504	Protect set of ready tasks by lock to avoid concurrent updates
+python-ldap/python-ldap#458	2022-01-27T10:37:52Z	2022-04-20T14:34:07Z	febaf561b241a0d0cbe8be6ea5f786f4276c30ae	Some detection whether we need to use -lldap_r to get threadsafe libldap
+vutran1710/PyrateLimiter#61	2022-01-14T22:29:44Z	2022-04-05T08:45:15Z	41fe134b93783f8fe06da6c3db016be6fd7d695a	Make SQLite bucket thread-safe and multiprocess-safe
+home-assistant/core#62418	2021-12-20T18:50:41Z	2021-12-20T18:56:56Z	2dfd4c49dae1ec49bae12964ad79e5f7ff068cbd	Fix Non-thread-safe operation in wemo tests
+home-assistant/core#62287	2021-12-18T21:08:50Z	2021-12-18T22:17:54Z	b05149fc28bd563501a1370ad543ecb7032c6880	Fix Non-thread-safe operation in zwave node_added
+home-assistant/core#62286	2021-12-18T20:56:18Z	2021-12-18T23:14:41Z	4dc70536b6b15bd4c919ab0b9475b2fa7e87378e	Fix Non-thread-safe operation in rflink binary_sensor
+home-assistant/core#62148	2021-12-16T23:47:00Z	2021-12-17T07:19:07Z	ccf8dcd14ac29d41f1df23acc0e56a575c237fa0	Fix Non-thread-safe operation in logbook
+home-assistant/core#62147	2021-12-16T23:42:42Z	2021-12-17T07:17:32Z	8bf58df624d05c3765839aa63cf6dbce0d70de8c	Fix Non-thread-safe operation in homekit light events
+ray-project/ray#20591	2021-11-19T23:06:50Z	2021-11-20T02:59:38Z	255bdc8fb19382f43989b1aa9df2711bfb44eea0	Make fake node provider thread safe
+django/django#15044	2021-11-01T02:34:46Z	2021-11-03T10:24:52Z	3ff7b15bb79f2ee5b7af245c55ae14546243bb77	Fixed #33252 -- Made cache middleware thread safe.
+django/django#15040	2021-10-31T00:05:15Z	2021-11-01T07:47:26Z	ad81b606a2b5276397460a654fc7ad901a54b91e	Fixed #33245 -- Made django.utils.html.urlize() thread-safe.
+ray-project/ray#19343	2021-10-13T04:54:51Z	2021-10-13T23:12:37Z	b8c201b7cb1cb999f1f92c9f382d39beb1027fc0	[Core][CoreWorker] Make WorkerContext thread safe, fix race condition.
+ray-project/ray#19073	2021-10-04T07:34:14Z	2021-10-05T12:32:28Z	1efcf5c3d5e304db625a085cd40ff003ab99dc63	[Core][CoreWorker ThreadSafety 1/n] Ensure global_worker_ is protected by mutex
+ray-project/ray#18902	2021-09-26T18:50:22Z	2021-09-27T17:55:03Z	cbd7dc749c41ec6b89cc639f1872f0cb36618936	[Core][CoreWorker] fix data race during exiting
+ray-project/ray#18746	2021-09-19T05:54:29Z	2021-09-19T19:01:31Z	35aa944ef4b902f4559378ec579a52f4a6405acd	[Core][GlobalStateAccessor] fix GlobalStateAccessor's thread-safety
+requests-cache/requests-cache#406	2021-09-13T22:59:53Z	2021-09-18T23:29:51Z	d1462b16eb479db766cf179829506c5238c9dde8	Make per-request expiration thread-safe
+ray-project/ray#18312	2021-09-02T18:52:01Z	2021-09-04T01:51:27Z	cf4fb4edb3816888663af3450b3533cd46785cb5	[Core][plasma] fix the data race issue
+jamielennox/requests-mock#183	2021-08-30T23:39:34Z	2022-04-19T10:46:10Z	73f5cb23278435d6729e64316b3495615d2f037e	Prevent race condition when using requests_futures and ThreadPoolExecutor
+jborean93/pyspnego#14	2021-08-17T22:42:10Z	2021-09-14T05:16:12Z	fbef02d663991054bc4a16cbd2f88190fff5dbac	Retrieve forwardable kerb tkt in thread safe way
+python-zeroconf/python-zeroconf#724	2021-06-18T20:40:05Z	2021-06-18T22:23:26Z	3503e7614fc31bbfe2c919f13689468cc73179fd	Prefix cache functions that are non threadsafe with async_
+agronholm/anyio#314	2021-06-16T15:32:02Z	2021-06-17T16:23:13Z	6158d5a941159d8c9c75e466fc1658968e0d2318	Document calling non-threadsafe primitives from threads
+pyvista/pyvista#1323	2021-05-18T01:15:04Z	2021-05-22T14:36:35Z	977f3ef4b386a9e33fd31c74c6c50c2ea636e9ed	Faster multi ray trace retry
+DataDog/dd-trace-py#2450	2021-05-17T21:48:44Z	2021-05-25T12:47:23Z	c55207aea2818d18ada274e90621ecea0b56f9bc	refactor(service): make Service class thread-safe
+hydra-ecosystem/omegaconf#716	2021-05-14T13:36:04Z	2021-05-18T21:08:42Z	4dcdc3260100877858a71c9efa98079a293dc861	Ensure the grammar cache is thread-safe
+giampaolo/psutil#1949	2021-05-12T08:33:22Z	2021-10-02T16:15:48Z	29214fc820cb2c8ac062da8e9f99f3459f10f93c	Fix thread safety of cached functions lock-freely
+cupy/cupy#5147	2021-04-27T04:56:34Z	2021-04-28T11:39:11Z	ce6130f3db6cc08447d57a3f468ccbebcd7c3eb3	[backport] Make cupy.cuda.Device context manager interface thread safe
+aws/aws-sdk-pandas#655	2021-04-19T12:52:08Z	2021-04-20T16:53:58Z	b91c6e3668ad524a9323ed046b41a2005dc7e3ea	Fix thread-safety for parallel S3 downloads
+cupy/cupy#5083	2021-04-13T20:51:58Z	2021-04-26T11:51:41Z	8a2a8c508bff423a7b234f5664d58abaf36773aa	Make cupy.cuda.Device context manager interface thread safe
+jax-ml/jax#6385	2021-04-09T01:24:55Z	2021-04-09T03:19:02Z	45bae37278323c50f88339eb81cfd2bfd4fc17a3	Make mesh thread-safe
+ReactiveX/RxPY#567	2021-04-03T21:54:29Z	2021-04-18T17:01:05Z	78385ee28210f6dd2f77eb20f4fe47d13c244a2a	Fix AsyncIOThreadSafeScheduler deadlock
+pyproj4/pyproj#802	2021-03-18T01:14:11Z	2021-03-19T01:11:37Z	95ec69f4acf9914e1297f8da713143c8fef04878	REF: Multithread safe Transformer
+DataDog/dd-trace-py#2179	2021-03-16T14:41:52Z	2021-03-17T17:55:24Z	a4e76479643ae871e58391dde199f2dbb5f9b6de	fix(profiling): use service lock to avoid race condition on start
+celery/kombu#1316	2021-03-15T15:04:14Z	2021-04-01T10:48:00Z	560518287ab672fff3ca98107fb6bded456f6a01	Use a thread-safe implementation of cached_property
+ray-project/ray#14630	2021-03-11T20:17:47Z	2021-03-13T19:24:57Z	3bdcca7ee56b60178517308711b4384561bba94d	Add basic concurrency test for ray client
+DataDog/datadogpy#642	2021-03-05T23:41:07Z	2021-04-09T16:20:47Z	33f727cc51d637860a2a46677bf7151c8feb10fa	[statsd] Fix buffer operation thread-safety
+streamlit/streamlit#2860	2021-02-25T08:24:49Z	2021-02-26T00:56:28Z	6d73efd493f983cd6d758f30e3202017b0a5794f	Make config.{get_option, set_option, get_options_for_section, parse_config_file} thread-safe
+empicano/aiomqtt#40	2021-02-24T14:41:06Z	2021-02-24T19:55:14Z	23c3c82b8f63d7f05742154e64ec40f265177a2b	Create _misc_loop() task thread safely. Fixes #39
+open-telemetry/opentelemetry-python-contrib#315	2021-02-04T22:37:40Z	2021-03-25T22:13:40Z	36e7ad0bc822488355b2a922aae23da748f407b5	sqlalchemy: make sqlalchemy instrumentation thread safe
+HypothesisWorks/hypothesis#2783	2021-01-26T13:53:17Z	2021-01-27T21:58:58Z	218dd5db4d46759313f7071ad1822a4f075bb2c0	Fix race condition inside recursive strategies
+liberfa/pyerfa#64	2021-01-13T07:17:48Z	2021-01-13T14:29:47Z	c0967e6f8fae217b79d7803022516663d50a3002	The classproperty decorator is now thread-safe (closes #63)
+astropy/astropy#11241	2021-01-12T19:14:51Z	2021-01-14T20:39:44Z	9046739f3076d6f5cb3114409537031deb93a8fc	What's New entry for threadsafety improvements
+jazzband/django-redis#492	2021-01-12T19:00:13Z	2021-01-14T09:37:10Z	f301857a08d85ec349877072faa4dc20567d1c94	refactor: ensure close method is thread safe closes #491
+astropy/astropy#11234	2021-01-11T12:44:16Z	2021-01-13T21:53:40Z	aef31beaf10153e3053f8f8515c373d2dd0a7fe1	Make leap-second initialisation thread-safe
+astropy/astropy#11227	2021-01-08T14:07:04Z	2021-01-13T14:41:03Z	7726650e609da000370deaf07686d40d9e97e031	Make Unit and Angle string parsing thread-safe
+astropy/astropy#11226	2021-01-08T10:54:04Z	2021-01-14T19:32:20Z	6bf697e137847cc5bf18348cb191b66c7567273f	Make UfuncHelpers thread-safe
+astropy/astropy#11224	2021-01-08T08:35:11Z	2021-01-12T18:39:17Z	a1dbb20ff4cd9bab0de4e0ba7253b4c62aa3b015	Make classproperty and lazyproperty thread-safe
+ray-project/ray#12973	2020-12-18T15:08:51Z	2021-01-06T19:02:55Z	01d4638b49365f257ce1296f850b316ffb6a4f00	[Log] fix spdlog init race
+home-assistant/core#44160	2020-12-13T02:40:39Z	2020-12-13T11:36:18Z	485cd06de9a8f5efa79a95e34178932caf2c7c77	Bump zeroconf to 0.28.7 to fix thread safety
+apache/airflow#12709	2020-11-29T20:49:39Z	2020-11-29T20:51:22Z	e57de8c758cd4b8c98010c3adfb142318493c4d9	DOC - Remove non thread-safe pools - Revert #7643
+cherrypy/cheroot#337	2020-11-23T06:13:19Z	2020-11-24T15:44:58Z	c5ade2ba45049ab929ff9bd3ab7ab2ac74879b0e	connections: add threadsafe selector wrapper
+encode/httpcore#237	2020-11-20T08:58:20Z	2020-11-20T11:47:27Z	0fce6d3ee4f440abd1512924b776acd69181fbfe	Fix import of HTTP/1.1 connection causing thread-safety bug on 3.9
+ets-labs/python-dependency-injector#322	2020-11-10T16:28:10Z	2020-11-10T19:57:11Z	fb0d99c1c9231173b20fc300987a9b6f2991e677	Fix race in ThreadSafeSingleton
+matplotlib/matplotlib#18565	2020-09-24T20:58:58Z	2020-11-02T01:04:15Z	59bfcfa8ff479d228502e3561e02fe4f70599505	Make Tkagg blit thread safe
+ray-project/ray#11002	2020-09-24T13:59:27Z	2020-09-28T14:15:15Z	27e1f513e3cd8cdd43c83a7c1e44f5aaad685109	[Log] make glog flush and RAY_LOG thread-safe
+bastibe/python-soundfile#279	2020-09-19T09:18:29Z	2020-10-05T12:56:12Z	0f84929519119eae2a00f45c80f5282a4cd0b934	Fix sf_open error checking when used concurrently
+apache/airflow#10956	2020-09-15T16:41:54Z	2020-10-09T21:44:28Z	73b9163a8f55ce3d5bf6aec0a558952c27dd1b55	Fully support running more than one scheduler concurrently
+tomerfiliba/plumbum#516	2020-09-10T11:35:53Z	2020-09-10T12:59:19Z	a51fe044f6ea0eecda6c736db87a97b248faccdd	make ShellSession thread-safe when using .run()
+awslabs/aws-embedded-metrics-python#44	2020-07-12T03:00:52Z	2020-07-12T15:33:50Z	b8736200255d8ff875a950bfae221348f6c98dde	Fix concurrent socket connection issue
+mongodb/mongo-python-driver#460	2020-07-08T23:31:29Z	2020-07-09T00:40:02Z	3c1dd61ae9a3e57fb1330c90104017dc09ddc7b3	PYTHON-2256 Document that a ClientSession cannot be used for multiple operations concurrently
+BoboTiG/python-mss#173	2020-06-28T17:00:39Z	2020-06-28T17:21:39Z	f84c6dd41969775f7acc2d28690aad7854580d8b	MSS: the implementation is now thread-safe on all OSes
+BoboTiG/python-mss#172	2020-06-28T15:58:40Z	2020-06-28T16:08:02Z	59c22592f6c3cced68490bb0085af545b3e777a6	Linux: the implementation is now thread-safe
+geopy/geopy#420	2020-06-21T18:26:52Z	2020-06-21T18:27:20Z	884206bb6c8a5f138ac353dd678bfab35d2655e2	geopy 2.0: RateLimiter: add thread-safety + add AsyncRateLimiter
+talkiq/gcloud-aio#171	2020-06-15T22:33:52Z	2020-06-29T19:21:38Z	de4362293271736540b1281e47a0ea55df5b879f	Ensure callback is scheduled in a thread-safe manner
+dry-python/returns#422	2020-06-13T20:32:25Z	2020-06-18T09:53:36Z	697479e0876603e0be89288b41cfd93984850e36	Implements `trace` for failures
+jupyter/jupyter_client#548	2020-05-24T08:21:11Z	2020-06-22T06:56:52Z	b5dfd169bcafeb0e069eefddc6322c93eb7b5b3f	[BugFix] [Resource Leak] Gracefully Close ZMQ Context upon kernel shutdown
+DataDog/dd-trace-py#1435	2020-05-13T01:54:49Z	2020-06-09T12:40:53Z	48090ecec0b5c21c501d956d431da1db55b9dd21	fix(profiling/periodic): PERIODIC_THREAD_IDS race condition
+aws-powertools/powertools-lambda-python#29	2020-05-04T18:03:03Z	2020-05-12T13:07:34Z	5ae77410a5bb9f1d6fa2d1c9003a608ad93d0b38	feat: add tracer support for async, escape hatch, and patch given modules
+celery/kombu#1183	2020-04-29T21:49:06Z	2020-04-30T04:34:03Z	8f1de37a08318d388a048341ddca12af30019bf3	Fix: make SQLAlchemy Channel init thread-safe
+BoboTiG/python-mss#159	2020-04-27T15:31:40Z	2020-04-28T13:41:56Z	80aa06e970e5a499a5269cc2b67049dd1b1f433c	Windows: fix multi-thread unsafe and update test
+slackapi/python-slack-sdk#662	2020-04-27T15:03:46Z	2020-05-15T02:03:19Z	58134fefafcc1287bc156cc74da58495db88e0d4	Revised sync mode WebClient/RTMClient to address concurrency issues
+ReactiveX/RxPY#506	2020-04-18T20:05:10Z	2020-07-06T07:01:57Z	9c1884ba19c41c81e3b74ae443c42d1318acbc64	Fix race condition in zip operator
+open-telemetry/opentelemetry-python#594	2020-04-17T05:28:05Z	2020-06-10T21:33:54Z	db27c7c3feb0db9fea75353434160b34ee1ff1de	Make force_flush available on SDK's tracer provider
+open-telemetry/opentelemetry-python#439	2020-02-21T16:37:52Z	2020-02-27T23:39:39Z	2578b37177afe1c9f19123acd400e9c06612da6d	Make Counter and MinMaxSumCount aggregators thread safe
+Grokzen/redis-py-cluster#353	2020-01-29T03:31:36Z	2020-03-03T17:38:37Z	85af0bf6262649378e307fc7d5b032fe431761e0	fix: ClusterConnectionPool.count_all_num_connections is not thread safe in python 3
+cloudpipe/cloudpickle#322	2020-01-10T19:38:01Z	2020-01-21T20:41:08Z	c3982ea2b9d03b14b284cf85885158144652fbfe	make iterating over sys.modules threadsafe
+theupdateframework/python-tuf#972	2020-01-04T01:04:13Z	2020-01-07T23:18:18Z	b913d88ad46ad4e97f24449443b96beb99546585	Explain concurrency limitation
+tlsfuzzer/python-ecdsa#177	2019-12-16T16:09:48Z	2019-12-18T15:22:56Z	e9b1122982dbc89416d9cd95cd18db531dcfa811	make scale() thread-safe
+syrusakbary/promise#81	2019-12-14T21:15:33Z	2019-12-16T17:42:28Z	87f8bdb6da041c791e1714037662f33023ff3623	Make Promise and Dataloader thread-safe
+optuna/optuna#773	2019-12-06T03:14:39Z	2019-12-06T05:28:59Z	e9b8aca49cec784d2561d030139104801323917d	Add lock acquisition to make `test_callbacks` test thread-safe.
+ray-project/ray#5946	2019-10-18T05:51:17Z	2019-11-20T18:18:35Z	e7dbafa000c4b1fdb4662ba3bd86d44ef9fdc4ee	fix gcs::RedisAsioClient non-thread safe
+open-telemetry/opentelemetry-python#153	2019-09-19T14:17:49Z	2019-09-27T12:14:09Z	d0946cdcc4edaaa39122989bf05f03a38ebae8f7	sdk/trace/exporters: add batch span processor exporter
+PrefectHQ/prefect#1520	2019-09-17T13:38:09Z	2019-09-18T15:04:08Z	15c5551c353e0722106d960a316031a9f49641ba	Add test that contexts are thread-safe
+open-telemetry/opentelemetry-python#131	2019-09-10T01:43:28Z	2019-09-16T07:51:11Z	46ae4158dbab6e80e0f4a937b8686e3566102fb4	sdk/trace/span: comply with concurrency specification
+open-telemetry/opentelemetry-python#115	2019-08-29T16:37:55Z	2019-09-06T12:47:16Z	42acdb9a38dc515da74cd7022d1aa5933d6f6844	sdk/trace: add SpanProcessor
+jax-ml/jax#1153	2019-08-09T17:15:17Z	2019-08-09T18:15:58Z	a342115304d133b0f6586821d9c48c4b96b4a6f4	Add test case for concurrent device_get and device_put calls.
+ray-project/ray#5413	2019-08-09T07:01:35Z	2019-08-17T09:21:10Z	47aa2b110d9e2f86c90fc17e23d0a316fcb83941	Make GCS Client thread-safe.
+imageio/imageio#465	2019-08-01T08:53:56Z	2019-08-01T09:05:05Z	cfc790c990a8659f3f65184e6306e4d6be4ef0e4	Fix that creation of userdir is not thread safe
+jax-ml/jax#1055	2019-07-23T14:52:12Z	2019-08-09T19:17:44Z	1b6433b53e416410a220a238072c68f027ca2550	Make JAX tracer state thread-local.
+ray-project/ray#5034	2019-06-25T17:08:36Z	2019-07-02T08:48:44Z	1cf7728f359bd26bc54a52ded3373b8c8a37311b	[Core worker] Serialize ActorHandle in core worker. Make ActorHandle thread safe.
+ipython/ipykernel#412	2019-06-13T05:57:09Z	2019-07-26T00:16:17Z	4e3769d5dff66b56886040ff8611e879595ca90c	Fixed socket binding race conditions
+cherrypy/cheroot#204	2019-05-22T20:33:02Z	2019-09-26T02:25:43Z	a6f716aad814e6b9120d0bf87d4aa01a9754d1b0	Fix race condition in threadpool shrink code.
+DataDog/dd-trace-py#895	2019-04-20T06:14:02Z	2019-04-23T14:15:23Z	a9be72f387b2afa940acec07da6c084fc245065e	writer: fix a possible race condition in put() if queue is full
+pavdmyt/yaspin#35	2019-04-18T15:28:04Z	2019-05-12T13:21:45Z	cb97fd0a470995ef2456818bcbe3c4a9db99df73	Fix racecondition between write() and spinner
+SCons/scons#3353	2019-04-16T22:05:22Z	2019-04-28T20:51:47Z	c3b0bb3b4d15a33c93413cb3cfaea3469f56c31b	Avoid cachedir races
+agronholm/typeguard#59	2019-04-10T00:35:42Z	2019-04-10T06:52:19Z	67a859a0fde6c73229ee08de8652d311d3e6c98f	Make type hints cache thread-safe
+robotframework/SeleniumLibrary#1341	2019-03-18T09:26:05Z	2019-03-18T14:19:59Z	11496921dcb363b633fe126fb3ce6e36e1c8105a	Fix typo in thread safe keyword docs.
+ray-project/ray#4074	2019-02-16T23:52:54Z	2019-02-21T00:35:21Z	e3066d1fa5640a07bb6776daa64cc3e2ce08767a	[autoscaler] Try making GCP node provider thread-safe
+stripe/stripe-python#531	2019-01-29T23:07:56Z	2019-01-30T10:16:51Z	f1b42607aa889a1fe0f16e64f3037431eb839fc0	Make `RequestsClient` thread-safe
+hardbyte/python-can#483	2018-12-23T12:33:15Z	2018-12-23T13:14:21Z	9453cd0c8fbe3e68a239279d21e0a63d3624fc92	Bug fix to thread safe bus
+dagster-io/dagster#465	2018-12-21T22:35:11Z	2018-12-27T02:19:51Z	de192a888e693289c2c4a55f8a4a66915b84afd1	Better Pipeline run thread safety
+home-assistant/core#18753	2018-11-27T19:33:06Z	2018-12-02T14:51:04Z	debae6ad2ef762090291d5f3f10934b17170494f	Fix hdmi_cec entity race
+joblib/loky#191	2018-11-13T09:54:11Z	2018-11-13T12:57:23Z	f0d919b45e14817f4b3a8856f36ab9ad4b89fb2a	FIX thread safety of looping on processes
+ansible/ansible-runner#169	2018-11-01T13:20:36Z	2018-11-02T15:12:08Z	10467aa1f996d66cf10543a6af16c38c0e5e1d87	Fix initialization race in awx_display_callback (#168)
+googleapis/google-cloud-python#5763	2018-08-07T13:02:39Z	2018-08-20T16:01:27Z	af8547f221baa928ace2b76850d40f60b7f6c2f5	Storage: document thread-safety of client.
+django-extensions/django-extensions#1228	2018-07-31T02:08:38Z	2018-08-13T15:50:36Z	e5ad3628699775ae4a6b65466a69e234044ce758	Reduce reraise pollution in runserver_plus traceback page
+ray-project/ray#2386	2018-07-10T12:24:46Z	2018-07-13T23:19:00Z	c1575e98c10f54cb7105d6e9e0bd3ee46f478c39	Make local scheduler client thread-safe
+rollbar/pyrollbar#269	2018-06-12T22:19:21Z	2018-06-15T21:43:22Z	27cc77afba40e36ffd02c37f0f63c57f3e572128	requests.Session is not thread-safe, use thread local storage
+DataDog/dd-trace-py#473	2018-05-25T19:47:09Z	2018-06-07T15:59:41Z	6c5e039ce13ef5f30559ace6239b8f77dc2137aa	[opentracer] Add support for span context
+pika/pika#1029	2018-05-02T06:28:45Z	2018-05-10T19:56:16Z	61cbdbbd6a1d4fae19e486fe22a06c16c7821bdf	Privatize non-blocking adapters' methods add_timeout(), remove_timeout(), and add_connection_threadsafe() for v1.0.0
+facetoe/zenpy#224	2018-04-18T11:28:28Z	2018-04-19T09:41:42Z	8ac5905c2fe66716abd3ea5d5a4a9f6e34c9b844	Make cache thread-safe
+scipy/scipy#8740	2018-04-16T12:11:15Z	2018-05-05T22:45:58Z	607a21e07dad234f8e63fcf03b7994137a3ccd5b	BF/ENH: make minpack thread safe
+requests/requests-kerberos#114	2018-03-20T21:23:58Z	2019-07-01T16:34:37Z	080b427b74100157b8578f2f2f86167869bfbe12	Resolve potential concurrency issue
+pika/pika#956	2018-02-14T07:59:42Z	2018-02-23T02:37:54Z	1573ca145ea4eb435cb303df51d6ae69fa8a01d7	Implement add_callback_threadsafe in all connection adapters
+python-telegram-bot/python-telegram-bot#977	2018-01-19T21:53:25Z	2018-01-20T13:27:02Z	ddf3a1fcad56aebe6ae9c40691b2a627d3b39168	jobqueue: Thread safety fixes
+home-assistant/core#11487	2018-01-06T14:57:42Z	2018-01-11T12:47:05Z	cf612c3d5bf6c47f8a1da7b26316549996f92f06	Make the rpi_rf component thread-safe using an RLock
+googleapis/google-cloud-python#4616	2017-12-18T21:33:24Z	2017-12-19T16:16:12Z	4a9a950e03363d622cfc614620f01a1148acc697	Checking Pub / Sub `Batch.will_accept` in thread-safe way.
+pyca/cryptography#4059	2017-12-17T15:43:20Z	2017-12-18T15:24:18Z	5db4e5e77ee40521cd732058262e228be4430588	Fixed #4058 -- use the thread-safe API from OpenSSL, not the danger one
+arangodb/python-arango#62	2017-11-09T06:12:48Z	2017-11-10T22:49:12Z	31c356e68bb217432d2bbd250d8adf1e09052578	Add changes to make BatchExecution thread safe
+home-assistant/core#10133	2017-10-25T11:27:57Z	2017-11-17T18:29:24Z	b8b4e3275842c4780efc5685df45853820372c45	Make MQTT reconnection logic more resilient and fix race condition
+pytorch/pytorch#3184	2017-10-19T19:29:00Z	2017-10-19T21:22:02Z	e970d350914833aed4847520cba84123eb0c149c	Make VariableVersion refcounting thread-safe
+keras-team/keras#8162	2017-10-17T11:06:21Z	2017-10-19T19:19:01Z	9c79e01a61b371820d04e9cc52487fc0eb5d0312	Fixing finite generator race condition
+aws/aws-encryption-sdk-python#15	2017-09-20T00:55:37Z	2017-12-06T00:51:09Z	c7671872dd059300b4cd6517d48caf65c782c2d7	Threadsafety tests
+cupy/cupy#382	2017-08-08T01:06:37Z	2017-08-16T14:32:04Z	ac4ed4533e5d1e927fc3565f93265ca78070a15f	Fix race-condition on memory pool
+joblib/loky#89	2017-08-07T08:38:25Z	2017-08-07T09:48:44Z	f3d928996574a51f5ea9389e21462c03f2df0d43	[MRG] thread safe access to processes in QueueManager
+scikit-learn/scikit-learn#9184	2017-06-20T18:08:05Z	2017-06-23T05:40:34Z	8dde4096bda966f2d147e64340087fc37acd2a88	[MRG] ENH make rng seed thread safe everywhere it is possible
+googleapis/google-cloud-python#3513	2017-06-20T01:23:37Z	2017-07-25T21:07:46Z	57160b2e983faa1e0824df67fcd6a3b09f8e14c0	Implemented trace library based on the autogen, gax only
+dask/distributed#1140	2017-06-06T19:08:55Z	2017-06-16T20:10:28Z	312a41a40498c35a0db8a0f68aadac3ee47bab4a	Make client threadsafe for common operations
+cupy/cupy#99	2017-06-05T04:29:54Z	2017-06-12T05:35:55Z	78786a70da0a9dc515ae527a97ad41727888eb01	[backport] Make random.get_random_state() thread-safe
+cupy/cupy#78	2017-05-31T04:39:12Z	2017-06-05T04:28:12Z	4d867d83eb9413e28765fb5fce1d621fd5d1df35	Make random.get_random_state() thread-safe
+pylint-dev/pylint-django#91	2017-03-02T23:32:23Z	2017-03-08T00:44:04Z	1962e1d9fba6aa24118ea9d08a1bcf89d7b36e7b	Wrap leave_module method in thread-safe manner
+python-pillow/Pillow#2351	2017-01-10T22:03:58Z	2017-01-16T11:20:46Z	579c7168647675e938ba4dc8146363511f02fb92	Make mode descriptor cache initialization thread-safe.
+coin-or/pulp#119	2016-12-08T13:43:09Z	2017-02-06T10:59:19Z	95c6c9aee9c1c7bf05c3a9b3be54eec428d449ef	Use thread-safe subprocess32 on Py2
+joblib/loky#13	2016-11-02T17:16:47Z	2016-11-03T10:15:03Z	e4f64ecf6ea96a2c191b8b1958ec1b633132d8a4	Add tests for concurrent submissions
+home-assistant/core#3188	2016-09-04T16:36:36Z	2016-09-07T01:21:38Z	d53d8f5ea94e95836ce3f3bdd373ee8ef71293dc	thread safe modbus
+zeromq/pyzmq#878	2016-08-03T12:10:01Z	2016-08-03T12:44:46Z	020a218586638ad1643031d14729daa65e23b703	make Context.instance() thread safe
+mongomock/mongomock#236	2016-06-29T16:21:00Z	2016-07-01T21:18:20Z	b5cc115c33f621f89181e23b510a06b70b7e55eb	Make document insertion thread-safe
+boto/botocore#971	2016-06-28T22:59:29Z	2016-06-28T23:06:40Z	f96f82c4ffea1e2991de1aa9eb7435e2a51d2e8e	Force virtual host style for thread safe auth test
+ncclient/ncclient#119	2016-03-29T15:07:38Z	2016-03-29T15:11:49Z	d8fdaef699bd4c2d457f2bbc7ced988aa82bb786	Use uuid4 which is thread safe and doesn't leak file descriptors
+DataDog/datadogpy#126	2016-03-11T21:07:56Z	2016-03-11T22:30:34Z	efd7e309dea9229db4bb25ad32be06e2bb15cba2	[dogstatsd] fix thread-safety of @timed decorator
+keras-team/keras#1605	2016-01-31T04:45:32Z	2016-01-31T22:10:42Z	c1582a8b7c08e56b7d2f3952ec1e047ca2f238d4	ImageDataGenerator thread safe
+home-assistant/core#971	2016-01-23T01:16:03Z	2016-01-24T02:08:03Z	-	smtp: make smtp component thread safe
+influxdata/influxdb-python#265	2015-11-17T18:28:19Z	2015-11-18T19:41:46Z	19598aabc91082f9be84733e3af6fb1cd1e0ab7c	Make InfluxDBClusterClient thread-safe
+dask/distributed#19	2015-11-17T18:15:18Z	2015-11-17T18:25:13Z	-	Respect thread safety of tornado queues
+atdt/monotonic#12	2015-10-13T13:50:45Z	2015-12-27T21:05:12Z	aaa3e066d5bed241a644b0f52297450dcadf4a14	clock_gettime() is not thread-safe
+pallets/click#388	2015-07-23T18:10:48Z	2015-07-24T21:39:07Z	-	Make click.echo()'s 'nl=True' thread-safe
+bear/parsedatetime#106	2015-07-12T16:40:35Z	2015-07-28T09:32:19Z	-	Thread-safe context & accuracy flag
+DataDog/datadogpy#60	2015-06-23T00:57:20Z	2015-06-25T01:40:50Z	513f4da31cfede967969d35d8ad9c817654e4d95	[statsd] fix socket creation thread safeness
+getmoto/moto#354	2015-05-29T09:39:49Z	2015-05-30T03:34:55Z	-	threadsafe fix
+benoitc/gunicorn#1033	2015-05-19T10:22:59Z	2015-05-23T12:49:20Z	-	make graceful shutdown thread-safe
+espressif/esptool#37	2015-05-12T00:04:50Z	2015-05-27T19:36:11Z	47867cf414b35e78930f7bfa047cba4b11223f46	Make elf2image command thread-safe
+scipy/scipy#4770	2015-04-25T09:02:37Z	2015-05-02T20:08:48Z	-	Mark FITPACK functions as thread safe.
+psf/requests#2523	2015-04-02T13:36:09Z	2015-10-05T14:09:45Z	-	HTTPDigestAuth - Making it thread-safe
+boto/botocore#469	2015-02-25T00:57:34Z	2015-02-27T00:21:44Z	-	Make the sigv4 signer thread safe
+django/django#3549	2014-11-15T19:43:38Z	2014-11-16T11:25:05Z	-	Fixes a race condition in the documentation.
+elastic/elasticsearch-py#127	2014-09-22T02:20:13Z	2014-09-27T15:36:04Z	44819a61ab619d2dd72bd89e3377f1f43c62f022	discard dodgy thrift connections, thread-safe pooling
+joblib/joblib#154	2014-07-11T09:15:10Z	2014-07-13T15:58:03Z	-	[MRG] FIX #146: Heisen test failure caused by thread-unsafe Python lists
+numpy/numpy#4656	2014-05-02T17:19:13Z	2014-05-06T23:13:34Z	-	Fix for #4655: Make fftpack._raw_fft threadsafe
+Shopify/shopify_python_api#31	2014-01-17T16:45:04Z	2014-01-17T18:41:58Z	27f2f49efe57f388d1bc97f066a1c8e8afc108a8	added thread safe tests
+urllib3/urllib3#212	2013-07-23T09:50:35Z	2013-07-23T18:23:29Z	db33f75e1e9287fa4dcb01f4af9374291d99ed99	Made tornado test server thread safe.
+MongoEngine/mongoengine#412	2013-07-23T01:49:16Z	2013-07-30T10:49:19Z	669689ebf3ea0c8c211ea930835ccf67e3dce050	dereference instance not thread-safe
+testing-cabal/testtools#31	2013-03-19T13:52:51Z	2013-03-22T12:51:42Z	8a34821dd11111edbfcdf26fc4c2e609f2c36833	Add a StreamResult decorator safe for use in threaded/concurrent code.
+python-injector/injector#9	2013-01-16T22:16:53Z	2013-01-29T02:08:13Z	87951c0cbbf466da194c5a8d2117f48a7574cf1f	Make injection and singleton scope thread safe
+zeromq/pyzmq#239	2012-08-01T19:35:02Z	2012-08-08T22:35:11Z	93c93524d8e9f966d99547d399249979e2295eba	add threadsafe switch to ZMQStream
+django/django#50	2012-05-08T15:28:58Z	2012-05-08T15:37:51Z	e7be55e6a60c7d89d3920b2ab6590628a65c0b4c	Comment._get_userinfo thread safe
+gorakhargosh/watchdog#102	2012-04-26T02:37:10Z	2012-06-02T16:37:51Z	323ac193ac55df2158be14a3caf783c838ba4bfe	Hotfix for Thread Safety
+bottlepy/bottle#222	2011-09-19T20:25:13Z	2011-09-19T20:32:59Z	3622c0e6e19b337ade2baf69afeec0e9508ac17c	Changing thread-save to thread-safe.

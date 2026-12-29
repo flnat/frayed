@@ -1,0 +1,7 @@
+# fetched: 2026-12-28T14:17:15Z
+# the ranked ones of the 12 named fixes
+# name	created	merged	merge commit	title
+psycopg/psycopg#1513	2026-11-25T02:05:07Z	2026-12-05T00:11:18Z	5e2299941d7d7d586d4012499827dbcfa88968f4	Fix race condition updating the pool stats
+coveragepy/coveragepy#2382	2026-11-09T19:46:25Z	2026-11-22T00:18:39Z	f7fdc1812b1dedde44b7245d7628b61a3afcb56d	fix: snapshot file_tracers before iterating it in flush_data
+Lightning-AI/pytorch-lightning#21618	2026-03-27T13:21:43Z	2026-04-01T21:24:46Z	bb7820f423785c71896b31e61a3ecb78d2a1f3ef	Fix free-threaded cleanup race in _replace_dunder_methods
+open-feature/python-sdk#329	2024-05-02T01:07:30Z	2024-05-02T14:42:43Z	3217575f4f87587751e47707384c344c185b684c	fix: event handler methods are not thread-safe

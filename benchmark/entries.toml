@@ -1,0 +1,395 @@
+# The bugs the benchmark is measured against, in the order of the search (search-log.md).
+
+[[entry]]
+id = "psycopg-1513"
+fix = "https://github.com/psycopg/psycopg/pull/1513"
+package = "psycopg-pool"
+before = "99c70eb33b19d2d4786efbb06919dedd695b996c"
+after = "5e2299941d7d7d586d4012499827dbcfa88968f4"
+test = ["bench_test/test_pool_shared_by_threads.py"]
+pythonpath = ["psycopg_pool"]
+apt = ["postgresql"]
+functions = [
+    "psycopg_pool/psycopg_pool/_stats.py::BaseStats.__init__",
+    "psycopg_pool/psycopg_pool/_stats.py::BaseStats.get",
+    "psycopg_pool/psycopg_pool/_stats.py::BaseStats.incr",
+    "psycopg_pool/psycopg_pool/_stats.py::BaseStats.pop",
+    "psycopg_pool/psycopg_pool/_stats.py::LockedStats.__init__",
+    "psycopg_pool/psycopg_pool/_stats.py::LockedStats.get",
+    "psycopg_pool/psycopg_pool/_stats.py::LockedStats.incr",
+    "psycopg_pool/psycopg_pool/_stats.py::LockedStats.pop",
+    "psycopg_pool/psycopg_pool/base.py::BasePool.__init__",
+    "psycopg_pool/psycopg_pool/base.py::BasePool.get_stats",
+    "psycopg_pool/psycopg_pool/base.py::BasePool.pop_stats",
+    "psycopg_pool/psycopg_pool/null_pool.py::NullConnectionPool._get_ready_connection",
+    "psycopg_pool/psycopg_pool/null_pool.py::NullConnectionPool._maybe_close_connection",
+    "psycopg_pool/psycopg_pool/null_pool_async.py::AsyncNullConnectionPool._get_ready_connection",
+    "psycopg_pool/psycopg_pool/null_pool_async.py::AsyncNullConnectionPool._maybe_close_connection",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool.__init__",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._connect",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._get_ready_connection",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._getconn_unchecked",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._return_connection",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool.check",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool.connection",
+    "psycopg_pool/psycopg_pool/pool.py::ConnectionPool.getconn",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool.__init__",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool._connect",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool._get_ready_connection",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool._getconn_unchecked",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool._return_connection",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool.check",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool.connection",
+    "psycopg_pool/psycopg_pool/pool_async.py::AsyncConnectionPool.getconn",
+]
+faulty = [
+  "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._connect",
+  "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._get_ready_connection",
+  "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._getconn_unchecked",
+  "psycopg_pool/psycopg_pool/pool.py::ConnectionPool._return_connection",
+  "psycopg_pool/psycopg_pool/pool.py::ConnectionPool.connection",
+  "psycopg_pool/psycopg_pool/pool.py::ConnectionPool.getconn",
+]
+
+[[entry]]
+id = "lightning-21618"
+fix = "https://github.com/Lightning-AI/pytorch-lightning/pull/21618"
+package = "pytorch-lightning"
+before = "0a6021195378fc3803db141bfc2aaa734615493e"
+after = "bb7820f423785c71896b31e61a3ecb78d2a1f3ef"
+test = ["bench_test/test_patch_from_threads.py"]
+pythonpath = ["src"]
+functions = ["src/lightning/fabric/utilities/data.py::_replace_dunder_methods"]
+faulty = ["src/lightning/fabric/utilities/data.py::_replace_dunder_methods"]
+
+[[entry]]
+id = "openfeature-329"
+fix = "https://github.com/open-feature/python-sdk/pull/329"
+package = "openfeature-sdk"
+before = "c3ad697a80ade72fb5cdee147ac5c11c38e6533f"
+after = "3217575f4f87587751e47707384c344c185b684c"
+test = ["tests/test_client.py::test_client_handlers_thread_safety"]
+pythonpath = ["."]
+from_after = ["tests"]
+functions = [
+    "openfeature/_event_support.py::add_client_handler",
+    "openfeature/_event_support.py::add_global_handler",
+    "openfeature/_event_support.py::clear",
+    "openfeature/_event_support.py::remove_client_handler",
+    "openfeature/_event_support.py::remove_global_handler",
+    "openfeature/_event_support.py::run_client_handlers",
+    "openfeature/_event_support.py::run_global_handlers",
+    "openfeature/_event_support.py::run_handlers_for_provider",
+]
+faulty = [
+    "openfeature/_event_support.py::add_client_handler",
+    "openfeature/_event_support.py::remove_client_handler",
+    "openfeature/_event_support.py::run_client_handlers",
+]
+
+[[entry]]
+id = "cuid2-73"
+fix = "https://github.com/gordon-code/cuid2/pull/73"
+package = "cuid2"
+before = "57e0d3b500cfb527afba7bd4e6f44e25c4c2716a"
+after = "7b26e8de3994c60e8d5e3d49991d0b6d9f90fe2d"
+test = ["local/tests/test_cuid.py::TestCuid::test_generate_thread_safety_custom_random"]
+pythonpath = ["src", "."]
+from_after = ["local/tests/test_cuid.py"]
+options = [
+    "-o",
+    "addopts=--import-mode=importlib",
+    "-o",
+    "strict_config=false",
+    "-W",
+    "ignore::pytest.PytestConfigWarning",
+]
+functions = [
+    "src/cuid2/generator.py::Cuid.__deepcopy__",
+    "src/cuid2/generator.py::Cuid.__init__",
+    "src/cuid2/generator.py::Cuid._create_state",
+    "src/cuid2/generator.py::Cuid._current_state",
+    "src/cuid2/generator.py::Cuid.generate",
+    "src/cuid2/generator.py::_process_lock",
+    "src/cuid2/generator.py::create_id",
+    "src/cuid2/utils.py::create_counter",
+    "src/cuid2/utils.py::create_counter.<locals>.counter",
+]
+faulty = ["src/cuid2/generator.py::Cuid.generate"]
+
+[[entry]]
+id = "threadpoolctl-285"
+fix = "https://github.com/joblib/threadpoolctl/pull/285"
+package = "threadpoolctl"
+before = "f0816e44c0a389e567e30bf42f6236486776533f"
+after = "3c2b4d11fcf5b2e6b96c0a1dc634e1fdbd6b99f7"
+test = ["bench_test/test_cached_controller_from_threads.py"]
+pythonpath = ["."]
+functions = ["threadpoolctl.py::get_cached_controller"]
+faulty = ["threadpoolctl.py::get_cached_controller"]
+
+[[entry]]
+id = "nab-1413"
+fix = "https://github.com/notatallshaw/nab/pull/1413"
+package = "nab-provider"
+before = "bf2ebd700b1e5f05646a23e7da746a4128e05719"
+after = "1859cf5633f546e21d2fc068fedbbdd9464661a7"
+commits = 3
+test = ["bench_test/test_metadata_url_while_released.py"]
+pythonpath = ["nab-provider/src", "nab-resolver/src", "nab-markersets/src"]
+options = ["-o", "addopts="]
+functions = ["nab-provider/src/nab_provider/records.py::WheelFile.metadata_url"]
+faulty = ["nab-provider/src/nab_provider/records.py::WheelFile.metadata_url"]
+
+[[entry]]
+id = "scylla-1087"
+fix = "https://github.com/scylladb/python-driver/pull/1087"
+package = "scylla-driver"
+before = "e28eeb0c9cf9fc8c67c530d0edae8bd03cbd81d9"
+after = "29b0984663da41ce2f4e786319c496856a010654"
+test = ["bench_test/test_lookup_while_tablets_change.py"]
+pythonpath = ["."]
+functions = [
+    "cassandra/tablets.py::Tablets.add_tablet",
+    "cassandra/tablets.py::Tablets.drop_tablets_by_host_id",
+]
+faulty = [
+    "cassandra/tablets.py::Tablets.add_tablet",
+    "cassandra/tablets.py::Tablets.drop_tablets_by_host_id",
+]
+
+[[entry]]
+id = "urwid-1338"
+fix = "https://github.com/urwid/urwid/pull/1338"
+package = "urwid"
+before = "a34e58c9894bc8f3f1c7e6754e3ef3449e8ea931"
+after = "5c08da1be88da553b29f054d309a88714556c529"
+test = [
+    "tests/test_text_layout.py::TestTextTranslationCacheThreads::test_concurrent_widths",
+]
+pythonpath = ["."]
+from_after = ["tests"]
+options = ["-o", "addopts="]
+version_files = ["urwid/version.py"]
+functions = [
+    "urwid/widget/text.py::Text.__init__",
+    "urwid/widget/text.py::Text._invalidate",
+    "urwid/widget/text.py::Text._update_cache_translation",
+    "urwid/widget/text.py::Text.get_line_translation",
+]
+faulty = [
+    "urwid/widget/text.py::Text.get_line_translation",
+    "urwid/widget/text.py::Text._update_cache_translation",
+]
+
+[[entry]]
+id = "filelock-745"
+fix = "https://github.com/tox-dev/filelock/pull/745"
+package = "filelock"
+before = "b26beda0d5d0cc0721554f342bc3e6da8df46f30"
+after = "fe0e99d00f3a98f1df1e7b0d5fa9c4ce79023803"
+test = [
+    "tests/test_filelock.py::test_shared_instance_concurrent_acquire_release_leaves_lock_free",
+]
+pythonpath = ["src", "."]
+from_after = ["tests"]
+version_files = ["src/filelock/version.py"]
+functions = [
+    "src/filelock/_api.py::BaseFileLock._commit_acquire",
+    "src/filelock/_api.py::BaseFileLock._drop_registry_entry",
+    "src/filelock/_api.py::BaseFileLock._reset_after_fork_in_child",
+    "src/filelock/_api.py::BaseFileLock._transition_admission",
+    "src/filelock/_api.py::BaseFileLock.release",
+]
+faulty = [
+    "src/filelock/_api.py::BaseFileLock._transition_admission",
+    "src/filelock/_api.py::BaseFileLock.release",
+]
+
+[[entry]]
+id = "plum-316"
+fix = "https://github.com/beartype/plum/pull/316"
+package = "plum-dispatch"
+before = "3c7465aca5000f9d0d5a80a235f7b83c2f2cc787"
+after = "09cded65bd7cb28d98f8ec03d37ea7c3657ad2a7"
+test = ["tests/test_function.py::test_method_replaced_during_resolution_is_not_cached"]
+pythonpath = ["src"]
+from_after = ["tests"]
+version_files = ["src/plum/_version.py"]
+functions = [
+    "src/plum/_function.py::Function._resolve_method_with_cache",
+    "src/plum/_function.py::Function.clear_cache",
+]
+faulty = [
+    "src/plum/_function.py::Function._resolve_method_with_cache",
+    "src/plum/_function.py::Function.clear_cache",
+]
+
+[[entry]]
+id = "tableau-1871"
+fix = "https://github.com/tableau/server-client-python/pull/1871"
+package = "tableauserverclient"
+before = "f76d9f3e68a3c820f6db9bca073b5d84da514b98"
+after = "fa69a606a4b956ac582c4ee3e261dd7060a33cae"
+test = ["bench_test/test_sign_in_from_threads.py"]
+pythonpath = ["."]
+from_after = ["test"]
+options = ["-o", "addopts="]
+functions = [
+    "tableauserverclient/server/server.py::Server.__enter__",
+    "tableauserverclient/server/server.py::Server.__exit__",
+    "tableauserverclient/server/server.py::Server.__init__",
+    "tableauserverclient/server/server.py::Server._auth_token",
+    "tableauserverclient/server/server.py::Server._clear_auth",
+    "tableauserverclient/server/server.py::Server._get_legacy_version",
+    "tableauserverclient/server/server.py::Server._session",
+    "tableauserverclient/server/server.py::Server._set_auth",
+    "tableauserverclient/server/server.py::Server._site_id",
+    "tableauserverclient/server/server.py::Server._site_url",
+    "tableauserverclient/server/server.py::Server._user_id",
+    "tableauserverclient/server/server.py::Server.auth_token",
+    "tableauserverclient/server/server.py::Server.close",
+    "tableauserverclient/server/server.py::Server.is_signed_in",
+    "tableauserverclient/server/server.py::Server.session",
+    "tableauserverclient/server/server.py::Server.site_id",
+    "tableauserverclient/server/server.py::Server.site_url",
+    "tableauserverclient/server/server.py::Server.user_id",
+    "tableauserverclient/server/server.py::Server.validate_connection_settings",
+]
+faulty = [
+    "tableauserverclient/server/server.py::Server._set_auth",
+    "tableauserverclient/server/server.py::Server.auth_token",
+]
+
+[[entry]]
+id = "unsloth-7698"
+fix = "https://github.com/unslothai/unsloth/pull/7698"
+package = "unsloth"
+before = "2419ff1993659fef5e775a93a992c13f2e57ad50"
+after = "259ec3b22deff082f63e409ce39bda34c5d30e58"
+test = ["tests/test_video_path_validation.py::test_vision_collator_thread_safety"]
+pythonpath = ["."]
+from_after = ["tests/test_video_path_validation.py"]
+options = ["-o", "addopts="]
+rust = true
+apt = ["gcc", "g++", "libc6-dev"]
+compile = ["tokenizers"]
+without = ["hf-transfer"]
+environment = { UNSLOTH_ALLOW_CPU = "1", HF_HUB_OFFLINE = "1" }
+functions = ["unsloth/trainer.py::UnslothVisionDataCollator.__call__"]
+faulty = ["unsloth/trainer.py::UnslothVisionDataCollator.__call__"]
+
+[[entry]]
+id = "kedro-5695"
+fix = "https://github.com/kedro-org/kedro/pull/5695"
+package = "kedro"
+before = "5e069f3283a085b6aeda7df506ef212cfa602c56"
+after = "5608cd79c8c3ecfeba83896eb8d8f1273d4eb305"
+test = ["tests/framework/project/test_pipeline_registry.py::test_first_load_runs_once"]
+pythonpath = ["."]
+from_after = ["tests/framework/project/test_pipeline_registry.py"]
+options = ["-o", "addopts="]
+functions = [
+    "kedro/framework/project/__init__.py::_ProjectPipelines.__init__",
+    "kedro/framework/project/__init__.py::_ProjectPipelines._load_data",
+    "kedro/framework/project/__init__.py::_ProjectPipelines.configure",
+    "kedro/framework/project/__init__.py::_ProjectPipelines.set_requested",
+    "kedro/framework/project/__init__.py::_load_data_wrapper.<locals>.inner",
+]
+faulty = ["kedro/framework/project/__init__.py::_ProjectPipelines._load_data"]
+
+[[entry]]
+id = "otel-5437"
+fix = "https://github.com/open-telemetry/opentelemetry-python/pull/5437"
+package = "opentelemetry-sdk"
+before = "b0cac9f80b272f210f4da60debba1c6a34044702"
+after = "cd298d545dfdd04a16906e934a0f8b31bf834090"
+test = [
+    "opentelemetry-sdk/tests/metrics/test_exemplarreservoir.py::TestExemplarReservoirConcurrency::test_offer_and_collect_are_mutually_exclusive",
+]
+pythonpath = [
+    "opentelemetry-sdk/src",
+    "opentelemetry-api/src",
+    "opentelemetry-semantic-conventions/src",
+    "tests/opentelemetry-test-utils/src",
+]
+from_after = ["opentelemetry-sdk/tests/metrics/test_exemplarreservoir.py"]
+options = ["-o", "addopts="]
+functions = [
+    "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py::FixedSizeExemplarReservoirABC.__init__",
+    "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py::FixedSizeExemplarReservoirABC.collect",
+    "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py::FixedSizeExemplarReservoirABC.offer",
+]
+faulty = [
+    "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py::FixedSizeExemplarReservoirABC.offer",
+    "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py::FixedSizeExemplarReservoirABC.collect",
+]
+
+[[entry]]
+id = "plum-281"
+fix = "https://github.com/beartype/plum/pull/281"
+package = "plum-dispatch"
+before = "d0f7780fc324a7abb60bddf33c08a5f219e81434"
+after = "7168ff494722829e6f140b3a99bde3ccc88caefd"
+test = ["tests/test_function.py::test_concurrent_resolution_is_thread_safe"]
+pythonpath = ["src"]
+from_after = ["tests"]
+version_files = ["src/plum/_version.py"]
+functions = [
+    "src/plum/_function.py::Function.__init__",
+    "src/plum/_function.py::Function._resolve_pending_registrations",
+    "src/plum/_function.py::Function.clear_cache",
+]
+faulty = ["src/plum/_function.py::Function._resolve_pending_registrations"]
+
+[[entry]]
+id = "openfeature-614"
+fix = "https://github.com/open-feature/python-sdk/pull/614"
+package = "openfeature-sdk"
+before = "79bb01b96e9c46c2afba68ac4c6ef656b91b1e97"
+after = "2bf4a3475a8863ddab439bd28c45ba09ce4c4cbe"
+test = ["bench_test/test_hooks_added_from_threads.py"]
+pythonpath = ["."]
+functions = [
+    "openfeature/client.py::OpenFeatureClient.__init__",
+    "openfeature/client.py::OpenFeatureClient._assert_provider_status",
+    "openfeature/client.py::OpenFeatureClient.add_hooks",
+    "openfeature/client.py::OpenFeatureClient.evaluate_flag_details",
+    "openfeature/client.py::OpenFeatureClient.evaluate_flag_details_async",
+    "openfeature/hook/__init__.py::add_hooks",
+    "openfeature/hook/__init__.py::clear_hooks",
+    "openfeature/provider/__init__.py::AbstractProvider.emit",
+    "openfeature/transaction_context/__init__.py::get_transaction_context",
+    "openfeature/transaction_context/__init__.py::set_transaction_context",
+    "openfeature/transaction_context/__init__.py::set_transaction_context_propagator",
+]
+faulty = [
+    "openfeature/client.py::OpenFeatureClient.add_hooks",
+    "openfeature/hook/__init__.py::add_hooks",
+]
+
+[[entry]]
+id = "pymongo-2848"
+fix = "https://github.com/mongodb/mongo-python-driver/pull/2848"
+package = "pymongo"
+before = "e82e6d7e8491f4f27da2e66f1b542c30a8211141"
+after = "06041261cb9020e4279db749f56a476156820e02"
+test = ["bench_test/test_reset_while_checking_out.py"]
+pythonpath = ["."]
+options = ["-o", "addopts="]
+functions = [
+    "pymongo/asynchronous/pool.py::Pool._reset",
+    "pymongo/synchronous/pool.py::Pool._reset",
+]
+faulty = ["pymongo/synchronous/pool.py::Pool._reset"]
+
+[[entry]]
+id = "networkx-8659"
+fix = "https://github.com/networkx/networkx/pull/8659"
+package = "networkx"
+before = "c98ede26f23b24c707e86ea1170661035729c962"
+after = "e187ba20b38583a329c960062e4b9e0f23c8fc74"
+test = ["bench_test/test_compile_from_threads.py"]
+pythonpath = ["."]
+functions = ["networkx/utils/decorators.py::argmap._lazy_compile"]
+faulty = ["networkx/utils/decorators.py::argmap._lazy_compile"]

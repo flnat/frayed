@@ -1,0 +1,5 @@
+pytest==9.2.0
+typing_extensions>=4.6
+packaging
+hypothesis
+pytest-timeout

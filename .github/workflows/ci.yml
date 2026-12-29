@@ -26,6 +26,8 @@ jobs:
       - run: uv run ruff format --check
       - run: uv run ruff check
       - run: uv run mypy
+      - name: Check that the bug benchmark's list follows from its search log
+        run: uv run benchmark/check.py --offline
       # Not 3.14: uv would take the free-threaded build, for which zensical has no wheel.
       - name: Check that the docs build without broken links
         run: uv run --isolated --python 3.15 --only-group docs zensical build --strict

@@ -1,0 +1,7 @@
+pytest==9.2.0
+requests>=2.32
+defusedxml>=0.7.1
+packaging>=23.1
+urllib3>=2.6.3,<3
+typing_extensions>=4.0
+requests-mock

@@ -45,10 +45,13 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "benchmark"]
+# The tests of the entries are frozen, and there is a conftest.py in tests/ already.
+exclude = ["benchmark/entries/", "benchmark/conftest.py"]
 
 [tool.ruff]
-include = ["src/**/*.py", "tests/**/*.py"]
+include = ["src/**/*.py", "tests/**/*.py", "benchmark/**/*.py"]
+extend-exclude = ["benchmark/entries"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
