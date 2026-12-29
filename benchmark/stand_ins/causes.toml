@@ -1,0 +1,10 @@
+[standin-blind-spot]
+cause = "blind spot"
+verdict = "silent on both"
+reason = "The check and the write are calls on a folder, which frayed does not watch."
+
+# Left here on purpose: frayed catches this one, so the command calls it stale.
+[standin-caught]
+cause = "gap"
+verdict = "silent on both"
+reason = "Made up, to show a stale cause."

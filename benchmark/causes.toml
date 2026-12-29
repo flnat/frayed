@@ -1,0 +1,9 @@
+# Why frayed missed a bug of the list, one table for each. score.py sets "noise" and
+# "gap" itself where the runs show them, and names the misses that need a table here.
+# `score.py --real-list --fill FILE` then writes them into the score file, without
+# running anything.
+#
+# [cuid2-73]
+# cause = "blind spot"          # gap, noise or blind spot
+# verdict = "silent on both"    # what score.py showed; if that changes, so does this
+# reason = "One sentence."

@@ -4,6 +4,7 @@
 """Run a benchmark entry's test on the commit before its fix and on the fix.
 
     uv run benchmark/run.py [ID ...]        every entry, or the ones named
+    uv run benchmark/run.py --list DIR      the entries of another folder
 
 This runs other people's code. Podman builds and runs where CONTAINER_HOST points, and
 that has to be a rootless Podman in a machine that cannot reach this computer, the
@@ -43,6 +44,7 @@ SIDES = ("before", "after")
 TIMEOUT = 600  # seconds for one run of one test
 BUILD_TIMEOUT = 3600  # seconds for one image; unsloth, which compiles, takes longest
 OUTPUT = 4_000_000  # bytes of output after which Podman is stopped
+TOO_MUCH = f"printed more than {OUTPUT} bytes"  # why it was stopped then
 MACHINE = "frayed-bench"  # in the host name of the only machine that is used
 # Podman would send the registry logins of this computer to the machine with a build.
 NO_LOGINS = CONTAINER / "no_logins.json"
@@ -67,12 +69,20 @@ NETWORKS: tuple[tuple[str, ...], ...] = (("--network=host",), ())
 Entry = dict[str, Any]  # one [[entry]] of entries.toml
 
 
-def entries(names: list[str]) -> list[Entry]:
-    listed = tomllib.loads((HERE / "entries.toml").read_text())["entry"]
+def entries(names: list[str], folder: Path = HERE) -> list[Entry]:
+    """The entries of a list: its entries.toml, and entries/<id>/ for their files."""
+    listed = tomllib.loads((folder / "entries.toml").read_text())["entry"]
     unknown = set(names) - {entry["id"] for entry in listed}
     if unknown:
         sys.exit(f"no entry called {', '.join(sorted(unknown))}")
+    for entry in listed:
+        entry["folder"] = folder / "entries" / entry["id"]
     return [entry for entry in listed if not names or entry["id"] in names]
+
+
+def local(entry: Entry) -> bool:
+    """Whether both versions lie in the entry's folder, not in a repository."""
+    return "fix" not in entry
 
 
 def repository(entry: Entry) -> str:
@@ -129,7 +139,7 @@ def limited(
                     else:
                         ready.unregister(key.fileobj)
                 if sum(map(len, received.values())) > OUTPUT:
-                    stopped = f"printed more than {OUTPUT} bytes"
+                    stopped = TOO_MUCH
                 elif time.monotonic() >= deadline:
                     stopped = f"still running after {timeout} seconds"
             if stopped:
@@ -265,35 +275,49 @@ def build_shared(name: str, recipe: str) -> None:
     succeeded(result, f"building {name}")
 
 
-def build(entry: Entry) -> None:
+def image_id(output: str) -> str:
+    """The id of the image, which a build prints last."""
+    found = output.split()[-1:]
+    if not found or not re.fullmatch(r"[0-9a-f]{64}", found[0]):
+        raise RuntimeError("Podman's build did not print the id of the image")
+    return found[0]
+
+
+def build(entry: Entry) -> str:
+    """Build the image of an entry and return its id, which nobody can take away."""
+    recipe = "local.Containerfile" if local(entry) else "entry.Containerfile"
     with tempfile.TemporaryDirectory() as context:
         folder = Path(context)
-        for name in (
-            "entry.Containerfile",
-            "bench_probe.py",
-            "lines_probe.py",
-            "fetch_sources.py",
-        ):
+        for name in (recipe, "bench_probe.py", "lines_probe.py", "fetch_sources.py"):
             shutil.copy(CONTAINER / name, folder)
         (folder / "files").mkdir()
-        own = HERE / "entries" / entry["id"]
+        own = entry["folder"]
         for path in own.iterdir():
             if path.is_file() and path.name not in ("wanted.in", "locked.txt"):
                 shutil.copy(path, folder / "files")
-        shutil.copy(own / "locked.txt", folder)
         arguments = {
             "BASE": RUST if entry.get("rust") else BASE,
-            "REPO": repository(entry),
-            "BEFORE": entry["before"],
-            "AFTER": entry["after"],
-            "APT": " ".join(entry.get("apt", [])),
-            "FROM_AFTER": " ".join(entry.get("from_after", [])),
-            "COMPILE": " ".join(entry.get("compile", [])),
-            "WITHOUT": " ".join(entry.get("without", [])),
-            "COMMITS": str(entry.get("commits", 1)),
-            "VERSION_FILES": " ".join(entry.get("version_files", [])),
             "EXCLUDE_NEWER": CUTOFF,
         }
+        if local(entry):
+            for side in SIDES:
+                ignored = shutil.ignore_patterns("__pycache__")
+                shutil.copytree(own / side, folder / side, ignore=ignored)
+            # One lock file for all the entries of the list.
+            shutil.copy(own.parent.parent / "locked.txt", folder)
+        else:
+            shutil.copy(own / "locked.txt", folder)
+            arguments |= {
+                "REPO": repository(entry),
+                "BEFORE": entry["before"],
+                "AFTER": entry["after"],
+                "APT": " ".join(entry.get("apt", [])),
+                "FROM_AFTER": " ".join(entry.get("from_after", [])),
+                "COMPILE": " ".join(entry.get("compile", [])),
+                "WITHOUT": " ".join(entry.get("without", [])),
+                "COMMITS": str(entry.get("commits", 1)),
+                "VERSION_FILES": " ".join(entry.get("version_files", [])),
+            }
         require_closed_off()
         result = podman(
             "build",
@@ -301,12 +325,13 @@ def build(entry: Entry) -> None:
             "-t",
             image(entry),
             "-f",
-            str(folder / "entry.Containerfile"),
+            str(folder / recipe),
             *(f"--build-arg={key}={value}" for key, value in arguments.items()),
             context,
             timeout=BUILD_TIMEOUT,
         )
         succeeded(result, f"building the image of {entry['id']}")
+        return image_id(result.stdout)
 
 
 def reported(output: str, marker: str) -> Any:
@@ -338,6 +363,43 @@ def probe_result(output: str) -> dict[str, Any]:
     return {}
 
 
+def isolation(name: str, memory: str, seconds: int) -> list[str]:
+    """The options of a run of an entry's test: cut off from everything."""
+    return [
+        "--replace",
+        f"--name={name}",
+        "--network=none",
+        # Or the machine would keep a copy of all that a test prints.
+        "--log-driver=none",
+        "--user=bench",
+        "--cap-drop=all",
+        "--security-opt=no-new-privileges",
+        f"--memory={memory}",
+        f"--memory-swap={memory}",
+        "--pids-limit=1024",
+        f"--timeout={seconds}",
+    ]
+
+
+def environment(entry: Entry, side: str) -> dict[str, str]:
+    """The variables a test of this side is run with."""
+    root = f"/work/{side}"
+    paths = ["/opt/bench", *(f"{root}/{path}" for path in entry["pythonpath"])]
+    return {
+        "PYTHONPATH": ":".join(path.removesuffix("/.") for path in paths),
+        "PYTHON_GIL": "0",
+        "PYTHONHASHSEED": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        **entry.get("environment", {}),
+    }
+
+
+def ran_all(entry: Entry, tests: dict[str, str]) -> bool:
+    """Whether every test of the entry ran, by what a probe saw of pytest's tests."""
+    calls = [test for test in tests if test.endswith("[call]")]
+    return all(any(t.partition("::")[2] in c for c in calls) for t in entry["test"])
+
+
 def run(
     entry: Entry, side: str, traceback: str = "line", lines: bool = False
 ) -> dict[str, Any]:
@@ -347,40 +409,21 @@ def run(
     slows the faulty code. That needs the commit before the fix.
     """
     root = f"/work/{side}"
-    paths = ["/opt/bench", *(f"{root}/{path}" for path in entry["pythonpath"])]
     probe = {"root": root, "functions": entry["functions"]}
-    environment = {
-        "BENCH_PROBE": json.dumps(probe),
-        "PYTHONPATH": ":".join(path.removesuffix("/.") for path in paths),
-        "PYTHON_GIL": "0",
-        "PYTHONHASHSEED": "0",
-        "PYTHONDONTWRITEBYTECODE": "1",
-        **entry.get("environment", {}),
-    }
+    variables = {"BENCH_PROBE": json.dumps(probe), **environment(entry, side)}
     plugins = ["-pbench_probe"]
     if lines:
         watched = {key: entry[key] for key in ("before", "after", "faulty")}
-        environment["BENCH_LINES"] = json.dumps({"root": root, **watched})
+        variables["BENCH_LINES"] = json.dumps({"root": root, **watched})
         plugins.append("-plines_probe")
     name = f"frayed-bench-{entry['id'].lower()}-{side}-{os.getpid()}"
     started = time.monotonic()
     result = podman(
         "run",
         "--rm",
-        "--replace",
-        f"--name={name}",
-        "--network=none",
-        # Or the machine would keep a copy of all that a test prints.
-        "--log-driver=none",
-        "--user=bench",
-        "--cap-drop=all",
-        "--security-opt=no-new-privileges",
-        "--memory=1g",
-        "--memory-swap=1g",
-        "--pids-limit=1024",
-        f"--timeout={TIMEOUT}",
+        *isolation(name, "1g", TIMEOUT),
         f"--workdir={root}",
-        *(f"--env={key}={value}" for key, value in environment.items()),
+        *(f"--env={key}={value}" for key, value in variables.items()),
         image(entry),
         "/opt/venv/bin/python",
         "-m",
@@ -397,11 +440,10 @@ def run(
         podman("rm", "--force", "--time=0", name)
     seconds = time.monotonic() - started
     report = probe_result(result.stdout)
-    calls = [test for test in report.get("tests", {}) if test.endswith("[call]")]
     return {
         # Completion, not success: a test of the bug may well fail on the old code.
         "finished": result.returncode in (0, 1)
-        and all(any(t.partition("::")[2] in c for c in calls) for t in entry["test"]),
+        and ran_all(entry, report.get("tests", {})),
         "passed": result.returncode == 0,
         "threads": report.get("threads", 0),
         "functions": report.get("functions", {}),
@@ -467,7 +509,7 @@ def evaluate(entry: Entry, repeat: int, verbose: bool) -> tuple[list[str], bool]
 
 def lock(entry: Entry) -> None:
     """Write locked.txt, with hashes, from wanted.in."""
-    folder = HERE / "entries" / entry["id"]
+    folder = entry["folder"]
     require_closed_off()
     result = podman(
         "run",
@@ -515,6 +557,14 @@ def locked_header() -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("ids", nargs="*", help="entries to run; default: all")
+    parser.add_argument(
+        "--list",
+        type=Path,
+        default=HERE,
+        dest="folder",
+        metavar="DIR",
+        help="take the entries from DIR",
+    )
     parser.add_argument("--repeat", type=int, default=1, help="runs per commit")
     parser.add_argument("--jobs", type=int, default=1, help="entries at once")
     parser.add_argument("--verbose", action="store_true", help="show pytest's output")
@@ -523,7 +573,7 @@ def main() -> None:
     )
     options = parser.parse_args()
 
-    selected = entries(options.ids)
+    selected = entries(options.ids, options.folder.resolve())
     machine()
     build_shared(BASE, "base.Containerfile")
     if any(entry.get("rust") for entry in selected):

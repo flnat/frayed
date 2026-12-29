@@ -16,5 +16,8 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
+# Scores of the stand-ins, which are tries
+benchmark/stand_ins/scores/
+
 # Documentation
 /site/

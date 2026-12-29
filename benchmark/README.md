@@ -22,6 +22,9 @@ fix. The list was frozen before frayed ran on any of it.
 | [run.py](run.py), `container/` | Builds and runs an entry in a container |
 | [changed.py](changed.py) | The functions a fix changed, read inside an entry's image |
 | [check.py](check.py) | Checks that the list follows from the log, and the log from the search |
+| [score.py](score.py), [rule.py](rule.py) | Scores frayed on the list, and the rules by which a run counts |
+| [causes.toml](causes.toml), `scores/` | Why a bug was missed, and the score of each version |
+| `stand_ins/`, `setup_check/` | Small entries of our own, to try the scoring and to guard it |
 
 ## Run it
 
@@ -39,6 +42,7 @@ uv run benchmark/run.py urwid-1338 --verbose   # pytest's whole output as well
 uv run benchmark/check.py                      # the list against the log, GitHub, PyPI
 uv run benchmark/check.py --offline            # the saved files only (CI runs this)
 uv run benchmark/check.py --lines              # which threads reach the faulty lines
+uv run benchmark/run.py --list benchmark/stand_ins standin-noise   # an entry of our own
 ```
 
 The first run builds the images and needs several GB of disk.
@@ -65,16 +69,108 @@ that run at the same time reach them, which means that both were alive at one mo
 It also lists the changed lines that never ran. It is a run of its own because watching
 lines slows the faulty code and so changes its timing.
 
+## Score frayed
+
+```sh
+uv run benchmark/score.py --list benchmark/stand_ins --limit 30   # try it on our entries
+uv run benchmark/score.py --real-list                             # score the 18 bugs
+uv run benchmark/score.py --real-list --frayed ../another-branch  # another frayed
+uv run benchmark/score.py --fill benchmark/scores/FILE.json       # causes into a score
+```
+
+Without `--real-list` the command refuses the 18 bugs: the list may only change as long
+as frayed has run on none of it. With it, the command stops before anything runs if
+frayed's source or the benchmark has uncommitted changes, and names the files. The score
+files and `causes.toml` do not count.
+
+Each entry's test runs 5 times with `pytest --frayed --frayed-report=warn` on the commit
+before its fix and 5 times on the fix. A bug is **caught** if
+
+- at least one run before the fix reports a race inside a function the fix changed,
+  whatever the other runs did,
+- no run after the fix reports one, and
+- every run after the fix shows that silence: it finished, every test passed (none
+  failed, none skipped, subtests included), no thread ended with an exception, frayed had
+  no error inside, and frayed analysed every file with a faulty function.
+
+A thread that ends with an exception counts even if the project silences pytest's warning
+about it. A run does not finish if it crashes, runs out of memory, is stopped for time or
+for what it prints, or if pytest gives up by itself (its exit codes 2 to 5).
+
+An error that a thread pool keeps and that the test never asks for counts as silence. On
+the list no entry is affected, but an entry that is added later has to be checked for it.
+
+A report names three places: where a thread's sequence starts and ends, and the other
+thread's write. One of them inside a changed function is enough, also one that does not
+hold the fault; the score file says whether a race is in a faulty function.
+
+frayed is built as a wheel from this repository, or from `--frayed DIR`, and installed on
+top of each entry's image without network. A run gets 2 GB of memory and 10 minutes
+(`--limit`), and a run stopped for time counts as one without a report. The limit that a
+project sets for `pytest-timeout` is switched off. The thread probe of `run.py` is not
+loaded.
+
+Before any entry, a [setup check](setup_check/) runs frayed on unlocked and locked
+counters: one of each for every kind of race frayed knows and every kind of place. There
+is no score unless frayed reports every unlocked counter and no locked one, has no error
+inside, and the plugin that reads its races still fits it.
+
+| Cause of a miss | Meaning | Who says so |
+|-----------------|---------|-------------|
+| `noise` | frayed reports the fixed version too | the command, when both commits are reported |
+| `gap` | frayed did not see an access, lock or hand-off, or crashed, ran out of memory or time | the command, when every run before the fix, or every run after it that shows no silence, crashed or ran out of memory or time |
+| `blind spot` | frayed saw everything and reported nothing | a person |
+
+Every other miss needs a person, who writes the cause and a sentence into
+[causes.toml](causes.toml), with the verdict the command showed. Until then the cause is
+`missing`, and the command names the bug. If the verdict changes, the command calls the
+cause stale and does not use it. `--fill` reads causes.toml and writes what it records
+into a score file: causes, reasons and notes only, never a verdict, a count or a run. It
+refuses a file of another list, or one whose counts do not fit its entries, and leaves it
+as it was.
+
+For each bug the command shows the reason of every run after the fix that does not show
+silence, and, for each commit, the end of the output of the first run that did not go well
+and the first error inside frayed. The last line is `caught X of Y`.
+
+The score goes to `scores/<version>-<commit>.json`, with `-dirty` if frayed's source or
+the benchmark had uncommitted changes. The file is written after every entry and says in
+`complete` whether all of them ran. It is never replaced: the next scoring of a commit
+writes `-run2`, then `-run3`. **The first complete run of a commit is its score, and
+causes are filled into that file.** It holds the commits of frayed and of the benchmark
+and, for each bug and commit, the runs that reported, the number of reports and the
+problem of every run, the places of the races, errors inside frayed and faulty files it
+did not analyse. If you name entries, only those run and no score file is written. Commit
+the files of the real list.
+
+### The first run of a version
+
+It is the score of that version, so:
+
+- commit everything first,
+- let nothing else run in the machine meanwhile: a test that is late under load can lose a
+  catch,
+- score no single entries of the real list beforehand, which would leave no file for
+  anyone to see,
+- keep the log in `benchmark/scores/`, which does not count as a change, or outside the
+  repository, and
+- commit the score file also if it is incomplete.
+
+```sh
+mkdir -p benchmark/scores
+uv run benchmark/score.py --real-list 2>&1 | tee -a benchmark/scores/first-run.log
+```
+
 ## How a run is isolated and pinned
 
-Images are built with network access. Tests run with none, as an unprivileged user, with
-every capability dropped, no new privileges, no mounts, and limits on memory, processes
-and time. The files of an entry are copied into its image. No code of a candidate runs
-while an image is built: its source is only checked out, and dependencies are installed
-from wheels unless an entry names one to compile. Such a dependency is downloaded
-first, with its Rust crates and build tools, and then compiled in a step without
-network, as an unprivileged user. Its source has to match the hash in `locked.txt`, and
-its crates the `Cargo.lock` inside that source.
+Images are built with network access, except the layer that adds frayed. Tests run with
+none, as an unprivileged user, with every capability dropped, no new privileges, no
+mounts, and limits on memory, processes and time. The files of an entry are copied into
+its image. No code of a candidate runs while an image is built: its source is only
+checked out, and dependencies are installed from wheels unless an entry names one to
+compile. Such a dependency is downloaded first, with its Rust crates and build tools,
+and then compiled in a step without network, as an unprivileged user. Its source has to
+match the hash in `locked.txt`, and its crates the `Cargo.lock` inside that source.
 
 A run or build that prints more than 4 MB or takes too long is stopped, so that a test
 cannot fill the memory of your computer. A stopped build takes no further step, but the

@@ -1,0 +1,69 @@
+# Small entries of our own, one for each way a bug can be counted, so that
+# score.py can be built and checked without running frayed on the real list:
+#
+#     uv run benchmark/score.py --list benchmark/stand_ins --limit 30
+#
+# Expected: caught and one-of-five are caught. The rest are missed.
+
+[[entry]]
+id = "standin-caught"
+test = ["bench_test/test_counter.py"]
+pythonpath = ["."]
+functions = ["counter.py::create_counter", "counter.py::create_counter.<locals>.counter"]
+faulty = ["counter.py::create_counter.<locals>.counter"]
+
+[[entry]]
+id = "standin-noise"
+test = ["bench_test/test_hits.py"]
+pythonpath = ["."]
+functions = ["hits.py::Hits.add"]
+faulty = ["hits.py::Hits.add"]
+
+[[entry]]
+id = "standin-blind-spot"
+test = ["bench_test/test_folder.py"]
+pythonpath = ["."]
+functions = ["folder.py::ensure"]
+faulty = ["folder.py::ensure"]
+
+[[entry]]
+id = "standin-outside"
+test = ["bench_test/test_store.py"]
+pythonpath = ["."]
+functions = ["store.py::Store.save"]
+faulty = ["store.py::Store.save"]
+
+[[entry]]
+id = "standin-one-of-five"
+test = ["bench_test/test_votes.py"]
+pythonpath = ["."]
+functions = ["votes.py::Votes.add"]
+faulty = ["votes.py::Votes.add"]
+
+[[entry]]
+id = "standin-never-ends"
+test = ["bench_test/test_shutdown.py"]
+pythonpath = ["."]
+functions = ["shutdown.py::Shutdown.close"]
+faulty = ["shutdown.py::Shutdown.close"]
+
+[[entry]]
+id = "standin-crash"
+test = ["bench_test/test_job.py"]
+pythonpath = ["."]
+functions = ["job.py::Job.start"]
+faulty = ["job.py::Job.start"]
+
+[[entry]]
+id = "standin-memory"
+test = ["bench_test/test_cache.py"]
+pythonpath = ["."]
+functions = ["cache.py::Cache.fill"]
+faulty = ["cache.py::Cache.fill"]
+
+[[entry]]
+id = "standin-fix-unfinished"
+test = ["bench_test/test_meter.py"]
+pythonpath = ["."]
+functions = ["meter.py::Meter.add"]
+faulty = ["meter.py::Meter.add"]
