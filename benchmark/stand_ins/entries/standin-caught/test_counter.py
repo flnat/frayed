@@ -10,3 +10,5 @@ def test_counter_from_two_threads() -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    # On purpose: a test that fails is still a finished run, so this stays caught.
+    raise AssertionError("fails on both commits")

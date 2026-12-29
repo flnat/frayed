@@ -82,10 +82,12 @@ as frayed has run on none of it.
 
 Each entry's test runs 5 times with `pytest --frayed --frayed-report=warn` on the commit
 before its fix and 5 times on the fix. A bug is **caught** if at least one run before the
-fix reports a race inside a function the fix changed, and no run after the fix does. A
-report names three places: where a thread's sequence starts and ends, and the other
-thread's write. One of them inside a changed function is enough. The last line is
-`caught X of Y`.
+fix reports a race inside a function the fix changed, all five runs after the fix finish,
+and none of them reports one. A run finishes unless it crashes, runs out of memory or is
+stopped for time: a test that fails is a finished run. Before the fix one reporting run is
+enough, whatever the others did. A report names three places: where a thread's sequence
+starts and ends, and the other thread's write. One of them inside a changed function is
+enough. The last line is `caught X of Y`.
 
 frayed is built as a wheel from this repository, or from `--frayed DIR`, and installed on
 top of each entry's image without network. A run gets 2 GB of memory and 10 minutes
@@ -100,7 +102,7 @@ no longer fits it, there is no score.
 | Cause of a miss | Meaning | Who says so |
 |-----------------|---------|-------------|
 | `noise` | frayed reports the fixed version too | the command, when both commits are reported |
-| `gap` | frayed did not see an access, lock or hand-off, or crashed, ran out of memory or time | the command, when no run before the fix finished |
+| `gap` | frayed did not see an access, lock or hand-off, or crashed, ran out of memory or time | the command, when no run before the fix finished, and when a bug reported before the fix has a run after it that did not finish |
 | `blind spot` | frayed saw everything and reported nothing | a person |
 
 Every other miss needs a person, who writes the cause and a sentence into

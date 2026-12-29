@@ -6,6 +6,7 @@ and the function as frayed names it.
 """
 
 import tomllib
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -16,7 +17,9 @@ CAUGHT = "caught"
 BOTH = "reported on both"
 NEITHER = "silent on both"
 ONLY_AFTER = "reported only on the fix"
-MISSES = (BOTH, NEITHER, ONLY_AFTER)
+# Reported before the fix and not after it, but a run after it did not finish.
+UNSHOWN = "reported before, fix not shown silent"
+MISSES = (BOTH, NEITHER, ONLY_AFTER, UNSHOWN)
 VERDICTS = {
     (True, False): CAUGHT,
     (True, True): BOTH,
@@ -77,14 +80,17 @@ def judge(
     changed: Sequence[str],
     recorded: Recorded | None = None,
 ) -> Judgement:
-    """Count one bug: caught only if reported before the fix and not after it."""
+    """Count one bug: caught only if reported before the fix and silent after it.
+
+    Only runs that finished show silence: one that did not after the fix, and there is
+    no catch. Before the fix one reporting run is enough, whatever the others did.
+    """
     seen = reporting(before, changed) > 0, reporting(after, changed) > 0
     verdict = VERDICTS[seen]
+    stopped = Counter(run.unfinished for run in after if run.unfinished)
+    if verdict == CAUGHT and stopped:
+        verdict = UNSHOWN
     notes = []
-    unfinished = sum(bool(run.unfinished) for run in after)
-    if verdict == CAUGHT and unfinished:
-        left = f"{unfinished} of {len(after)} runs after the fix"
-        notes.append(f"caught, but {left} did not finish")
     if recorded and recorded.verdict != verdict:
         notes.append(
             f"the recorded cause is stale: it was written for '{recorded.verdict}', "
@@ -98,6 +104,10 @@ def judge(
     cause, reason = MISSING, ""
     if verdict == BOTH:
         cause, reason = "noise", "frayed reports both versions"
+    elif verdict == UNSHOWN:
+        ways = ", ".join(f"{count} {how}" for how, count in sorted(stopped.items()))
+        left = f"{stopped.total()} of {len(after)} runs after the fix"
+        cause, reason = "gap", f"{left} did not finish ({ways})"
     elif all(run.unfinished for run in before):
         kinds = ", ".join(sorted({run.unfinished for run in before}))
         cause, reason = "gap", f"no run before the fix finished ({kinds})"

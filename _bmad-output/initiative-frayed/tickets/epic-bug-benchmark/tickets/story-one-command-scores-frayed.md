@@ -25,11 +25,11 @@ A developer runs one command and learns how many of the 18 frozen bugs the curre
 ## Requirements
 
 - **E02-REQ-07 — One command:** WHEN a developer runs the benchmark command, the benchmark shall run every entry five times on each commit and print the score.
-- **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function and no run after the fix does.
+- **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function, all five runs after the fix finish and none of them reports one.
 - **E02-REQ-09 — Setup check:** IF frayed does not report an unlocked counter, or reports a locked one, THEN the benchmark shall stop without a score.
 - **E02-REQ-10 — Cause of a miss:** WHEN a bug is not caught, the benchmark shall record one cause from the experiment's table: gap, noise or blind spot.
 - **E02-REQ-11 (OKR-1) — Recorded score:** WHEN a run ends, the benchmark shall write the score, the frayed version and the verdict for each bug to a file.
-- **E02-REQ-12 — Stuck run:** IF a single run takes longer than 10 minutes, THEN the benchmark shall stop it and count it as a run without a report.
+- **E02-REQ-12 — Stuck run:** IF a single run takes longer than 10 minutes, THEN the benchmark shall stop it and count it as a run that did not finish and made no report.
 
 The three causes, from the experiment. If a second one also fits, the miss is not a gap:
 
@@ -77,3 +77,4 @@ Verify: The command prints a score out of the number of frozen bugs, and running
 - Decision: 2026-12-29 — A run gets 2 GB of memory instead of 1, because frayed keeps more objects alive. A run that is killed for its memory is shown as such.
 - Decision: 2026-12-29 — `lightning-21618` stays, although its fix only swallows the error and leaves the race in. A correct detector reports both versions, so by E02-REQ-08 it can hardly count as caught, and 17 is the best score to expect. Known before frayed ran on any entry. Dropping it now would shape the list.
 - Decision: 2026-12-29 — Building this can start before tickets 1.6 and 3.3 are on `main`, because it needs no run on the list. The first real run waits for them.
+- Decision: 2026-12-29 — A bug is not caught when a run after the fix did not finish, by a crash, memory or time: a catch means reported before the fix and silent after it, and such a run has not shown silence. Reported before and not after, with such a run, is a verdict of its own, so that a recorded cause can go stale against it, and the command sets `gap` with how many runs did not finish and why. A race inside a changed function in a run after the fix stays `noise`, finished or not, except in a run stopped for time, which counts as silent. Before the fix one reporting run is still enough. A test that fails is a finished run. Decided before frayed ran on any entry of the list.

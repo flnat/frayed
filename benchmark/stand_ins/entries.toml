@@ -60,3 +60,10 @@ test = ["bench_test/test_cache.py"]
 pythonpath = ["."]
 functions = ["cache.py::Cache.fill"]
 faulty = ["cache.py::Cache.fill"]
+
+[[entry]]
+id = "standin-fix-unfinished"
+test = ["bench_test/test_meter.py"]
+pythonpath = ["."]
+functions = ["meter.py::Meter.add"]
+faulty = ["meter.py::Meter.add"]

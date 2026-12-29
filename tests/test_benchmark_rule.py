@@ -66,13 +66,57 @@ def test_a_function_inside_a_function_matches_without_locals() -> None:
 def test_a_run_stopped_for_time_counts_as_silent() -> None:
     stopped = rule.Run((race(),), unfinished="time")
     assert rule.judge([stopped] * 5, [SILENT] * 5, CHANGED).verdict == rule.NEITHER
-    assert rule.judge([HIT] * 5, [stopped] * 5, CHANGED).verdict == rule.CAUGHT
+    assert rule.judge([HIT] * 5, [stopped] * 5, CHANGED).verdict == rule.UNSHOWN
 
 
-def test_a_catch_says_that_runs_after_the_fix_did_not_finish() -> None:
-    judgement = rule.judge([HIT] * 5, [SILENT] * 3 + [CRASHED] * 2, CHANGED)
+@pytest.mark.parametrize("how", ["crash", "memory", "time"])
+def test_one_run_after_the_fix_that_did_not_finish_is_no_catch(how: str) -> None:
+    after = [SILENT] * 4 + [rule.Run(unfinished=how)]
+    judgement = rule.judge([HIT] * 5, after, CHANGED)
+    assert (judgement.verdict, judgement.cause) == (rule.UNSHOWN, "gap")
+    assert judgement.reason == f"1 of 5 runs after the fix did not finish (1 {how})"
+    assert judgement.notes == ()
+
+
+def test_the_reason_counts_each_way_a_run_did_not_finish() -> None:
+    after = [SILENT, CRASHED, rule.Run(unfinished="time"), CRASHED, SILENT]
+    assert rule.judge([HIT] * 5, after, CHANGED).reason == (
+        "3 of 5 runs after the fix did not finish (2 crash, 1 time)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("how", "verdict"),
+    [("crash", rule.BOTH), ("memory", rule.BOTH), ("time", rule.UNSHOWN)],
+)
+def test_a_report_of_an_unfinished_run_after_the_fix_counts_unless_out_of_time(
+    how: str, verdict: str
+) -> None:
+    after = [SILENT] * 4 + [rule.Run((race(),), unfinished=how)]
+    assert rule.judge([HIT] * 5, after, CHANGED).verdict == verdict
+
+
+def test_one_reporting_run_before_the_fix_is_enough_if_others_did_not_finish() -> None:
+    before = [CRASHED, HIT, rule.Run(unfinished="time"), CRASHED, CRASHED]
+    assert rule.judge(before, [SILENT] * 5, CHANGED).verdict == rule.CAUGHT
+
+
+def test_unfinished_runs_after_the_fix_change_nothing_without_a_report() -> None:
+    judgement = rule.judge([SILENT] * 5, [SILENT] * 4 + [CRASHED], CHANGED)
+    assert (judgement.verdict, judgement.cause) == (rule.NEITHER, rule.MISSING)
+
+
+def test_a_cause_is_stale_once_the_fix_is_no_longer_shown_silent() -> None:
+    after = [SILENT] * 4 + [CRASHED]
+    recorded = rule.Recorded("blind spot", rule.NEITHER, "No.")
+    judgement = rule.judge([HIT] * 5, after, CHANGED, recorded)
+    assert judgement.cause == "gap"
+    assert judgement.notes[0].startswith("the recorded cause is stale")
+    # The other way round: written while runs did not finish, and now they do.
+    recorded = rule.Recorded("gap", rule.UNSHOWN, "No.")
+    judgement = rule.judge([HIT] * 5, [SILENT] * 5, CHANGED, recorded)
     assert judgement.verdict == rule.CAUGHT
-    assert judgement.notes == ("caught, but 2 of 5 runs after the fix did not finish",)
+    assert judgement.notes[0].startswith("the recorded cause is stale")
 
 
 def test_noise_is_set_when_both_sides_are_reported() -> None:
@@ -112,6 +156,11 @@ def test_a_cause_is_stale_when_the_verdict_changes(before: rule.Run) -> None:
 
 
 GOOD = 'cause = "gap"\nverdict = "silent on both"\nreason = "Because."\n'
+
+
+def test_a_cause_may_name_the_verdict_of_an_unfinished_fix() -> None:
+    text = f"[a]\n{GOOD.replace('silent on both', rule.UNSHOWN)}"
+    assert rule.recorded_causes(text, ["a"])["a"].verdict == rule.UNSHOWN
 
 
 def test_causes_are_read_from_toml() -> None:
