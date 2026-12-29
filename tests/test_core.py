@@ -1040,7 +1040,7 @@ def test_the_end_of_a_test_ignores_what_the_finalizers_that_it_runs_do() -> None
     assert not core.take_races()
 
 
-def test_closing_lets_go_of_what_other_threads_keep(
+def test_closing_leaves_what_other_threads_keep_without_the_gil(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(python, "_FREE_THREADED", True)  # the end of a test does not
@@ -1050,7 +1050,8 @@ def test_closing_lets_go_of_what_other_threads_keep(
         threads.run("a", lambda: core.on_write(Noisy(freed), "n", 2))
         core.close()
         gc.collect()
-        assert freed  # while the thread that kept it lives on
+        # The thread lives on. It would run the finalizer wherever it is just then.
+        assert not freed
     finally:
         threads.stop()
 

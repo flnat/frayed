@@ -842,9 +842,12 @@ class PythonCore:
             # Shutting Python down would free these, and their finalizers would wait
             # for the lock then.
             _never_free(self._postponed, self._postponed_old)
-        # Other threads, which have not let go of what they kept alive.
+        # Other threads, which have not let go of what they kept alive. Without the GIL,
+        # one that still runs would finalize it wherever it is just then, also under a
+        # lock that the finalizer needs. So nobody does.
         for other in self._living_threads():
-            if collector.idle() and not _holds_a_lock(thread, 0):
+            ours = other is thread or not _FREE_THREADED
+            if ours and collector.idle() and not _holds_a_lock(thread, 0):
                 for strong in [*other.mine, *other.aged, *other.dead, *other.stale]:
                     strong.let_go()
             else:
