@@ -43,9 +43,10 @@ import gc
 import os
 import sys
 import weakref
-from _thread import _count, _local
+from _thread import _count, _local, get_ident
 from collections import deque
 from collections.abc import Callable, Hashable, Iterator, Mapping
+from contextvars import ContextVar
 from functools import partial
 from itertools import count
 from types import CellType, FrameType, ModuleType
@@ -191,9 +192,11 @@ class _Clocks:
 
 
 class _Channel:
-    __slots__ = ("clocks", "holder", "lock", "sender")
+    __slots__ = ("clocks", "holder", "lock", "orders", "passed", "sender")
 
-    def __init__(self, lock: object | None = None) -> None:
+    def __init__(self, lock: object | None = None, orders: bool = True) -> None:
+        # False for a lock that keeps others out and orders nothing.
+        self.orders = orders
         # Can lag behind. `later` leads to the newest.
         self.clocks = _Clocks(0, {}, {})
         # The thread that holds this, while it is a lock.
@@ -203,6 +206,8 @@ class _Channel:
         # Who handed something over here last. For the channel of a start, that is who
         # started the thread.
         self.sender: Started = ()
+        # What `on_pass` could not put behind `clocks`, by its `id`.
+        self.passed: dict[int, _Clocks] = {}
 
     def newest(self) -> _Clocks:
         clocks = self.clocks
@@ -228,6 +233,13 @@ class _Channel:
                 self.clocks = new
                 return
 
+    def take_in(self) -> None:
+        """Add what has been passed to this channel."""
+        for address, clocks in self.passed.copy().items():
+            # Added before it goes, so that no receiver can miss it in between.
+            self.add(clocks.generation, clocks.full, clocks.handed)
+            self.passed.pop(address, None)
+
 
 class _Sequence:
     __slots__ = ("end", "end_held", "kind", "same", "start", "step")
@@ -246,9 +258,23 @@ class _Sequence:
     def splits_a_lock(self, other: Held) -> bool:
         """Whether a write holding `other` fits between two uses of the same lock."""
         before = self.start.held
-        shared = before.keys() & self.end_held.keys()
+        # A lock that does not order neither splits a sequence nor keeps one whole here.
+        shared = [lock for lock in before.keys() & self.end_held.keys() if lock.orders]
         return any(lock in other for lock in shared) and all(
             before[lock] != self.end_held[lock] for lock in shared
+        )
+
+    def keeps_out(self, other: Held) -> bool:
+        """Whether a lock held all along keeps a write holding `other` out.
+
+        Only for a lock that does not order. The clocks tell that of the others.
+        """
+        before = self.start.held
+        return any(
+            not lock.orders
+            and lock in before
+            and before[lock] == self.end_held.get(lock)
+            for lock in other
         )
 
 
@@ -260,7 +286,7 @@ class _Location:
         self.writes: dict[tuple[object, int], tuple[int, Started, Held, Effect]] = {}
         self.sequences: dict[tuple[object, int], _Sequence] = {}
         # The reads that can start a check-then-act sequence.
-        self.checks: dict[tuple[object, int], tuple[int, Started]] = {}
+        self.checks: dict[tuple[object, int], tuple[int, Started, Held]] = {}
 
 
 class _Owner:
@@ -347,6 +373,9 @@ class PythonCore:
         self._local = _local()
         # The threads that are alive, by their id.
         self._threads: dict[object, weakref.ref[_Thread]] = {}
+        # A thread that is ending, with its identifier. Its context lives longer than
+        # its thread-local data, `_local` included, whose finalizers send events.
+        self._ending: ContextVar[tuple[int, _Thread]] = ContextVar("frayed_ending")
         # Entries of objects that have died.
         self._dead: deque[_Owner | None] = deque()
         # Keys and objects of the program that only frayed may still refer to, and the
@@ -367,8 +396,8 @@ class PythonCore:
                 if kind is SequenceKind.CHECK_THEN_ACT:
                     self._checks.add(site)
 
-    def new_channel(self, lock: object | None = None) -> _Channel:
-        return _Channel(lock)
+    def new_channel(self, lock: object | None = None, orders: bool = True) -> _Channel:
+        return _Channel(lock, orders)
 
     # In every event, `busy` is set inside the `try`, so that an exception raised at any
     # point leaves the thread as it was.
@@ -427,7 +456,8 @@ class PythonCore:
             thread.busy = False
 
     # The events that order threads save and restore `busy`, because they also run
-    # inside another event.
+    # inside another event. None of them has a loop with a condition in its `try`, also
+    # not in a comprehension, see `_without`.
 
     def on_acquire(self, lock: events.Channel) -> None:
         thread = self._thread(self._test)
@@ -443,9 +473,23 @@ class PythonCore:
                 thread.order += 1
                 thread.held = {**thread.held, source: thread.order}
                 source.holder = thread.id
-            clocks = source.newest()
-            if clocks.generation == thread.generation:
-                _learn(thread, clocks.full, {})
+            # Last: a call in here lets a waiting signal handler raise while the caller
+            # can still give the lock back, and what comes after it widens the time in
+            # which one leaves the lock held.
+            if source.orders:
+                try:
+                    clocks = source.newest()
+                    if clocks.generation == thread.generation:
+                        _learn(thread, clocks.full, {})
+                except BaseException:
+                    # A handler raised, or the stack ran out. The lock goes back, so it
+                    # may not count as held. Without a call, for which there may be no
+                    # stack. Nothing else has seen the new `held` yet.
+                    thread.depths[source] = depth
+                    if not depth:
+                        del thread.held[source]
+                        source.holder = None
+                    raise
         finally:
             thread.busy = busy
 
@@ -463,7 +507,23 @@ class PythonCore:
                 target.holder = None
             if depth == 1:
                 thread.held = _without(thread.held, target)
-            self._send(thread, target, hand_off=False)
+            if target.orders:
+                self._send(thread, target, hand_off=False)
+        finally:
+            thread.busy = busy
+
+    def on_exit(self, channel: events.Channel) -> None:
+        thread = self._thread(self._test)
+        busy = thread.busy
+        try:
+            thread.busy = True
+            self._ending.set((get_ident(), thread))
+            # Every step, also those still to come: finalizers of the thread's local
+            # data run after this, and whoever receives it comes after them too.
+            every = {thread.id: sys.maxsize}
+            cast(_Channel, channel).add(
+                thread.generation, {**thread.full, **every}, {**thread.handed, **every}
+            )
         finally:
             thread.busy = busy
 
@@ -478,12 +538,55 @@ class PythonCore:
         finally:
             thread.busy = busy
 
+    def on_prepare(self, channel: events.Channel) -> events.Prepared:
+        thread = self._thread(self._test)
+        busy = thread.busy
+        try:
+            thread.busy = True
+            known = thread.full
+            full = {**known, thread.id: thread.step}
+            handed = {**thread.handed, thread.id: thread.step}
+            target = cast(_Channel, channel)
+            if target.passed:  # so that no more wait there than threads `put` at once
+                target.take_in()
+            seen = target.newest()
+            if seen.generation == thread.generation:
+                full, handed = _merge(seen.full, full), _merge(seen.handed, handed)
+            # Made here, as a tuple takes memory. The step is the one of now: no thread
+            # takes over from what a `put` hands over, so nothing asks for it.
+            sender = (thread.id, thread.step, thread.born)
+            return seen, _Clocks(thread.generation, full, handed), known, sender
+        finally:
+            thread.busy = busy
+
+    def on_pass(self, channel: events.Channel, prepared: events.Prepared) -> None:
+        # Unless it has to send after all, nothing here takes memory that could start a
+        # garbage collection.
+        thread = self._thread(self._test)
+        target = cast(_Channel, channel)
+        seen, new, known, sender = cast(
+            "tuple[_Clocks, _Clocks, Clock, Started]", prepared
+        )
+        if thread.full is not known:
+            self.on_send(channel)  # what the thread has learned since belongs to it
+            return
+        target.sender = sender
+        # So does what it has done since. These keys are there already.
+        new.full[thread.id] = new.handed[thread.id] = thread.step
+        thread.step += 1
+        if seen.generation <= new.generation and seen.later.setdefault(0, new) is new:
+            target.clocks = new
+        else:  # others have handed over since `on_prepare`
+            target.passed[id(new)] = new
+
     def on_receive(self, channel: events.Channel, start: bool = False) -> None:
         thread = self._thread(self._test)
         busy = thread.busy
         try:
             thread.busy = True
             source = cast(_Channel, channel)
+            if source.passed:
+                source.take_in()
             clocks = source.newest()
             if clocks.generation == thread.generation:
                 _learn(thread, clocks.full, clocks.handed)
@@ -581,6 +684,11 @@ class PythonCore:
     def _thread(self, test: _Test) -> _Thread:
         """Return the current thread, ready for `test`."""
         thread: _Thread | None = getattr(self._local, "thread", None)
+        if thread is None:
+            # A context can be copied to another thread, so the identifier counts.
+            ident, ending = self._ending.get((0, None))
+            if ident == get_ident():
+                thread = ending
         if thread is None:
             new = _Thread(test.number, self._threads, self._waiting)
             # A finalizer can run just before this and make one first.
@@ -728,6 +836,11 @@ class PythonCore:
                 return None
         entry = owners.setdefault(address, _Owner(get))
         while entry.get() is not owner:
+            # Another thread can clean up just now and take the object for one that
+            # nobody uses, if the count of its references is off for a moment. No entry
+            # would match any more, and the search for one would never end.
+            if get() is not owner:
+                return None
             # Left over: forgetting an object was cut short, or the collector cleared
             # the reference without calling it back. Threads can find that at once, and
             # all of them have to go on with the same new entry.
@@ -829,7 +942,7 @@ class PythonCore:
             if effect is not None:
                 location.writes[here] = (thread.step, born, thread.held, effect)
             elif site in self._checks:
-                location.checks[here] = (thread.step, born)
+                location.checks[here] = (thread.step, born, thread.held)
         found = list(self._races_of(entry, thread, key, site, sequence, effect))
         if found:
             self._report(found, owner, key, test.races)
@@ -858,6 +971,8 @@ class PythonCore:
                     step, born, held, other_effect = write
                     if other == thread.id or not _can_undo(sequence, other_effect):
                         continue
+                    if sequence.keeps_out(held):
+                        continue
                     if _was_helper(thread, start, other, step, born):
                         continue
                     split = sequence.splits_a_lock(held)
@@ -869,8 +984,14 @@ class PythonCore:
                     continue
                 # Another thread made the same check. It may not have written, because
                 # it saw a value already, but it could have come first.
-                for (other, check), (step, born) in location.checks.copy().items():
+                for (other, check), (
+                    step,
+                    born,
+                    held,
+                ) in location.checks.copy().items():
                     if other == thread.id or check != start.site:
+                        continue
+                    if sequence.keeps_out(held):
                         continue
                     if _was_helper(thread, start, other, step, born):
                         continue
@@ -904,6 +1025,9 @@ class PythonCore:
                 ):
                     other_site, held = end, earlier.end_held
                 else:
+                    continue
+                # What this thread holds now, not what the writes above are taken to.
+                if earlier.keeps_out(thread.held):
                     continue
                 split = earlier.splits_a_lock(held)
                 if thread.full.get(other, 0) < earlier.step or (

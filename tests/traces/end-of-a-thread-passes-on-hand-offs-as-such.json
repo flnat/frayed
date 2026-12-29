@@ -1,0 +1,19 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["inner", "acquire", "l"],
+    ["inner", "write", "c.k", 3],
+    ["inner", "release", "l"],
+    ["inner", "exit", "inner ended"],
+    ["outer", "receive", "inner ended"],
+    ["outer", "exit", "outer ended"],
+    ["main", "receive", "outer ended"],
+    ["main", "acquire", "l"],
+    ["main", "read", "c.k", 1],
+    ["main", "release", "l"],
+    ["main", "acquire", "l"],
+    ["main", "write", "c.k", 2],
+    ["main", "release", "l"]
+  ],
+  "races": []
+}

@@ -16,18 +16,20 @@ from typing import Any
 
 from frayed import runtime
 from frayed.sync import (
+    CLOCKS,
     Patches,
     Waiters,
     current_thread,
     forget_clock,
     getframe,
+    getframemodulename,
     has_clock,
     made_internally,
     receive,
     send,
     set_clock,
 )
-from frayed.sync.locks import send_again_on_release
+from frayed.sync.locks import record_every_use, send_again_on_release
 
 EVENT = "event"
 CONDITION = "condition"
@@ -54,8 +56,8 @@ def _skip_internal(
         __tracebackhide__ = True
         init(self, *args, **kwargs)
         try:
-            made_by = getframe(1)
-            if made_by.f_code is not _FUTURE and made_internally(made_by):
+            made_by = getframe().f_back  # None as the function of a thread
+            if made_by and made_by.f_code is not _FUTURE and made_internally(made_by):
                 set_clock(holder(self), name, None)
         except Exception:
             runtime.record_fault()
@@ -98,24 +100,26 @@ class _Answer:
 def _install_event(patches: Patches) -> None:
     event: Any = threading.Event
     set_, wait, is_set = event.set, event.wait, event.is_set
+    live = patches.live
 
     @wraps(set_)
     def tracked_set(self: Any) -> None:
-        send(self._cond, EVENT)
+        if live[0]:
+            send(self._cond, EVENT)
         set_(self)
 
     @wraps(wait)
     def tracked_wait(self: Any, timeout: float | None = None) -> bool:
         __tracebackhide__ = True
         signaled: bool = wait(self, timeout)
-        if signaled:
+        if signaled and live[0]:
             receive(self._cond, EVENT)
         return signaled
 
     @wraps(is_set)
     def tracked_is_set(self: Any) -> bool:
         flag: bool = is_set(self)
-        if flag:
+        if flag and live[0]:
             receive(self._cond, EVENT)
         return flag
 
@@ -129,18 +133,24 @@ def _install_condition(patches: Patches) -> None:
     condition: Any = threading.Condition
     init, wait, wait_for = condition.__init__, condition.wait, condition.wait_for
     notify = condition.notify
+    live = patches.live
 
     @wraps(init)
     def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
         __tracebackhide__ = True
         init(self, *args, **kwargs)
         self._waiters = Waiters()  # before anyone can wait on it
+        # `queue` runs such a class's code under its lock, if the program puts one of
+        # these in the place of a queue's own.
+        if type(self) is not condition:
+            record_every_use(self._lock)
 
     @wraps(wait)
     def tracked_wait(self: Any, timeout: float | None = None) -> bool:
         __tracebackhide__ = True
         notified: bool = wait(self, timeout)
-        if notified:
+        # `queue` receives for itself, once it has let go of its lock.
+        if notified and live[0] and getframemodulename(1) != "queue":
             receive(self, CONDITION)
         return notified
 
@@ -149,6 +159,8 @@ def _install_condition(patches: Patches) -> None:
         self: Any, predicate: Callable[[], Any], timeout: float | None = None
     ) -> Any:
         __tracebackhide__ = True
+        if not live[0]:
+            return wait_for(self, predicate, timeout)
         answer: _Answer = wait_for(self, lambda: _Answer(predicate()), timeout)
         # Also if there was nothing to wait for any more. Whether the notification came
         # before this call or during it is a matter of timing.
@@ -160,6 +172,19 @@ def _install_condition(patches: Patches) -> None:
     def tracked_notify(self: Any, n: int = 1) -> None:
         __tracebackhide__ = True
         notify(self, n)
+        if not live[0]:
+            return
+        # Most are of a queue, and order nothing.
+        clocks = getattr(self._waiters, CLOCKS, None)
+        if clocks is not None and clocks.get(CONDITION, clocks) is None:
+            return
+        depth = 1
+        while getframemodulename(depth) == "threading":  # `notify_all`
+            depth += 1
+        # `queues` hands over for what `queue` notifies, and takes no memory under the
+        # queue's lock.
+        if getframemodulename(depth) == "queue":
+            return
         # Afterwards, because `notify` raises without the lock. No waiter returns before
         # this thread has let go of it.
         try:
@@ -170,7 +195,7 @@ def _install_condition(patches: Patches) -> None:
         except RecursionError:
             # A future and a queue notify halfway through their own calls, which must
             # not stop there.
-            pass
+            runtime.lost_event(runtime.LOST)
 
     patches.set(condition, "__init__", tracked_init)
     _skip_internal(patches, condition, lambda self: self, CONDITION)
@@ -184,6 +209,7 @@ def _install_semaphores(patches: Patches) -> None:
     bounded: Any = threading.BoundedSemaphore
     acquire, release = semaphore.acquire, semaphore.release
     bounded_release = bounded.release
+    live = patches.live
 
     @wraps(acquire)
     def tracked_acquire(
@@ -191,7 +217,7 @@ def _install_semaphores(patches: Patches) -> None:
     ) -> bool:
         __tracebackhide__ = True
         acquired: bool = acquire(self, blocking, timeout)
-        if acquired:
+        if acquired and live[0]:
             try:
                 receive(self._cond, SEMAPHORE)
             except BaseException:
@@ -205,17 +231,24 @@ def _install_semaphores(patches: Patches) -> None:
     def tracked_release(self: Any, n: int = 1) -> None:
         __tracebackhide__ = True
         # Otherwise `release` raises. Its own test, so that a bad `n` fails alike.
-        if not n < 1:
-            send(self._cond, SEMAPHORE)
-        release(self, n)
+        handing = live[0] and not n < 1
+        try:
+            if handing:
+                send(self._cond, SEMAPHORE)
+        finally:
+            # The permits go back also if a signal handler raised in frayed's event.
+            release(self, n)
 
     @wraps(bounded_release)
     def tracked_bounded_release(self: Any, n: int = 1) -> None:
         __tracebackhide__ = True
         # One release too many raises as well.
-        if not n < 1 and self._value + n <= self._initial_value:
-            send(self._cond, SEMAPHORE)
-        bounded_release(self, n)
+        handing = live[0] and not n < 1 and self._value + n <= self._initial_value
+        try:
+            if handing:
+                send(self._cond, SEMAPHORE)
+        finally:
+            bounded_release(self, n)
 
     _skip_internal(patches, semaphore, lambda self: self._cond, SEMAPHORE)
     patches.set(semaphore, "acquire", tracked_acquire)
@@ -244,8 +277,10 @@ def _install_barrier(patches: Patches) -> None:
     @wraps(release)
     def tracked_release(self: Any) -> None:
         __tracebackhide__ = True
-        receive(self._cond, BARRIER)  # the action comes after every arrival
-        release(self)
+        try:
+            receive(self._cond, BARRIER)  # the action comes after every arrival
+        finally:
+            release(self)  # or the others wait for ever
         # Everyone else still waits for the barrier's lock. So this is early enough for
         # what the action did, and for what this thread did before it arrived.
         send(self._cond, BARRIER)

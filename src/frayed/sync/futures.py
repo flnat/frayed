@@ -39,11 +39,6 @@ def _observe(future: Any) -> None:
         runtime.record_fault()
 
 
-def _observed(future: Any) -> Any:
-    _observe(future)
-    return future
-
-
 def _install_queries(patches: Patches, future_class: Any) -> None:
     """The calls that tell how a future ended."""
     result = future_class.result
@@ -51,6 +46,7 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
     cancel = future_class.cancel
     done, cancelled = future_class.done, future_class.cancelled
     start_or_drop = future_class.set_running_or_notify_cancel
+    live = patches.live
 
     @wraps(result)
     def tracked_result(self: Any, timeout: float | None = None) -> object:
@@ -59,14 +55,16 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
             try:
                 value = result(self, timeout)
             except BaseException as error:
-                # The task's own `TimeoutError` arrives here as well, which is not the
-                # same as giving up on waiting.
-                # `raise` makes an instance of an exception that was given as a class.
-                raised = error is self._exception or type(error) is self._exception
-                if raised or isinstance(error, _base.CancelledError):
-                    _observe(self)
+                if live[0]:
+                    # The task's own `TimeoutError` arrives here as well, which is not
+                    # the same as giving up on waiting. `raise` makes an instance of an
+                    # exception that was given as a class.
+                    raised = error is self._exception or type(error) is self._exception
+                    if raised or isinstance(error, _base.CancelledError):
+                        _observe(self)
                 raise
-            _observe(self)
+            if live[0]:
+                _observe(self)
             return value
         finally:
             self = None  # the same reference cycle that `Future.result` breaks
@@ -78,10 +76,12 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
         __tracebackhide__ = True
         try:
             raised: BaseException | None = exception(self, timeout)
-        except _base.CancelledError:
-            _observe(self)
+        except BaseException as error:
+            if live[0] and isinstance(error, _base.CancelledError):
+                _observe(self)
             raise
-        _observe(self)
+        if live[0]:
+            _observe(self)
         return raised
 
     # For executors of one's own: False reports that the future was cancelled.
@@ -89,7 +89,7 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
     def tracked_start_or_drop(self: Any) -> bool:
         __tracebackhide__ = True
         wanted: bool = start_or_drop(self)
-        if not wanted:
+        if not wanted and live[0]:
             _observe(self)
         return wanted
 
@@ -97,21 +97,21 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
     def tracked_cancel(self: Any) -> bool:
         __tracebackhide__ = True
         gone: bool = cancel(self)
-        if gone:
+        if gone and live[0]:
             _observe(self)  # it may have been cancelled before
         return gone
 
     @wraps(done)
     def tracked_done(self: Any) -> bool:
         finished: bool = done(self)
-        if finished:
+        if finished and live[0]:
             _observe(self)
         return finished
 
     @wraps(cancelled)
     def tracked_cancelled(self: Any) -> bool:
         gone: bool = cancelled(self)
-        if gone:
+        if gone and live[0]:
             _observe(self)
         return gone
 
@@ -137,14 +137,19 @@ def _install_queries(patches: Patches, future_class: Any) -> None:
 
 def _install_callbacks(patches: Patches, future_class: Any) -> None:
     add_done_callback = future_class.add_done_callback
+    live = patches.live
 
     # Runs in the thread that ends the future, just before the callback it stands for.
     def callback(added: Any, future: object) -> None:
-        runtime.received(added)
+        if live[0]:
+            runtime.received(added)
 
     @wraps(add_done_callback)
     def tracked_add_done_callback(self: Any, fn: Callable[[Any], object]) -> None:
         __tracebackhide__ = True
+        if not live[0]:
+            add_done_callback(self, fn)
+            return
         added = runtime.new_channel()
         runtime.sending(added)
         # `fn` runs in the thread that ends the future, or right here if that has
@@ -164,6 +169,12 @@ def _install_callbacks(patches: Patches, future_class: Any) -> None:
 
 def _install_waiting(patches: Patches) -> None:
     wait, as_completed = _base.wait, _base.as_completed
+    live = patches.live
+
+    def observed(future: Any) -> Any:
+        if live[0]:
+            _observe(future)
+        return future
 
     @wraps(wait)
     def tracked_wait(
@@ -173,8 +184,9 @@ def _install_waiting(patches: Patches) -> None:
     ) -> Any:
         __tracebackhide__ = True
         outcome = wait(fs, timeout, return_when)
-        for future in outcome.done:
-            _observe(future)
+        if live[0]:
+            for future in outcome.done:
+                _observe(future)
         return outcome
 
     @wraps(as_completed)
@@ -185,7 +197,7 @@ def _install_waiting(patches: Patches) -> None:
         # Neither this frame nor `map` keeps a future that has been handed out.
         ended = as_completed(fs, timeout)
         del fs
-        yield from map(_observed, ended)
+        yield from map(observed, ended)
 
     for module in (futures, _base):
         patches.set(module, "wait", tracked_wait)
@@ -232,13 +244,14 @@ def _install_process_submission(patches: Patches) -> None:
 
     executor: Any = process.ProcessPoolExecutor
     shutdown = executor.shutdown
+    live = patches.live
 
     @wraps(shutdown)
     def tracked_shutdown(
         self: Any, wait: bool = True, *, cancel_futures: bool = False
     ) -> None:
         __tracebackhide__ = True
-        if cancel_futures:
+        if cancel_futures and live[0]:
             # The pool's thread cancels what has not started, for this one. A task that
             # has started goes on, and its end says nothing about this thread.
             _send_to_tasks(self, but=_base.RUNNING)
@@ -250,7 +263,8 @@ def _install_process_submission(patches: Patches) -> None:
     @wraps(force)
     def tracked_force(self: Any, operation: str) -> None:
         __tracebackhide__ = True
-        _send_to_tasks(self)
+        if live[0]:
+            _send_to_tasks(self)
         force(self, operation)
 
     patches.set(executor, "shutdown", tracked_shutdown)

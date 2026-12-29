@@ -1,10 +1,11 @@
 """The patched classes behave like the originals, also when frayed itself fails."""
 
+import signal
 from textwrap import dedent
 
 import pytest
 
-from tests.conftest import Run
+from tests.conftest import LOST, Run
 
 # Each function returns what a program can see. `log` collects side effects.
 PROGRAM = """
@@ -350,6 +351,10 @@ import queue, threading
 from concurrent import futures
 
 def use():
+    held = threading.Condition()
+    assert held.acquire()
+    held.notify()
+    held.release()
     ready = threading.Event()
     ready.set()
     assert ready.wait() and ready.is_set()
@@ -385,6 +390,22 @@ def use():
     mail.put(1)
     mail.put_nowait(2)
     assert (mail.get(), mail.get_nowait()) == (1, 2)
+    # With a limit, and with a `_put` of one's own, `put` hands over in other places.
+    for jobs in (queue.Queue(2), Own()):
+        jobs.put(1)
+        assert jobs.get() == 1
+    jobs = queue.Queue()
+    jobs.put(1)
+    assert jobs.get() == 1
+    jobs.task_done()
+    jobs.join()
+    jobs.shutdown(immediate=True)
+    for call in (jobs.get, lambda: jobs.put(2)):
+        try:
+            call()
+        except queue.ShutDown:
+            continue
+        raise AssertionError("still open")
     done, failed, gone = futures.Future(), futures.Future(), futures.Future()
     done.set_result(3)
     failed.set_exception(OSError())
@@ -408,17 +429,21 @@ def use():
 def _notify(condition):
     with condition:
         condition.notify()
+
+class Own(queue.Queue):
+    def _put(self, item):
+        super()._put(item)
 """
 
 # By qualified name: several patches share their own names.
 PATCHES = {
     "RLock._release_save",
-    "RLock.release",
     "SimpleQueue.get",
     "SimpleQueue.get_nowait",
     "SimpleQueue.put",
     "SimpleQueue.put_nowait",
     "_Tracked.__exit__",
+    "_Tracked.release",
     "_Tracked._send_notified",
     "_install_barrier.<locals>.tracked_release",
     "_install_barrier.<locals>.tracked_wait",
@@ -440,7 +465,10 @@ PATCHES = {
     "_install_queries.<locals>.tracked_start_or_drop",
     "_install_queue.<locals>.tracked_get",
     "_install_queue.<locals>.tracked_join",
-    "_install_queue.<locals>.tracked_put",
+    "_install_put.<locals>.tracked_notify",
+    "_install_put.<locals>.tracked_put",
+    "_install_queue.<locals>.tracked_shutdown",
+    "_receive_shutdown",
     "_install_queue.<locals>.tracked_task_done",
     "_install_semaphores.<locals>.tracked_acquire",
     "_install_semaphores.<locals>.tracked_bounded_release",
@@ -455,9 +483,17 @@ PATCHES = {
 }
 
 
-@pytest.mark.parametrize("broken", [["on_send", "on_receive"], ["new_channel"]])
+@pytest.mark.parametrize(
+    "broken, expected",
+    [
+        (["on_send", "on_receive", "on_exit", "on_pass"], PATCHES),
+        # Only asked for where a clock is first needed
+        (["new_channel"], {"channel_of"}),
+        (["on_exit"], {"install.<locals>.tracked_bootstrap"}),
+    ],
+)
 def test_own_fault_in_a_patch_does_not_change_results(
-    run: Run, pytester: pytest.Pytester, broken: list[str]
+    run: Run, pytester: pytest.Pytester, broken: list[str], expected: set[str]
 ) -> None:
     pytester.makeconftest(
         f"""
@@ -479,8 +515,6 @@ def test_own_fault_in_a_patch_does_not_change_results(
             setattr(PythonCore, name, broken)
         """
     )
-    # `new_channel` is only asked for where a clock is first needed.
-    expected = PATCHES if "on_send" in broken else {"channel_of"}
     test = f"""
     def test_use():
         assert app.use() == "used"
@@ -537,7 +571,9 @@ def test_item_taken_from_a_simple_queue_arrives(run: Run, take: str) -> None:
         monkeypatch.setattr(runtime, "received", app.too_deep)
         assert mail.{take} == 1
     """
-    run(INTERRUPTED, test).assert_outcomes(passed=1)
+    result = run(INTERRUPTED, test, incomplete=True)
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(LOST, consecutive=True)
 
 
 # The same with a stack that really runs out, at whichever depth that happens.
@@ -582,7 +618,41 @@ def test_nothing_is_lost_when_the_stack_runs_out(run: Run) -> None:
         for permit, got in app.depths(app.Permit):
             assert got == [True] or permit.semaphore.acquire(blocking=False)
     """
-    run(DEEP, test).assert_outcomes(passed=2)
+    result = run(DEEP, test, incomplete=True)
+    result.assert_outcomes(passed=2)
+    # The item arrives, and frayed says that it lost the event that orders it.
+    result.stdout.fnmatch_lines(LOST, consecutive=True)
+
+
+def test_a_deep_stack_that_loses_no_event_is_not_incomplete(run: Run) -> None:
+    test = """
+    import queue, sys
+
+    def test_deep():
+        frames, frame = 0, sys._getframe()
+        while frame:
+            frames, frame = frames + 1, frame.f_back
+
+        def use():
+            for thing in (app.Mail(), app.Permit()):
+                assert thing.take()
+            jobs, lock = queue.Queue(1), threading.Lock()
+            with lock:
+                jobs.put(1)
+            assert jobs.get() == 1
+            jobs.task_done()
+            jobs.shutdown()
+
+        def endless():
+            endless()
+
+        app.descend(sys.getrecursionlimit() - frames - 100, use)
+        with pytest.raises(RecursionError):
+            endless()
+    """
+    result = run(DEEP, test)
+    result.assert_outcomes(passed=1)
+    assert "analysis is incomplete" not in result.stdout.str()
 
 
 def test_clocks_die_with_their_objects(run: Run) -> None:
@@ -1385,11 +1455,36 @@ def test_what_a_signal_handler_raises_comes_out_of_a_patch(
             received(self, channel, start)
 
         PythonCore.on_receive = interrupted
+
+        acquired = PythonCore.on_acquire
+
+        def interrupted_acquire(self, lock):
+            if builtins.alarm:
+                builtins.alarm = False
+                signal.raise_signal(signal.SIGINT)
+            acquired(self, lock)
+
+        PythonCore.on_acquire = interrupted_acquire
         """
     )
     app = """
     import queue, threading
     from concurrent import futures
+
+    def taken(held):
+        def use():
+            try:
+                with held:
+                    pass
+            finally:
+                assert not held.locked()  # as if the handler had run before
+        return use
+
+    def lock():
+        return taken(threading.Lock())
+
+    def rlock():
+        return taken(threading.RLock())
 
     def event():
         ready = threading.Event()
@@ -1430,7 +1525,8 @@ def test_what_a_signal_handler_raises_comes_out_of_a_patch(
         signal.signal(signal.SIGINT, previous)
 
     @pytest.mark.parametrize(
-        "make", [app.event, app.future, app.semaphore, app.simple_queue]
+        "make",
+        [app.event, app.future, app.semaphore, app.simple_queue, app.lock, app.rlock],
     )
     def test_arrives(make):
         call = make()
@@ -1439,7 +1535,7 @@ def test_what_a_signal_handler_raises_comes_out_of_a_patch(
             call()
         assert not runtime.faults()
     """
-    run(app, test).assert_outcomes(passed=8)
+    run(app, test).assert_outcomes(passed=12)
 
 
 # A hand-off sent after its effect can be seen is received too early now and then.
@@ -1477,13 +1573,20 @@ def test_a_hand_off_is_sent_before_anyone_can_see_it(run: Run) -> None:
 
     def queue_put():
         jobs = queue.Queue()
-        return lambda: bool(jobs.queue), lambda: jobs.put(1)
+        # Others look at the items under the queue's lock.
+        return lambda: bool(jobs.queue) and not jobs.mutex.locked(), lambda: (
+            jobs.put(1)
+        )
 
     def task_done():
         jobs = queue.Queue()
         jobs.put(1)
         jobs.get()
         return lambda: not jobs.unfinished_tasks, jobs.task_done
+
+    def shutdown():
+        jobs = queue.Queue()
+        return lambda: jobs.is_shutdown and not jobs.mutex.locked(), jobs.shutdown
 
     def thread():
         worker = threading.Thread(target=int)
@@ -1517,8 +1620,8 @@ def test_a_hand_off_is_sent_before_anyone_can_see_it(run: Run) -> None:
 
     @pytest.mark.parametrize("make", [
         app.event, app.semaphore, app.bounded, app.lock, app.simple_put,
-        app.simple_put_nowait, app.queue_put, app.task_done, app.thread,
-        app.result, app.exception, app.cancel,
+        app.simple_put_nowait, app.queue_put, app.task_done, app.shutdown,
+        app.thread, app.result, app.exception, app.cancel,
     ])
     def test_sent_first(make, monkeypatch):
         visible, act = make()
@@ -1536,7 +1639,7 @@ def test_a_hand_off_is_sent_before_anyone_can_see_it(run: Run) -> None:
         act()
         assert seen and not seen[0], seen
     """
-    run(app, test).assert_outcomes(passed=12)
+    run(app, test).assert_outcomes(passed=13)
 
 
 # Each of these is correct code that a rule of its own keeps quiet.
@@ -1952,3 +2055,218 @@ def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
         """)
     )
     result.stdout.fnmatch_lines(["all put back"])
+
+
+# Programs of the review of 3.1. Its core took locks of its own, which a signal handler
+# or a finalizer could find taken.
+
+ALARMS = """
+import queue, threading
+from concurrent import futures
+
+def event():
+    ready = threading.Event()
+    ready.set()
+    return ready.is_set
+
+def future():
+    done = futures.Future()
+    done.set_result(1)
+    return done.done
+
+def semaphore():
+    permit = threading.Semaphore()
+    def use():
+        with permit:
+            pass
+    return use
+
+def simple_queue():
+    mail = queue.SimpleQueue()
+    return lambda: (mail.put(1), mail.get())
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+def test_a_time_limit_ends_tests_that_spin_on_an_event(run: Run) -> None:
+    test = """
+    import signal
+
+    def ring(*_):
+        pytest.fail("Timeout")
+
+    @pytest.fixture
+    def running():
+        ready = app.threading.Event()
+        ready.set()
+        signal.signal(signal.SIGALRM, ring)
+        yield ready
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        ready.is_set()  # the program hung here
+
+    @pytest.mark.parametrize("i", range(150))
+    def test_spins(running, i):
+        # Armed in here: under load, setting up can take longer than the alarm does.
+        signal.setitimer(signal.ITIMER_REAL, 0.015)
+        while running.is_set():
+            pass
+    """
+    result = run(ALARMS, test, timeout=120)
+    result.assert_outcomes(failed=150)
+    result.stdout.fnmatch_lines(["*Failed: Timeout*"])
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+def test_no_alarm_is_lost_in_a_patched_class(run: Run) -> None:
+    test = """
+    import signal
+
+    class Late(TimeoutError):
+        pass
+
+    def ring(*_):
+        raise Late
+
+    @pytest.mark.parametrize("i", range(25))
+    @pytest.mark.parametrize(
+        "make", [app.event, app.future, app.semaphore, app.simple_queue]
+    )
+    def test_alarm(make, i):
+        call = make()
+        signal.signal(signal.SIGALRM, ring)
+        end = time.monotonic() + 5
+        with pytest.raises(Late):
+            signal.setitimer(signal.ITIMER_REAL, 0.02)
+            while time.monotonic() < end:
+                call()
+    """
+    run(ALARMS, test, timeout=120).assert_outcomes(passed=100)
+
+
+def test_a_finalizer_with_a_lock_does_not_deadlock_a_simple_queue(run: Run) -> None:
+    app = """
+    import queue, threading
+
+    lock = threading.RLock()  # re-entrant, because a finalizer takes it
+    items = queue.SimpleQueue()  # documented as safe to use in and around finalizers
+
+    class Connection:
+        def __init__(self):
+            self.me = self  # only the garbage collector frees it
+
+        def __del__(self):
+            with lock:
+                pass
+    """
+    test = """
+    import threading
+
+    def test_both_end():
+        stop = time.monotonic() + 3
+
+        def first():
+            while time.monotonic() < stop:
+                app.Connection()
+                app.items.put(1)
+                app.items.get()
+
+        def second():
+            while time.monotonic() < stop:
+                with app.lock:
+                    app.items.put(1)
+                    app.items.get()
+
+        threads = [threading.Thread(target=f, daemon=True) for f in (first, second)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        assert not any(thread.is_alive() for thread in threads)
+    """
+    run(app, test, timeout=120).assert_outcomes(passed=1)
+
+
+# The finalizers of thread-local data run when a thread's code is over, after everything
+# that frayed does in the thread has ended too.
+def test_a_finalizer_of_thread_local_data_is_part_of_its_thread(run: Run) -> None:
+    app = """
+    import threading
+
+    class Stats:
+        closed = 0
+
+        def close(self):
+            self.closed += 1
+
+    class Connection:
+        def __init__(self, stats, done=None):
+            self.stats, self.done, self.queries = stats, done, 0
+            self.lock = threading.Lock()
+
+        def query(self):
+            self.queries += 1
+
+        def __del__(self):
+            with self.lock:  # to let go of it is a step of the thread, like any
+                self.queries = 0
+            if self.stats:
+                self.stats.close()
+            if self.done:
+                self.done.release()
+
+    local = threading.local()
+
+    def work(stats=None, done=None):
+        local.connection = Connection(stats, done)
+        local.connection.query()
+        local.connection.query()
+    """
+    test = """
+    import _thread, threading
+    from concurrent import futures
+
+    @pytest.fixture(autouse=True)
+    def another_thread():  # or frayed keeps nothing while there is only one
+        over = threading.Event()
+        thread = threading.Thread(target=over.wait)
+        thread.start()
+        yield
+        over.set()
+        thread.join()
+
+    def test_correct_its_own_connection():
+        together(app.work, app.work)
+
+    def test_correct_after_join():
+        stats = app.Stats()
+        together(lambda: app.work(stats), pause=0)
+        together(lambda: app.work(stats), pause=0)
+        stats.close()
+
+    def test_correct_after_the_pool():
+        stats = app.Stats()
+        with futures.ThreadPoolExecutor(1) as pool:
+            pool.submit(app.work, stats).result()
+        stats.close()
+
+    def test_racy_two_that_end_on_their_own():
+        stats = app.Stats()
+        together(lambda: app.work(stats), lambda: app.work(stats))
+
+    def test_racy_without_a_join():
+        stats, done = app.Stats(), _thread.allocate_lock()  # unknown to frayed
+        done.acquire()
+        thread = threading.Thread(target=app.work, args=(stats, done))
+        thread.start()
+        done.acquire()
+        stats.close()
+        thread.join()
+    """
+    result = run(app, test, "-rf")
+    result.assert_outcomes(passed=3, failed=2)
+    result.stdout.fnmatch_lines(
+        [
+            "FAILED test_app.py::test_racy_two_that_end_on_their_own*",
+            "FAILED test_app.py::test_racy_without_a_join*",
+        ]
+    )

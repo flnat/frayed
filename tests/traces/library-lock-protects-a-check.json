@@ -1,0 +1,17 @@
+{
+  "sequences": {"2": {"1": "check-then-act"}},
+  "unordered": ["h"],
+  "steps": [
+    ["b", "acquire", "h"],
+    ["b", "read", "c.k", 1],
+    ["b", "release", "h"],
+    ["a", "acquire", "h"],
+    ["a", "read", "c.k", 1],
+    ["a", "write", "c.k", 2],
+    ["a", "release", "h"],
+    ["c", "acquire", "h"],
+    ["c", "read", "c.k", 1],
+    ["c", "release", "h"]
+  ],
+  "races": []
+}

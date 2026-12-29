@@ -1,0 +1,14 @@
+{
+  "sequences": {"2": [1]},
+  "unordered": ["h"],
+  "steps": [
+    ["a", "acquire", "h"],
+    ["a", "write", "c.k", 3],
+    ["a", "release", "h"],
+    ["b", "acquire", "h"],
+    ["b", "release", "h"],
+    ["b", "read", "c.k", 1],
+    ["b", "write", "c.k", 2]
+  ],
+  "races": [[1, 2, 3, 7]]
+}
