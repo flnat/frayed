@@ -79,7 +79,9 @@ uv run benchmark/score.py --fill benchmark/scores/FILE.json       # causes into 
 ```
 
 Without `--real-list` the command refuses the 18 bugs: the list may only change as long
-as frayed has run on none of it.
+as frayed has run on none of it. With it, the command stops before anything runs if
+frayed's source or the benchmark has uncommitted changes, and names the files. The score
+files and `causes.toml` do not count.
 
 Each entry's test runs 5 times with `pytest --frayed --frayed-report=warn` on the commit
 before its fix and 5 times on the fix. A bug is **caught** if
@@ -94,6 +96,9 @@ before its fix and 5 times on the fix. A bug is **caught** if
 A thread that ends with an exception counts even if the project silences pytest's warning
 about it. A run does not finish if it crashes, runs out of memory, is stopped for time or
 for what it prints, or if pytest gives up by itself (its exit codes 2 to 5).
+
+An error that a thread pool keeps and that the test never asks for counts as silence. On
+the list no entry is affected, but an entry that is added later has to be checked for it.
 
 A report names three places: where a thread's sequence starts and ends, and the other
 thread's write. One of them inside a changed function is enough, also one that does not
@@ -120,7 +125,9 @@ Every other miss needs a person, who writes the cause and a sentence into
 [causes.toml](causes.toml), with the verdict the command showed. Until then the cause is
 `missing`, and the command names the bug. If the verdict changes, the command calls the
 cause stale and does not use it. `--fill` reads causes.toml and writes what it records
-into a score file: causes, reasons and notes only, never a verdict, a count or a run.
+into a score file: causes, reasons and notes only, never a verdict, a count or a run. It
+refuses a file of another list, or one whose counts do not fit its entries, and leaves it
+as it was.
 
 For each bug the command shows the reason of every run after the fix that does not show
 silence, and, for each commit, the end of the output of the first run that did not go well
@@ -135,6 +142,24 @@ and, for each bug and commit, the runs that reported, the number of reports and 
 problem of every run, the places of the races, errors inside frayed and faulty files it
 did not analyse. If you name entries, only those run and no score file is written. Commit
 the files of the real list.
+
+### The first run of a version
+
+It is the score of that version, so:
+
+- commit everything first,
+- let nothing else run in the machine meanwhile: a test that is late under load can lose a
+  catch,
+- score no single entries of the real list beforehand, which would leave no file for
+  anyone to see,
+- keep the log in `benchmark/scores/`, which does not count as a change, or outside the
+  repository, and
+- commit the score file also if it is incomplete.
+
+```sh
+mkdir -p benchmark/scores
+uv run benchmark/score.py --real-list 2>&1 | tee -a benchmark/scores/first-run.log
+```
 
 ## How a run is isolated and pinned
 

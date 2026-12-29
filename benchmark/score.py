@@ -10,8 +10,9 @@
 Every entry's test runs 5 times with `pytest --frayed` on the commit before its fix and
 5 times on the fix. frayed is built from this repository, or from the source that
 --frayed names, and put into each entry's image. Podman builds and runs where
-CONTAINER_HOST points, under the same rules as for run.py. --fill runs nothing: it
-writes what causes.toml records into a score file that is there already.
+CONTAINER_HOST points, under the same rules as for run.py. With --real-list, frayed's
+source and the benchmark have to be committed. --fill runs nothing: it writes what
+causes.toml records into a score file that is there already.
 """
 
 import argparse
@@ -25,7 +26,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ import run
 RUNS = 5  # per commit
 LIMIT = 600  # seconds for one run
 MEMORY = "2g"
+WIDTH = 200  # characters that are shown of a line that a test or a project printed
 SETUP = run.HERE / "setup_check"  # the unlocked and the locked counter
 NOT_BY_ACCIDENT = """\
 These are bugs of the real list, and it is not scored by accident: the list may only
@@ -61,20 +63,46 @@ class Attempt:
 def git(folder: Path, *args: str) -> str | None:
     command = ["git", "-C", str(folder), *args]
     result = subprocess.run(command, capture_output=True, text=True)
-    return result.stdout.strip() if result.returncode == 0 else None
+    # Only the end: the first line of a status may start with a blank.
+    return result.stdout.rstrip() if result.returncode == 0 else None
 
 
-def committed(folder: Path) -> tuple[str, bool]:
-    """The commit of a source, and whether anything differs from it.
+def committed(folder: Path) -> tuple[str, list[str] | None]:
+    """The commit of a source, and the files that differ from it, as git lists them.
 
-    The score files and the causes do not count. Neither changes what is measured.
+    The score files and the causes do not count. Neither changes what is measured. Of a
+    folder that is not the top of a git checkout, neither can be told.
     """
     top = git(folder, "rev-parse", "--show-toplevel")
     if top is None or Path(top).resolve() != folder:
-        return "unknown", True
+        return "unknown", None
     skipped = (":(exclude)benchmark/scores", ":(exclude)benchmark/causes.toml")
-    changes = git(folder, "status", "--porcelain", "--", ".", *skipped)
-    return git(folder, "rev-parse", "HEAD") or "unknown", changes != ""
+    # Every new file by its name, also where git is set not to list them.
+    asked = ("status", "--porcelain", "--untracked-files=all", "--", ".", *skipped)
+    changes, commit = git(folder, *asked), git(folder, "rev-parse", "HEAD")
+    if changes is None or commit is None:
+        return "unknown", None
+    return commit, changes.splitlines()
+
+
+def require_committed(folders: Iterable[Path]) -> None:
+    """Stop unless every source is as it was committed.
+
+    The first complete run of a commit is its score, so it has to be a run of a commit.
+    """
+    found = []
+    for folder in dict.fromkeys(folders):
+        changes = committed(folder)[1]
+        if changes is None:
+            found.append(f"{folder} is not the top of a git checkout.")
+        elif changes:
+            found.append(f"Not committed in {folder}:")
+            found += [f"    {change}" for change in changes]
+    if found:
+        why = (
+            "STOP: --real-list runs only on committed sources. Commit or remove first."
+        )
+        sys.exit(run.printable("\n".join([why, *found])))
 
 
 def wheel(source: Path, folder: Path) -> Path:
@@ -190,8 +218,8 @@ def attempt(
         run.podman("rm", "--force", "--time=0", name, timeout=60)
     # Podman's own failures. Counted against frayed they would make a wrong score.
     if result.returncode in (125, 126, 127) or state.returncode:
-        errors = result.stderr + state.stderr
-        raise RuntimeError(f"Podman could not run {entry['id']}:\n{errors}")
+        errors = (result.stderr + state.stderr).splitlines()[-30:]  # a test's too
+        raise RuntimeError(f"Podman could not run {entry['id']}:\n{indented(errors)}")
 
     output = result.stdout + result.stderr
     out_of_memory, _, code = state.stdout.strip().partition(" ")
@@ -245,7 +273,11 @@ def faulty_files(entry: run.Entry) -> set[str]:
 
 
 def indented(lines: Sequence[str]) -> str:
-    return "\n".join(f"        {line}" for line in lines)
+    """Lines of somebody else's, set apart from ours."""
+    # Cut, or a terminal wraps a long line, and its rest stands where our lines do.
+    whole = (line.expandtabs() for line in lines)
+    cut = (line if len(line) <= WIDTH else f"{line[:WIDTH]} ..." for line in whole)
+    return "\n".join(f"        {line}" for line in cut)
 
 
 def explanation(made: Attempt) -> list[str]:
@@ -405,16 +437,38 @@ def write(path: Path, record: dict[str, Any]) -> None:
     part.replace(path)
 
 
+def check_record(record: Any, ids: set[str]) -> None:
+    """Refuse a score of another list, or one that somebody changed by hand.
+
+    What a score says twice has to agree.
+    """
+    entries = record["entries"]
+    named = [result["id"] for result in entries]
+    if unknown := sorted(set(named) - ids):
+        raise ValueError(f"{', '.join(unknown)}: not an entry of this list")
+    for result in entries:
+        if result["verdict"] not in (rule.CAUGHT, *rule.MISSES):
+            raise ValueError(f"there is no verdict {result['verdict']!r}")
+    caught = [result["id"] for result in entries if result["verdict"] == rule.CAUGHT]
+    if not (
+        len(set(named)) == len(named)
+        and caught == [result["id"] for result in entries if result["caught"]]
+        and record["caught"] == len(caught)
+        and record["bugs"] == len(ids)
+        and record["complete"] == (len(entries) == len(ids))
+    ):
+        raise ValueError("its counts do not fit its entries")
+
+
 def fill(path: Path, causes: dict[str, rule.Recorded], ids: set[str]) -> list[str]:
     """Put the recorded causes into a score file and return what to show.
 
     Only the causes, reasons and notes change: no verdict, no count and no run.
     """
     record = json.loads(path.read_text())
+    check_record(record, ids)  # before anything is written
     found = []
     for result in record["entries"]:
-        if result["id"] not in ids:
-            raise ValueError(f"{result['id']} is not an entry of this list")
         by_the_runs = result["by_the_runs"]
         judgement = rule.explain(
             rule.Judgement(
@@ -440,13 +494,18 @@ def score(
     causes: dict[str, rule.Recorded],
 ) -> None:
     frayed = options.frayed.resolve()
-    commit, uncommitted = committed(frayed)  # before anything is written
-    benchmark, benchmark_uncommitted = committed(run.HERE.parent)
+    commit, changes = committed(frayed)  # before anything is written
+    benchmark, own_changes = committed(run.HERE.parent)
+    uncommitted, benchmark_uncommitted = changes != [], own_changes != []
     with tempfile.TemporaryDirectory() as scratch:
         built = wheel(frayed, Path(scratch))
         version = built.name.split("-")[1]
-        changes = ", with uncommitted changes" if uncommitted else ""
-        print(f"frayed {version} at {commit[:12]}{changes}", flush=True)
+        for what, at, changed in (
+            (f"frayed {version}", commit, uncommitted),
+            ("benchmark", benchmark, benchmark_uncommitted),
+        ):
+            state = ", with uncommitted changes" if changed else ""
+            print(f"{what} at {at[:12]}{state}", flush=True)
         run.build_shared(run.BASE, "base.Containerfile")
         if any(entry.get("rust") for entry in selected):
             run.build_shared(run.RUST, "rust.Containerfile")
@@ -557,12 +616,15 @@ def main() -> None:
         try:
             said = fill(options.fill, causes, set(ids))
         except (OSError, ValueError, KeyError, TypeError) as error:
-            sys.exit(f"{options.fill}: not a score of this list: {error}")
+            why = f"{options.fill}: not a score of this list: {error}"
+            sys.exit(run.printable(why))
         print(run.printable("\n".join(said)))
         return
     selected = run.entries(options.ids, folder)
     if not options.real_list and not all(map(run.local, selected)):
         sys.exit(NOT_BY_ACCIDENT)
+    if options.real_list:  # before the machine is asked and before anything is built
+        require_committed([options.frayed.resolve(), run.HERE.parent])
     run.machine()
     try:
         score(options, selected, causes)

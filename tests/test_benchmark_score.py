@@ -5,6 +5,7 @@ The plugin runs for real, with frayed, on code of our own.
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -171,6 +172,20 @@ def test_a_run_stopped_for_what_it_prints_is_no_crash(
     assert made.run.unfinished == rule.TOO_MUCH_OUTPUT
 
 
+def test_what_podman_says_of_a_failure_is_cut_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def podman(*args: str, **_: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] != "run":
+            return done(args)
+        return subprocess.CompletedProcess(args, 127, "", "z" * 100_000)
+
+    monkeypatch.setattr(run, "podman", podman)
+    with pytest.raises(RuntimeError) as stopped:
+        score.attempt(ENTRY, "image", "after", 0, 600)
+    assert max(map(len, str(stopped.value).splitlines())) < 220
+
+
 def test_the_image_on_top_is_built_on_an_id_and_named_by_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -216,6 +231,7 @@ class Machine:
             )
         )
         self.blind = False  # reports nothing at all, as a broken frayed might
+        self.changes: dict[str, list[str]] = {"frayed": [], "benchmark": []}
         self.races: dict[tuple[str, str], list[Any]] = {
             (name, "before"): [RACE] for name in "ab"
         }
@@ -229,11 +245,11 @@ class Machine:
             score, "wheel", lambda source, into: into / "frayed-1.0-py3-none-any.whl"
         )
         monkeypatch.setattr(score, "prepare", lambda entry, built: f"of-{entry['id']}")
-        monkeypatch.setattr(
-            score,
-            "committed",
-            lambda at: (("b" if at == BENCHMARK.parent else "f") * 64, False),
-        )
+        monkeypatch.setattr(score, "committed", self.committed)
+
+    def committed(self, at: Path) -> tuple[str, list[str]]:
+        source = "benchmark" if at == BENCHMARK.parent else "frayed"
+        return source[0] * 64, self.changes[source]
 
     def podman(self, *args: str, **_: Any) -> subprocess.CompletedProcess[str]:
         if args[0] == "inspect":
@@ -376,6 +392,41 @@ def test_a_score_shows_what_explains_a_run_that_did_not_go_well(
     assert record["entries"][0]["after"]["problems_per_run"] == [problem] * 5
 
 
+def test_of_what_a_run_printed_the_last_lines_are_shown_and_cut(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    printed = [f"line {number}" for number in range(100)]
+    printed += ["x" * 500 + "caught 18 of 18", "\t" * 100 + "caught 18 of 18"]
+    silent = line(races=[], reports=0, thread_errors=1)
+    machine.outputs["a", "after"] = "\n".join(printed) + "\n" + silent
+    machine.score()
+    out = capsys.readouterr().out
+    assert "        line 72\n" in out and "line 71\n" not in out  # the last 30
+    assert f"        {'x' * 200} ...\n" in out
+    assert "caught 18 of 18" not in out
+    quoted = [said for said in out.splitlines() if said.startswith("        ")]
+    assert max(map(len, quoted)) == len("        ") + 200 + len(" ...")
+
+
+@pytest.mark.parametrize("dirty", [(), ("frayed",), ("benchmark",)])
+def test_a_score_of_sources_that_are_not_committed_says_so(
+    machine: Machine, capsys: pytest.CaptureFixture[str], dirty: tuple[str, ...]
+) -> None:
+    for source in dirty:
+        machine.changes[source] = [" M x.py"]
+    machine.score()
+    [path] = machine.files()
+    assert path.name.endswith("-dirty.json") == bool(dirty)
+    record = machine.record()
+    assert record["frayed"]["uncommitted_changes"] == ("frayed" in dirty)
+    assert record["benchmark"]["uncommitted_changes"] == ("benchmark" in dirty)
+    said = {source: ", with uncommitted changes" for source in dirty}
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        f"frayed 1.0 at {'f' * 12}{said.get('frayed', '')}",
+        f"benchmark at {'b' * 12}{said.get('benchmark', '')}",
+    ]
+
+
 def test_a_race_outside_the_faulty_function_is_said(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -454,7 +505,9 @@ def test_causes_are_filled_in_and_nothing_else_changes(
     capsys.readouterr()
     fill = ("--list", str(machine.folder), "--fill", str(path))
     command(monkeypatch, *fill)
-    assert capsys.readouterr().out.splitlines()[-1] == "caught 1 of 2"
+    said = capsys.readouterr().out
+    assert said.splitlines()[-1] == "caught 1 of 2"
+    assert f"filled {path}\n" in said  # and nothing about an incomplete scoring
     after = machine.record()
     changed = [
         key
@@ -474,12 +527,59 @@ def test_causes_are_filled_in_and_nothing_else_changes(
     assert path.read_bytes() == scored
 
 
+def test_filling_a_score_that_is_not_complete_says_so(
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    machine.stop_at = "b"
+    with pytest.raises(KeyboardInterrupt):
+        machine.score()
+    [path] = machine.files()
+    command(monkeypatch, "--list", str(machine.folder), "--fill", str(path))
+    said = capsys.readouterr().out
+    assert f"filled {path}, of a scoring that is not complete\n" in said
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda r: r.update(caught=2), "counts do not fit"),
+        (lambda r: r.update(bugs=1), "counts do not fit"),
+        (lambda r: r.update(complete=False), "counts do not fit"),
+        (lambda r: r["entries"].pop(), "counts do not fit"),
+        (lambda r: r.update(caught=0, entries=[r["entries"][1]] * 2), "do not fit"),
+        (lambda r: r["entries"][1].update(caught=True), "counts do not fit"),
+        (lambda r: r["entries"][1].update(verdict="nearly"), "no verdict 'nearly'"),
+        (lambda r: r.pop("complete"), "'complete'"),
+        (lambda r: r.pop("caught"), "'caught'"),
+        (lambda r: r.pop("bugs"), "'bugs'"),
+    ],
+)
+def test_a_score_that_does_not_add_up_stays_as_it_is(
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[dict[str, Any]], object],
+    why: str,
+) -> None:
+    machine.outputs["b", "after"] = line(races=[], reports=0, thread_errors=1)
+    machine.score()
+    [path] = machine.files()
+    record = machine.record()
+    change(record)
+    path.write_text(json.dumps(record))
+    text = path.read_text()
+    with pytest.raises(SystemExit, match=why):
+        command(monkeypatch, "--list", str(machine.folder), "--fill", str(path))
+    assert path.read_text() == text
+
+
 @pytest.mark.parametrize(
     "text",
     [
         "{",
         '{"entries": [{}]}',
-        # A whole score, of an entry that the list does not have.
+        # A score that adds up, of an entry that the list does not have.
         json.dumps(
             {
                 "entries": [
@@ -490,9 +590,9 @@ def test_causes_are_filled_in_and_nothing_else_changes(
                         "by_the_runs": {"cause": None, "reason": ""},
                     }
                 ],
-                "complete": True,
+                "complete": False,
                 "caught": 1,
-                "bugs": 1,
+                "bugs": len(run.entries([])),
             }
         ),
     ],
@@ -505,6 +605,101 @@ def test_only_a_score_of_the_list_is_filled(
     with pytest.raises(SystemExit, match="not a score of this list"):
         command(monkeypatch, "--fill", str(path))
     assert path.read_text() == text
+
+
+def git(at: Path, *arguments: str) -> None:
+    settings = ("user.name=t", "user.email=t@example.invalid", "commit.gpgsign=false")
+    options = [part for setting in settings for part in ("-c", setting)]
+    command = ["git", "-C", str(at), *options, *arguments]
+    subprocess.run(command, check=True, capture_output=True)
+
+
+@pytest.fixture
+def checkout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A git checkout with one commit, untouched by the settings of this computer."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    at = tmp_path.resolve() / "checkout"
+    (at / "benchmark").mkdir(parents=True)
+    (at / "benchmark" / "rule.py").write_text("old\n")
+    (at / "benchmark" / "causes.toml").write_text("")
+    git(at, "init", "-q")
+    git(at, "add", ".")
+    git(at, "commit", "-q", "-m", "one")
+    return at
+
+
+def test_what_is_not_committed_is_listed_by_name(checkout: Path) -> None:
+    commit, changes = score.committed(checkout)
+    assert commit != "unknown" and changes == []
+    # Scores, a log beside them and the causes change nothing that is measured.
+    (checkout / "benchmark" / "scores").mkdir()
+    (checkout / "benchmark" / "scores" / "first-run.log").write_text("x")
+    (checkout / "benchmark" / "causes.toml").write_text("# a cause\n")
+    assert score.committed(checkout) == (commit, [])
+    git(checkout, "config", "status.showUntrackedFiles", "no")
+    (checkout / "benchmark" / "rule.py").write_text("new\n")
+    (checkout / "notes").mkdir()
+    (checkout / "notes" / "first-run.txt").write_text("x")
+    changes = [" M benchmark/rule.py", "?? notes/first-run.txt"]
+    assert score.committed(checkout) == (commit, changes)
+    with pytest.raises(SystemExit, match="M benchmark/rule.py"):
+        score.require_committed([checkout])
+
+
+def test_only_the_top_of_a_checkout_can_be_committed(checkout: Path) -> None:
+    assert score.committed(checkout / "benchmark") == ("unknown", None)
+    with pytest.raises(SystemExit, match="is not the top of a git checkout"):
+        score.require_committed([checkout / "benchmark"])
+    score.require_committed([checkout, checkout])
+
+
+@pytest.fixture
+def reached(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make sure that nothing can run, and note what the command goes on to."""
+    steps: list[str] = []
+    monkeypatch.delenv("CONTAINER_HOST", raising=False)
+    monkeypatch.setattr(run, "podman", pytest.fail)
+    monkeypatch.setattr(run, "machine", lambda: steps.append("asks the machine"))
+    monkeypatch.setattr(score, "score", lambda *_: steps.append("scores"))
+    return steps
+
+
+@pytest.mark.parametrize("arguments", [["--real-list"], ["--real-list", "cuid2-73"]])
+@pytest.mark.parametrize("dirty", ["frayed", "benchmark"])
+def test_the_real_list_is_scored_from_committed_sources_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reached: list[str],
+    dirty: str,
+    arguments: list[str],
+) -> None:
+    at = {"frayed": tmp_path.resolve(), "benchmark": BENCHMARK.parent}
+
+    def committed(folder: Path) -> tuple[str, list[str]]:
+        return "c" * 64, ["?? run.txt"] if folder == at[dirty] else []
+
+    monkeypatch.setattr(score, "committed", committed)
+    with pytest.raises(SystemExit) as stopped:
+        command(monkeypatch, "--frayed", str(tmp_path), *arguments)
+    assert f"Not committed in {at[dirty]}:\n    ?? run.txt" in str(stopped.value)
+    assert reached == []
+
+
+def test_committed_sources_go_on_to_the_machine(
+    monkeypatch: pytest.MonkeyPatch, reached: list[str]
+) -> None:
+    monkeypatch.setattr(score, "committed", lambda folder: ("c" * 64, []))
+    command(monkeypatch, "--real-list")
+    assert reached == ["asks the machine", "scores"]
+
+
+def test_a_try_on_our_own_entries_needs_no_commit(
+    monkeypatch: pytest.MonkeyPatch, reached: list[str]
+) -> None:
+    monkeypatch.setattr(score, "committed", pytest.fail)
+    command(monkeypatch, "--list", str(BENCHMARK / "stand_ins"))
+    assert reached == ["asks the machine", "scores"]
 
 
 type Plugin = Callable[..., dict[str, Any]]
@@ -597,18 +792,75 @@ def test_the_plugin_keeps_the_end_of_a_long_error(
     assert plugin()["first_error"].endswith("KeyError: at the end")
 
 
+@pytest.mark.parametrize(
+    ("second", "outcome"),
+    [
+        ("assert number != 1", "failed"),
+        ("if number == 1: pytest.skip()", "skipped"),
+    ],
+)
 def test_the_plugin_keeps_the_worst_outcome_of_the_subtests(
+    pytester: pytest.Pytester, plugin: Plugin, second: str, outcome: str
+) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        def test_parts(subtests):
+            for number in range(3):
+                with subtests.test(number=number):
+                    {second}
+        """
+    )
+    assert outcome in plugin()["tests"].values()
+
+
+def test_the_plugin_leaves_the_hook_of_the_project_in_place(
     pytester: pytest.Pytester, plugin: Plugin
 ) -> None:
     pytester.makepyfile(
         """
-        def test_parts(subtests):
-            for number in range(3):
-                with subtests.test(number=number):
-                    assert number != 1
+        import threading
+
+        def boom():
+            raise RuntimeError("in a thread")
+
+        def test_hook(monkeypatch):
+            heard = []
+            monkeypatch.setattr(threading, "excepthook", heard.append)
+            thread = threading.Thread(target=boom)
+            thread.start()
+            thread.join()
+            assert [args.exc_type for args in heard] == [RuntimeError]
         """
     )
-    assert "failed" in plugin()["tests"].values()
+    found = plugin()
+    assert [*found["tests"].values()] == ["passed"]
+    assert found["thread_errors"] == 1
+
+
+def test_the_plugin_copes_with_an_error_that_has_no_text(
+    pytester: pytest.Pytester, plugin: Plugin
+) -> None:
+    pytester.makepyfile(
+        """
+        import threading
+
+        class Mute(Exception):
+            def __str__(self):
+                raise ValueError("no text")
+
+        def boom():
+            raise Mute
+
+        def test_thread():
+            thread = threading.Thread(target=boom)
+            thread.start()
+            thread.join()
+        """
+    )
+    found = plugin()
+    assert (found["thread_errors"], found["first_thread_error"]) == (1, "Mute")
 
 
 def test_frayed_sees_each_unlocked_counter_of_the_setup_check_and_no_locked_one(
