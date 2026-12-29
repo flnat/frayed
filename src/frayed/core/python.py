@@ -34,9 +34,12 @@ while it leaves its thread holding a lock waits until that thread holds none, an
 never freed if that does not happen.
 
 In the child of a fork the core frees none of them, because the parent does. It only
-lets go of those that the child still uses, right at the fork.
+lets go of those that the child still uses, right at the fork. The garbage collector
+leaves alone what exists by then, because one of them can be part of a cycle that is
+garbage.
 """
 
+import gc
 import os
 import sys
 import weakref
@@ -63,6 +66,8 @@ from frayed.core.events import (
 _getframe = sys._getframe
 _refcount = sys.getrefcount
 _weak = weakref.ref
+_freeze = gc.freeze
+_referents = gc.get_referents
 
 # Neither is changed once shared, so taking a snapshot is just keeping a reference.
 type Clock = dict[object, int]
@@ -541,14 +546,21 @@ class PythonCore:
 
     def on_fork(self) -> None:
         self._forked = True
+        # An object that is let go of below can be referred to by garbage alone, which
+        # the parent finalizes: a dict in which an object keeps its own methods, for
+        # one. So what exists now is not collected here. Frozen first, because a
+        # collection can run at any point from here on.
+        _freeze()
         # What this test is using is let go of. A key that keeps an object alive, and
         # what an earlier test left, stay: to tell those apart takes going through all
         # that the core holds, which after a long test costs each child seconds.
-        for shard in self._test.shards:
-            for strong in shard.strong.copy().values():
-                # One reference is in `strong`, one is the argument of `getrefcount`.
-                if _refcount(strong.target) > 2:
-                    strong.target = None
+        # The dicts are read as the collector reads them, without their locks. To copy
+        # or loop over one takes its lock, and a thread that the child didn't inherit
+        # may have been handed that: the child would wait for good.
+        for each in _referents(*[shard.strong for shard in self._test.shards]):
+            # One reference is in `each`, one is the argument of `getrefcount`.
+            if type(each) is _Strong and _refcount(each.target) > 2:
+                each.target = None
 
     def close(self) -> None:
         if self._forked:

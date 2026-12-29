@@ -750,3 +750,83 @@ def test_a_forked_child_waits_for_no_mutex_of_the_sites(run: Run) -> None:
             assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
     """
     run(RACY, test).assert_outcomes(passed=1)
+
+
+# Says goodbye over a pipe. The dict of its handlers refers back to it, so only the
+# garbage collector frees it, and frayed keeps that dict alive.
+WIDGET = """
+import os
+
+class Widget:
+    def __init__(self, log):
+        self.log, self.handlers = log, {}
+
+    def use(self):
+        if "click" not in self.handlers:
+            self.handlers["click"] = self.on_click
+
+    def on_click(self): ...
+
+    def __del__(self):
+        os.write(self.log, b"goodbye\\n")
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("ending", ["os._exit", "pytest.exit"])
+def test_a_forked_child_leaves_a_cycle_that_the_parent_dropped(
+    run: Run, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    monkeypatch.setenv("ENDING", ending)
+    test = """
+    import gc, os, signal, warnings
+
+    READ, WRITE = os.pipe()
+
+    def test_fork():
+        app.Widget(WRITE).use()
+        gc.collect()  # finalizes it here, without frayed
+        with warnings.catch_warnings(action="ignore"):
+            pid = os.fork()
+        if pid == 0:
+            signal.alarm(10)  # ends a child that waits
+            gc.collect()
+            if os.environ["ENDING"] == "os._exit":
+                os._exit(0)
+            pytest.exit("child", 0)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+    def test_how_often():
+        gc.collect()  # finalizes it here, under frayed
+        assert os.read(READ, 100) == b"goodbye\\n"
+    """
+    run(WIDGET, test).assert_outcomes(passed=2)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_process_of_multiprocessing_leaves_a_cycle_that_the_parent_dropped(
+    run: Run,
+) -> None:
+    test = """
+    import gc, multiprocessing, os, warnings
+
+    READ, WRITE = os.pipe()
+
+    def test_process():
+        app.Widget(WRITE).use()
+        gc.collect()
+        # As a process does at some point, when it makes enough objects
+        process = multiprocessing.get_context("fork").Process(target=gc.collect)
+        with warnings.catch_warnings(action="ignore"):
+            process.start()
+        process.join(10)
+        if process.is_alive():
+            process.kill()  # one that waits
+            process.join()
+        assert process.exitcode == 0
+
+    def test_how_often():
+        gc.collect()
+        assert os.read(READ, 100) == b"goodbye\\n"
+    """
+    run(WIDGET, test).assert_outcomes(passed=2)

@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from types import CodeType, FrameType
-from typing import Any
+from typing import Any, Never
 
 import pytest
 
@@ -1070,6 +1070,14 @@ class Named:
         self.freed.append(self.name)
 
 
+@pytest.fixture
+def unfrozen() -> Iterator[None]:
+    """`on_fork` freezes the collector, which is meant for a child. Thaw it again."""
+    yield
+    gc.unfreeze()
+
+
+@pytest.mark.usefixtures("unfrozen")
 def test_in_the_child_of_a_fork_only_what_is_in_use_is_finalized() -> None:
     core = PythonCore()
     lock, freed, shared = core.new_channel(), list[str](), dict[str, int]()
@@ -1107,3 +1115,53 @@ def test_in_the_child_of_a_fork_only_what_is_in_use_is_finalized() -> None:
     del core
     gc.collect()
     assert freed == ["owner in use"]
+
+
+class Listening:
+    """Refers back to itself through a dict, so that only a collection frees it."""
+
+    def __init__(self, freed: list[int]) -> None:
+        self.freed = freed
+        self.handlers: dict[str, object] = {"click": self}
+
+    def __del__(self) -> None:
+        self.freed.append(1)
+
+
+@pytest.mark.usefixtures("unfrozen")
+def test_no_collection_after_a_fork_reaches_a_cycle_that_was_there() -> None:
+    core = PythonCore()
+    freed = list[int]()
+    for _ in range(200):  # spread over the shards, so that some are let go of early
+        core.on_read(Listening(freed).handlers, ("click",), 1)
+    threshold = gc.get_threshold()
+    gc.set_threshold(1)  # so that collections run while the core is at work
+    try:
+        core.on_fork()
+        gc.collect()
+    finally:
+        gc.set_threshold(*threshold)
+    assert not freed
+
+
+class Held(dict[int, python._Strong]):
+    """A dict whose lock a thread holds that a child didn't inherit."""
+
+    def taken(self, *args: object) -> Never:
+        raise AssertionError("took the lock of the dict")
+
+    # What reads a whole dict under its lock
+    copy = values = items = __iter__ = taken
+
+
+@pytest.mark.usefixtures("unfrozen")
+def test_after_a_fork_no_dict_of_the_core_is_locked() -> None:
+    core = PythonCore()
+    freed = list[int]()
+    thing = Noisy(freed)
+    core.on_read(thing, "n", 1)
+    for shard in core._shards:
+        shard.strong = Held(shard.strong)
+    core.on_fork()
+    del thing
+    assert freed  # it was in use, so the core has let go of it
