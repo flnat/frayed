@@ -14,6 +14,19 @@ from frayed.rewrite.hook import Finder, Scope
 
 OUTSIDE = "outside a test"
 
+# The sessions that are on. Python can't take back what it runs in the child of a fork,
+# so that is one function of this module, which keeps no session once it has stopped.
+_running: list[Session] = []
+
+
+def _turn_off_in_the_child() -> None:
+    for session in _running:
+        session.turn_off()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_turn_off_in_the_child)
+
 
 class Session:
     def __init__(self, config: pytest.Config, warn_only: bool) -> None:
@@ -25,24 +38,45 @@ class Session:
         scope = Scope(config.rootpath, config.getini("frayed_packages"))
         self.finder = Finder(scope, self.core, config)
         self.too_early = self.finder.imported_too_early()
+        self.left_out: list[str] = []
         self.patches = sync.install()
-        runtime.activate(self.core)
+        self.restore = runtime.activate(self.core)
         sys.meta_path.insert(0, self.finder)
-        if hasattr(os, "register_at_fork"):
-            # A child gets the locks as they are, and another thread of the parent may
-            # hold one of the core's.
-            os.register_at_fork(after_in_child=runtime.deactivate)
+        # Whether this is the child of a fork, where frayed does nothing more.
+        self.forked = False
+        _running.append(self)
+
+    def turn_off(self) -> None:
+        """Stop in the child of a fork, also if pytest goes on there.
+
+        What the core knows is of threads that the child didn't inherit.
+        """
+        self.forked = True
+        runtime.deactivate()
+        self._remove_finder()
+        try:
+            self.core.on_fork()
+        except Exception:
+            runtime.record_fault()
+
+    def _remove_finder(self) -> None:
+        sys.meta_path[:] = [f for f in sys.meta_path if f is not self.finder]
 
     def stop(self) -> None:
+        _running.remove(self)
         runtime.deactivate()
         # After Ctrl-C or `pytest.exit` no test has ended, and objects still wait. Their
-        # finalizers have to run now: while Python shuts down, much of it is gone.
+        # finalizers have to run now: while Python shuts down, much of it is gone. In
+        # the child of a fork the core frees nothing, and makes sure that shutting down
+        # doesn't either.
         try:
             self.core.close()
         except Exception:
             runtime.record_fault()
-        if self.finder in sys.meta_path:
-            sys.meta_path.remove(self.finder)
+        # In a child, no run around this one is to be put back.
+        if not self.forked:
+            self.restore()
+        self._remove_finder()
         self.patches.undo()
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
@@ -59,7 +93,8 @@ class Session:
             return (yield from self._phase(item, "teardown"))
         finally:
             try:
-                self.core.end_test()
+                if not self.forked:
+                    self.core.end_test()
             except Exception:
                 runtime.record_fault()
 
@@ -76,6 +111,8 @@ class Session:
         return result
 
     def _races(self, test: str) -> str:
+        if self.forked:
+            return ""
         try:
             races = self.report.add(self.core.take_races(), test)
             return "\n\n".join(f"frayed: {race}" for race in races)
@@ -85,6 +122,11 @@ class Session:
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         self._races(OUTSIDE)
+        try:
+            left_out = self.finder.left_out(self.too_early)
+            self.left_out = sorted({*self.left_out, *left_out})
+        except Exception:
+            runtime.record_fault()
         # Only pytest-xdist workers have this. The main process prints the summary.
         output = getattr(session.config, "workeroutput", None)
         if output is not None:
@@ -93,6 +135,7 @@ class Session:
                 "analysed": sorted(self.finder.analysed),
                 "skipped": sorted(self.finder.skipped),
                 "too_early": self.too_early,
+                "left_out": self.left_out,
                 "faults": runtime.faults(),
             }
 
@@ -107,6 +150,7 @@ class Session:
         self.finder.analysed.update(output["analysed"])
         self.finder.skipped.update(output["skipped"])
         self.too_early = sorted({*self.too_early, *output["too_early"]})
+        self.left_out = sorted({*self.left_out, *output["left_out"]})
         self.faults += output["faults"]
 
     def pytest_terminal_summary(
@@ -129,6 +173,8 @@ class Session:
             )
         if self.too_early:
             write(f"Not analysed, imported too early: {', '.join(self.too_early)}")
+        if self.left_out:
+            write(f"Not analysed, loaded by another loader: {', '.join(self.left_out)}")
         if faults := [*runtime.faults(), *self.faults]:
             write(
                 f"The analysis is incomplete: {len(faults)} error(s) inside frayed."

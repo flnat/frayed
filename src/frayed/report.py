@@ -1,16 +1,30 @@
 """Turns races into text."""
 
-import linecache
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from importlib.util import decode_source
+from io import open_code
 from pathlib import Path
+from types import FunctionType, SimpleNamespace
+from typing import cast
 
 from frayed.core.events import Race, SequenceKind
 from frayed.rewrite import sites
 from frayed.rewrite.sites import Site
 
 _IGNORE = re.compile(r"#\s*frayed:\s*ignore\b")
+
+# A test can have replaced a function of `os` or `os.path` by the time a race is
+# reported. So files are named by a copy of `relpath` that sees them as they are now,
+# and read with `open_code`, not with `linecache`, which asks `os.stat` first.
+_paths: dict[str, object] = {**vars(os.path), "os": SimpleNamespace(**vars(os))}
+for _shipped in (os.path.abspath, os.path.relpath):
+    _copy = cast(FunctionType, _shipped)
+    _paths[_copy.__name__] = FunctionType(
+        _copy.__code__, _paths, argdefs=_copy.__defaults__
+    )
+_relpath = cast(Callable[[str, str], str], _paths["relpath"])
 
 
 # What the first step does, what the second does, and how another thread interrupts.
@@ -31,22 +45,15 @@ def _name(race: Race) -> str:
     return f"{race.owner}.{race.key}"
 
 
-def _source(site: Site) -> str:
-    return linecache.getline(site.file, site.line).strip()
-
-
-def _is_ignored(race: Race) -> bool:
-    used = (race.start, race.end, race.other)
-    return any(_IGNORE.search(_source(sites.get(site))) for site in used)
-
-
 class Report:
     """The races of one session. Each pair of code locations is listed once."""
 
     def __init__(self, root: Path) -> None:
-        self.root = root
+        self.root = str(root)
         # pair of locations -> (description, tests it was seen in)
         self.races: dict[str, tuple[str, set[str]]] = {}
+        # The lines of each file that a race is in.
+        self.lines: dict[str, list[str]] = {}
 
     def add(self, races: Iterable[Race], test: str) -> list[str]:
         """Describe the races of `test`, without ignored and repeated ones."""
@@ -54,7 +61,7 @@ class Report:
         for race in races:
             ends = {self._place(sites.get(site)) for site in (race.end, race.other)}
             pair = " ".join(sorted(ends))
-            if pair not in new and not _is_ignored(race):
+            if pair not in new and not self._is_ignored(race):
                 new[pair] = self._describe(race)
                 self.races.setdefault(pair, (new[pair], set()))[1].add(test)
         return list(new.values())
@@ -76,6 +83,20 @@ class Report:
             lines += [f"{text} Seen in {seen}.", ""]
         return lines
 
+    def _is_ignored(self, race: Race) -> bool:
+        used = (race.start, race.end, race.other)
+        return any(_IGNORE.search(self._source(sites.get(site))) for site in used)
+
+    def _source(self, site: Site) -> str:
+        if (lines := self.lines.get(site.file)) is None:
+            try:
+                with open_code(site.file) as source:
+                    lines = decode_source(source.read()).split("\n")
+            except OSError, SyntaxError, UnicodeDecodeError:
+                lines = []
+            self.lines[site.file] = lines
+        return lines[site.line - 1].strip() if 0 < site.line <= len(lines) else ""
+
     def _describe(self, race: Race) -> str:
         start, end, other = map(sites.get, (race.start, race.end, race.other))
         kind = f"split-lock {race.kind.value}" if race.split_lock else race.kind.value
@@ -96,7 +117,7 @@ class Report:
 
     def _place(self, site: Site) -> str:
         try:
-            file = os.path.relpath(site.file, self.root)
+            file = _relpath(site.file, self.root)
         except ValueError:  # another drive on Windows
             file = site.file
         return f"{file}:{site.line}"
@@ -105,5 +126,5 @@ class Report:
         return [
             f"  {label}:",
             f"    {self._place(site)} in {site.function}",
-            f"      {_source(site)}",
+            f"      {self._source(site)}",
         ]

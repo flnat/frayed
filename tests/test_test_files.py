@@ -297,7 +297,10 @@ def test_no_cache_is_shared_between_runs(
         test_one=NONLOCAL.format(expected=2)
         + dedent("""
         def test_is_not_rewritten():
-            assert not [name for name in globals() if name.startswith("@frayed")]
+            inside = test_counter.__code__.co_consts
+            work = next(c for c in inside if getattr(c, "co_name", "") == "work")
+            used = [getattr(c, "__module__", "") for c in work.co_consts]
+            assert "frayed.runtime" not in used
         """)
     )
 

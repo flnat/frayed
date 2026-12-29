@@ -1,21 +1,20 @@
 """`threading.Lock` and `threading.RLock`."""
 
 import _thread
-import sys
 import threading
 from types import TracebackType
 from typing import Any, ClassVar, NoReturn
 
 from frayed import runtime
 from frayed.core.events import Channel
-from frayed.sync import Patches, made_internally
+from frayed.sync import Patches, getframe, made_internally
 
 
 class _LockType(type):
     original: Any
 
     def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        if made_internally(sys._getframe(1)):
+        if made_internally(getframe(1)):
             return cls.original(*args, **kwargs)
         return super().__call__(*args, **kwargs)
 

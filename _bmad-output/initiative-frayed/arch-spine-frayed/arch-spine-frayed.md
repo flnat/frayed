@@ -71,13 +71,13 @@ flowchart LR
 
 - **Binds:** E01, E03, E04
 - **Prevents:** paying for reads that can never appear in a report.
-- **Rule:** Rewrite every write to an attribute, item, global or closure variable, and every known mutating method call. Rewrite a read only when it belongs to a sequence. Writes to `self` inside `__init__` do not count as the interrupting write. Neither does a write that creates a variable: a global assigned in the module body, or a closure variable assigned before the inner function that shares it exists.
+- **Rule:** Rewrite every write to an attribute, item, global or closure variable, and every known mutating method call, except in the body of a function or class that a known decorator compiles from its bytecode. Rewrite a read only when it belongs to a sequence. Writes to `self` inside `__init__` do not count as the interrupting write. Neither does a write that creates a variable: a global assigned in the module body, or a closure variable assigned before the inner function that shares it exists.
 
 ### AD-5 — Rewriting preserves evaluation order
 
 - **Binds:** E01, E03, E05
 - **Prevents:** breaking INV-1 (same behavior).
-- **Rule:** A tracked `x.n` becomes `Place(x, "n", ...).value`, whether it is read, assigned, updated, deleted or a loop target. Python then evaluates everything around it in the usual order, without temporary variables. The event follows the real operation, so a write that raises is not recorded. The rewriter handles private-name mangling itself. Rewritten code is never cached.
+- **Rule:** An access runs in the program's own frame, so that warnings, tracebacks and `sys._getframe` name the user's line. The read of an attribute or item is recorded just before it, so one that isn't there counts as read too, and that of a variable just after. frayed never reads a value of the program ahead of the program. A write is recorded once it worked. Stored attributes and dict items are written through a stand-in for the object, which records too, because Python evaluates the object once and there are no temporary variables. So `x.n += 1` is also read through it, and recorded after the read. So is a value that code of the program can provide, because such code can wait for the thread that stores it, or store it itself: an attribute of a class with a `__getattr__` or `__getattribute__` written in Python, or with a class attribute whose `__get__` is, and an item of a dict with a `__missing__` of its own. There, and in a dict method, which frayed looks up and calls itself, frayed's frame stays. Other objects look up and call their own methods. Helpers are constants of the code, not names of the module. The rewriter mangles private names. Rewritten code is never cached.
 - **Scope:** modules under the pytest root directory, except virtual environments. `frayed_packages` overrides this.
 
 ### AD-6 — Test files go through pytest's own rewriter (tested on pytest 9.2.0)
@@ -112,7 +112,7 @@ flowchart LR
 | global | the module's dict | the name |
 | closure variable | a token made by the enclosing function call | the name |
 
-- **Left out (INV-4):** thread-local objects, properties, and classes with their own `__setattr__`. Their data can belong to a different object in every thread.
+- **Left out (INV-4):** thread-local objects, properties, and classes with their own `__setattr__`. Their data can belong to a different object in every thread. What is read through `super()`, which stores nothing. Other values that code provides, as `__getattr__` and `cached_property` do, are tracked like stored ones.
 
 - **Lifetime:** use a weak reference where the type allows one. `dict` and `list` do not, so keep a strong reference and drop it only when the test ends, because dropping it can run user code (AD-11). Above a limit no more are kept, and accesses to further ones go unrecorded. While no other thread is running, writes are compared but not recorded, because every later thread starts after them. Access history is cleared after each test. Clocks from before that point then count as empty, because they could only order forgotten accesses.
 
@@ -200,8 +200,8 @@ CI runs ruff, mypy and the tests on 3.14 and 3.15, both builds, on Linux, plus f
 class Core(Protocol):
     def register(self, sequences: Mapping[int, Starts]) -> None: ...
     def new_channel(self, lock: object | None = None) -> Channel: ...  # `lock` for the channel of a lock
-    def on_read(self, owner: object, key: Key, site: int, call: Hashable | None = None) -> None: ...  # after the real read
-    def on_untracked_read(self, site: int, call: Hashable | None = None) -> None: ...  # that line read something untracked
+    def on_read(self, owner: object, key: Key, site: int, call: Hashable | None = None) -> None: ...  # before or after the read, see AD-5
+    def on_untracked_read(self, site: int, call: Hashable | None = None) -> None: ...  # that line reads something untracked
     def on_write(self, owner: object, key: Key, site: int, effect: Effect = Effect.SET, call: Hashable | None = None) -> None: ...  # after the real write
     def on_acquire(self, lock: Channel) -> None: ...     # after the real acquire
     def on_release(self, lock: Channel) -> None: ...     # before the real release
@@ -209,6 +209,7 @@ class Core(Protocol):
     def on_receive(self, channel: Channel, start: bool = False) -> None: ...  # after join, get; `start` in a new thread
     def take_races(self) -> list[Race]: ...              # after each phase of a test
     def end_test(self) -> None: ...                      # forgets every access
+    def on_fork(self) -> None: ...                       # in the child of a fork, only `close` follows
     def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 

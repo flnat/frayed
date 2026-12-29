@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from types import CodeType, FrameType
-from typing import Any
+from typing import Any, Never
 
 import pytest
 
@@ -1028,14 +1028,15 @@ def test_only_get_is_told_as_a_read_that_is_not_tracked() -> None:
     core = Listener()
     runtime.activate(core)
     try:
-        runtime.method([1], "pop", 1)()
-        runtime.method({1}, "update", 2)(())
-        runtime.method(deque([1]), "clear", 3)()
+        # As rewritten code calls them: on what stands in for the owner.
+        runtime.method([1], "pop", 1).pop()
+        runtime.method({1}, "update", 2).update(())
+        runtime.method(deque([1]), "clear", 3).clear()
         with pytest.raises(KeyError):
-            runtime.method({}, "pop", 4)("k")
-        runtime.method(UserDict(k=1), "get", 5)("k")
+            runtime.method({}, "pop", 4).pop("k")
+        runtime.method(UserDict(k=1), "get", 5).get("k")
         with pytest.raises(TypeError):
-            runtime.method({}, "get", 6)([])
+            runtime.method({}, "get", 6).get([])
     finally:
         runtime.deactivate()
     assert core.untracked == [5, 6]
@@ -1055,3 +1056,112 @@ def test_a_missing_ctypes_is_told_on_stderr(
         core.on_write(Noisy(list[int]()), "n", 2)
         core.close()
     assert ("without ctypes" in capsys.readouterr().err) is (ctypes == "missing")
+
+
+class Named:
+    """Like `Noisy`, but tells which one was freed."""
+
+    __slots__ = ("freed", "name")
+
+    def __init__(self, freed: list[str], name: str) -> None:
+        self.freed, self.name = freed, name
+
+    def __del__(self) -> None:
+        self.freed.append(self.name)
+
+
+@pytest.fixture
+def unfrozen() -> Iterator[None]:
+    """`on_fork` freezes the collector, which is meant for a child. Thaw it again."""
+    yield
+    gc.unfreeze()
+
+
+@pytest.mark.usefixtures("unfrozen")
+def test_in_the_child_of_a_fork_only_what_is_in_use_is_finalized() -> None:
+    core = PythonCore()
+    lock, freed, shared = core.new_channel(), list[str](), dict[str, int]()
+
+    def key(thing: object) -> Key:
+        return (runtime._by_value(thing),)  # as rewritten code makes it
+
+    with another_thread():
+        # Dropped, and kept with what a test left that had a lock held.
+        core.on_acquire(lock)
+        core.on_write(Named(freed, "left by a test"), "n", 2)
+        core.end_test()
+        core.on_release(lock)
+        # Dropped, and taken off the objects by a cleanup.
+        core.on_write(Named(freed, "cleaned up"), "n", 2)
+        for shard in core._shards:
+            shard.cleanup_size = 0
+            core._clean_up(shard)
+        # Dropped, as an owner, as an owner and as a key, and only as a key.
+        core.on_write(Named(freed, "owner"), "n", 2)
+        twice = Named(freed, "owner and key")
+        core.on_write(twice, "n", 2)
+        core.on_write(shared, key(twice), 2)
+        core.on_read(shared, key(Named(freed, "key")), 1)
+        del twice
+        owner, item = Named(freed, "owner in use"), Named(freed, "key in use")
+        core.on_write(owner, "n", 2)
+        core.on_write(shared, key(item), 2)
+    core.on_fork()
+    assert freed == []
+    del owner
+    assert freed == ["owner in use"]  # at once, as without frayed
+    del item  # a key stays: frayed doesn't look whether it is in use
+    core.close()
+    del core
+    gc.collect()
+    assert freed == ["owner in use"]
+
+
+class Listening:
+    """Refers back to itself through a dict, so that only a collection frees it."""
+
+    def __init__(self, freed: list[int]) -> None:
+        self.freed = freed
+        self.handlers: dict[str, object] = {"click": self}
+
+    def __del__(self) -> None:
+        self.freed.append(1)
+
+
+@pytest.mark.usefixtures("unfrozen")
+def test_no_collection_after_a_fork_reaches_a_cycle_that_was_there() -> None:
+    core = PythonCore()
+    freed = list[int]()
+    for _ in range(200):  # spread over the shards, so that some are let go of early
+        core.on_read(Listening(freed).handlers, ("click",), 1)
+    threshold = gc.get_threshold()
+    gc.set_threshold(1)  # so that collections run while the core is at work
+    try:
+        core.on_fork()
+        gc.collect()
+    finally:
+        gc.set_threshold(*threshold)
+    assert not freed
+
+
+class Held(dict[int, python._Strong]):
+    """A dict whose lock a thread holds that a child didn't inherit."""
+
+    def taken(self, *args: object) -> Never:
+        raise AssertionError("took the lock of the dict")
+
+    # What reads a whole dict under its lock
+    copy = values = items = __iter__ = taken
+
+
+@pytest.mark.usefixtures("unfrozen")
+def test_after_a_fork_no_dict_of_the_core_is_locked() -> None:
+    core = PythonCore()
+    freed = list[int]()
+    thing = Noisy(freed)
+    core.on_read(thing, "n", 1)
+    for shard in core._shards:
+        shard.strong = Held(shard.strong)
+    core.on_fork()
+    del thing
+    assert freed  # it was in use, so the core has let go of it

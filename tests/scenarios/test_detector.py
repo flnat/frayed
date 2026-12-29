@@ -572,6 +572,14 @@ class Computed:
     def depth(self):
         return 0
 
+class Shadowed(dict):
+    pass
+
+def shadowed():
+    made = Shadowed()
+    made.get = lambda key, default=None: 1
+    return made
+
 lock = threading.Lock()
 
 def attach(parent, child):
@@ -632,6 +640,12 @@ QUIET_UNTRACKED = {
     def work():
         app.look_up(settings, backup, "k")
         app.look_up(defaults, settings, "k")
+    """,
+    "a dict with a function of its own in place of a method": """
+    own, settings, backup = app.shadowed(), {"k": 0}, {}
+    def work():
+        app.look_up(settings, backup, "k")
+        app.look_up(own, settings, "k")
     """,
 }
 

@@ -82,7 +82,11 @@ class Core(Protocol):
     def on_read(
         self, owner: object, key: Key, site: int, call: Hashable | None = None
     ) -> None:
-        """Call after the real read, also if it found nothing.
+        """Report a read.
+
+        Of a variable, after it. Of an attribute or item, just before it, so that one
+        that isn't there counts as read too. Just after it in an augmented assignment,
+        and where code of the program can provide the value, as `__missing__` can.
 
         `call` tells this call of the program's code from others. A sequence starts
         only at a read of the call that ends it. A core that is given none finds that
@@ -90,9 +94,10 @@ class Core(Protocol):
         """
 
     def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
-        """Call if the line of `site` has read something that is not tracked.
+        """Call if the line of `site` reads something that is not tracked.
 
-        Such as a property. What the call read there before starts no sequence any more.
+        Such as a property. What the call read there before starts no sequence any
+        more. Like `on_read`, this can come before the read or after it.
         """
 
     def on_write(
@@ -126,6 +131,15 @@ class Core(Protocol):
 
     def end_test(self) -> None:
         """Forget every access, so that no race spans two tests."""
+
+    def on_fork(self) -> None:
+        """Call in the child of a fork, right after it. Only `close` may follow.
+
+        The parent runs the finalizers of what only the core keeps alive, also through
+        a reference cycle, so the child never may. The core lets go of what the child
+        still uses, as far as it can tell cheaply, so that the child finalizes that when
+        its own code drops it.
+        """
 
     def close(self) -> None:
         """The last call: free what only the core still refers to, if that is safe."""

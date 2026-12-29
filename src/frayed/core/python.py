@@ -32,8 +32,14 @@ closed. Freeing them sooner, even in a thread that holds no lock, can hang a cor
 program, because another thread may hold a lock and wait for this one. What a test drops
 while it leaves its thread holding a lock waits until that thread holds none, and is
 never freed if that does not happen.
+
+In the child of a fork the core frees none of them, because the parent does. It only
+lets go of those that the child still uses, right at the fork. The garbage collector
+leaves alone what exists by then, because one of them can be part of a cycle that is
+garbage.
 """
 
+import gc
 import os
 import sys
 import weakref
@@ -41,6 +47,7 @@ from _thread import _count, _local
 from collections import deque
 from collections.abc import Callable, Hashable, Iterator, Mapping
 from functools import partial
+from itertools import count
 from types import CellType, FrameType, ModuleType
 from typing import cast
 
@@ -53,6 +60,14 @@ from frayed.core.events import (
     SequenceKind,
     Starts,
 )
+
+# What the core calls while the program runs, as it was when frayed was imported. A
+# test can replace any of these, and its stand-in would then be called from here.
+_getframe = sys._getframe
+_refcount = sys.getrefcount
+_weak = weakref.ref
+_freeze = gc.freeze
+_referents = gc.get_referents
 
 # Neither is changed once shared, so taking a snapshot is just keeping a reference.
 type Clock = dict[object, int]
@@ -73,6 +88,10 @@ MAX_WAITING = 10_000
 _VALUES = frozenset({str, bytes, int, float, bool, type(None)})
 # Code in files below this is frayed's own.
 _PACKAGE = os.path.dirname(os.path.dirname(__file__)) + os.sep
+# Numbers the tests of all cores of this process: a lock or a queue can be used in a run
+# and in one inside it, and each of the two has to tell what the other one left there
+# from its own. Made in C, so that no two tests get the same.
+_numbers = count(1)
 
 
 class _Thread:
@@ -180,7 +199,7 @@ class _Channel:
         # The thread that holds this, while it is a lock.
         self.holder: object = None
         # The lock that this stands for. One that no longer exists is held by nobody.
-        self.lock = None if lock is None else weakref.ref(lock)
+        self.lock = None if lock is None else _weak(lock)
         # Who handed something over here last. For the channel of a start, that is who
         # started the thread.
         self.sender: Started = ()
@@ -285,8 +304,9 @@ class _Test:
     __slots__ = ("number", "races", "shards")
 
     def __init__(self, number: int) -> None:
-        # Goes up with every test. Clocks of another number count as empty: they
-        # could only order accesses that are forgotten by now.
+        # Each test of each core has its own, and a later one is higher. Clocks of
+        # another number count as empty: they could only order accesses that are
+        # forgotten by now, or that another core was told about.
         self.number = number
         self.shards = [_Shard() for _ in range(SHARDS)]
         # Its own, so that what is found once it has ended is not told to the next one.
@@ -323,7 +343,7 @@ class PythonCore:
         self._starts: dict[int, Starts] = {}
         # The sites that can start a check-then-act sequence.
         self._checks: set[int] = set()
-        self._test = _Test(0)
+        self._test = _Test(next(_numbers))
         self._local = _local()
         # The threads that are alive, by their id.
         self._threads: dict[object, weakref.ref[_Thread]] = {}
@@ -337,6 +357,8 @@ class PythonCore:
         # may need.
         self._postponed: deque[object] = deque()
         self._postponed_old: deque[dict[int, _Owner]] = deque()
+        # Whether this is the child of a fork.
+        self._forked = False
 
     def register(self, sequences: Mapping[int, Starts]) -> None:
         for end, starts in sequences.items():
@@ -361,7 +383,7 @@ class PythonCore:
         try:
             thread.busy = True
             if call is None:
-                call = _call(sys._getframe(1))
+                call = _call(_getframe(1))
             self._read(test, thread, owner, key, site, call)
             if self._dead:
                 self._tidy()
@@ -371,7 +393,7 @@ class PythonCore:
     def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
         thread = self._thread(self._test)
         if call is None:
-            call = _call(sys._getframe(1))
+            call = _call(_getframe(1))
         # One operation, on what only this thread uses, so it needs no `busy`.
         thread.latest.pop((call, site), None)
 
@@ -390,7 +412,7 @@ class PythonCore:
         try:
             thread.busy = True
             if call is None and site in self._starts:
-                call = _call(sys._getframe(1))
+                call = _call(_getframe(1))
             sequence = self._sequence(thread, owner, key, site, call)
             if sequence is not None:
                 sequence.same = effect is Effect.SAME
@@ -483,7 +505,7 @@ class PythonCore:
     def end_test(self) -> None:
         old = self._test
         # One store: a thread sees the old test or the new one, never parts of both.
-        self._test = new = _Test(old.number + 1)
+        self._test = new = _Test(next(_numbers))
         # Found, not yet taken. What an event of the ended test finds later is not told.
         while old.races:
             new.races.append(old.races.popleft())
@@ -522,7 +544,32 @@ class PythonCore:
         finally:
             thread.busy = False
 
+    def on_fork(self) -> None:
+        self._forked = True
+        # An object that is let go of below can be referred to by garbage alone, which
+        # the parent finalizes: a dict in which an object keeps its own methods, for
+        # one. So what exists now is not collected here. Frozen first, because a
+        # collection can run at any point from here on.
+        _freeze()
+        # What this test is using is let go of. A key that keeps an object alive, and
+        # what an earlier test left, stay: to tell those apart takes going through all
+        # that the core holds, which after a long test costs each child seconds.
+        # The dicts are read as the collector reads them, without their locks. To copy
+        # or loop over one takes its lock, and a thread that the child didn't inherit
+        # may have been handed that: the child would wait for good.
+        for each in _referents(*[shard.strong for shard in self._test.shards]):
+            # One reference is in `each`, one is the argument of `getrefcount`.
+            if type(each) is _Strong and _refcount(each.target) > 2:
+                each.target = None
+
     def close(self) -> None:
+        if self._forked:
+            # Shutting Python down would free what is still held here. Finalizers that
+            # the parent runs would run again then, or wait for a lock that a thread
+            # held that the child didn't inherit. Not done at the fork, where the import
+            # that this needs can wait for one too.
+            _never_free(self)
+            return
         thread = self._thread(self._test)
         thread.test_began = 0  # any lock that is still held counts now
         self.end_test()
@@ -538,7 +585,7 @@ class PythonCore:
             new = _Thread(test.number, self._threads, self._waiting)
             # A finalizer can run just before this and make one first.
             thread = cast(_Thread, self._local.__dict__.setdefault("thread", new))
-            self._threads[thread.id] = weakref.ref(thread)
+            self._threads[thread.id] = _weak(thread)
         elif thread.generation != test.number and not thread.busy:
             self._start_over(thread, test.number)
         return thread
@@ -637,7 +684,7 @@ class PythonCore:
         None if it would have to keep `owner` alive, but too much waits to be freed.
         """
         try:
-            return weakref.ref(owner)
+            return _weak(owner)
         except TypeError:
             return self._keep_alive(test.shard(id(owner)), owner)
 
@@ -659,7 +706,7 @@ class PythonCore:
             # One reference is in `strong`, one is the argument of `getrefcount`. If the
             # count is off because other threads are using the object, the worst
             # outcome is that some accesses are forgotten.
-            if sys.getrefcount(strong.target) <= 2:
+            if _refcount(strong.target) <= 2:
                 self._waiting.append(strong.target)
                 self._drop(shard.owners, address)
                 shard.strong.pop(address, None)
@@ -674,7 +721,7 @@ class PythonCore:
             # Takes the entry out when the object dies, before its address can be used
             # again. Made of C functions only, so that nothing can interrupt it.
             popped = map(owners.pop, (address,), (None,), strict=True)
-            get = weakref.ref(owner, partial(next, map(self._dead.append, popped)))
+            get = _weak(owner, partial(next, map(self._dead.append, popped)))
         except TypeError:
             get = self._keep_alive(shard, owner)
             if get is None:
