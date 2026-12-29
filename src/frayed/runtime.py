@@ -365,8 +365,6 @@ def attribute(owner: Any, name: str, read: int, write: int, kept: int = -1) -> A
                 return _Attribute((owner, read, write, kept, []))
         except Exception:
             record_fault()
-        # The read of an augmented assignment is now left to the program.
-        _untracked_read(read)
     return owner
 
 
@@ -442,7 +440,7 @@ def _item_read(owner: object, key: object, site: int, method: str) -> None:
 
 def _untracked_read(site: int) -> None:
     core = _core
-    if core is not None and site >= 0:
+    if core is not None:
         try:
             core.on_untracked_read(site)
         except Exception:
@@ -537,8 +535,6 @@ def item(owner: Any, method: str, read: int, write: int, kept: int = -1) -> Any:
                 return _Items((owner, read, write, kept, []))
         except Exception:
             record_fault()
-        # The read of an augmented assignment is now left to the program.
-        _untracked_read(read)
     return owner
 
 
