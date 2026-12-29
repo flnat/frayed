@@ -492,6 +492,29 @@ def test_xdist_workers_say_which_modules_ran_without_frayed(
     result.stdout.fnmatch_lines(["Not analysed, loaded by another loader: other"])
 
 
+def test_xdist_workers_say_that_not_everything_was_tracked(
+    pytester: pytest.Pytester, run: Run
+) -> None:
+    app = """
+    class Thing:
+        pass
+
+    def handle(i):
+        info = {"thing": Thing()}
+        if "n" not in info:
+            info["n"] = i
+    """
+    test = """
+    def test_drop():
+        for i in range(1_000):
+            app.handle(i)
+    """
+    run(app, test)
+    result = pytester.runpytest_subprocess("--frayed", "-n", "2")
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["Some dicts, lists and the like were not tracked*"])
+
+
 def test_module_can_also_be_run_as_a_script(run: Run) -> None:
     app = RACY + "\nc = Counter()\nc.hit()\nc.n += 1\nresult = c.n\n"
     test = """

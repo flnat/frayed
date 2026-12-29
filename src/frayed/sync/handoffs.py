@@ -238,6 +238,11 @@ def _install_semaphores(patches: Patches) -> None:
         finally:
             # The permits go back also if a signal handler raised in frayed's event.
             release(self, n)
+        if live[0]:
+            try:
+                runtime.given_back()
+            except RecursionError:
+                pass  # what waits goes at a later one
 
     @wraps(bounded_release)
     def tracked_bounded_release(self: Any, n: int = 1) -> None:
@@ -249,6 +254,11 @@ def _install_semaphores(patches: Patches) -> None:
                 send(self._cond, SEMAPHORE)
         finally:
             bounded_release(self, n)
+        if live[0]:
+            try:
+                runtime.given_back()
+            except RecursionError:
+                pass
 
     _skip_internal(patches, semaphore, lambda self: self._cond, SEMAPHORE)
     patches.set(semaphore, "acquire", tracked_acquire)

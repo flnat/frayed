@@ -208,6 +208,7 @@ def _install_submission(patches: Patches) -> None:
     """`ThreadPoolExecutor` and `InterpreterPoolExecutor` wrap every task in one."""
     work_item: Any = thread._WorkItem
     init, run = work_item.__init__, work_item.run
+    live = patches.live
 
     @wraps(init)
     def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
@@ -217,6 +218,8 @@ def _install_submission(patches: Patches) -> None:
     @wraps(run)
     def tracked_run(self: Any, *args: Any, **kwargs: Any) -> None:
         receive(self.future._condition, SUBMITTED)
+        if live[0]:
+            runtime.given_back()  # done with the task before
         try:
             run(self, *args, **kwargs)
         finally:

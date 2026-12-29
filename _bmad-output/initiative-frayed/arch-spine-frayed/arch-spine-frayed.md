@@ -4,7 +4,7 @@ template: arch-spine
 version: 1.0.0
 status: final
 created: "2026-12-27"
-updated: "2026-12-28"
+updated: "2026-12-29"
 sources:
   - docs/brief.md
   - _bmad-output/initiative-frayed/initiative-frayed.md
@@ -31,6 +31,8 @@ flowchart LR
   RT --> C[core]
   S --> C
   RP --> C
+  S --> G[collector]
+  C --> G
 ```
 
 | Module | Owns | Must not know about |
@@ -39,6 +41,7 @@ flowchart LR
 | `frayed.rewrite` | import hook, `ast` changes, finding sequences | threads |
 | `frayed.runtime` | helpers that rewritten code calls; working out which object an access touches | pytest |
 | `frayed.sync` | patches for `threading`, `queue` and `concurrent.futures` | rewriting |
+| `frayed.collector` | the garbage collector's threshold, and which tracked locks are taken (AD-14) | clocks, events, pytest |
 | `frayed.core` | clocks, access history, the verdict | `ast`, pytest, which class sent an event |
 | `frayed.report` | text, de-duplication, ignore rules | clocks |
 
@@ -114,7 +117,7 @@ flowchart LR
 
 - **Left out (INV-4):** thread-local objects, properties, and classes with their own `__setattr__`. Their data can belong to a different object in every thread. What is read through `super()`, which stores nothing. Other values that code provides, as `__getattr__` and `cached_property` do, are tracked like stored ones.
 
-- **Lifetime:** use a weak reference where the type allows one. `dict` and `list` do not, so keep a strong reference and drop it only when the test ends, because dropping it can run user code (AD-11). Above a limit no more are kept, and accesses to further ones go unrecorded. While no other thread is running, writes are compared but not recorded, because every later thread starts after them. Access history is cleared after each test. Clocks from before that point then count as empty, because they could only order forgotten accesses.
+- **Lifetime:** use a weak reference where the type allows one. `dict` and `list` do not, so keep a strong reference. The thread that first used the object keeps it and looks at it again while the test runs. Once only frayed refers to it, plain data is dropped at once, because that runs no user code: built-in containers that hold nothing but built-in values, classes, members of an enum and more such containers, as far as the first 32 values show, and nothing that something else refers to and can change. A set or frozenset with a weak reference isn't plain, nor is a member of an enum with its own `_missing_`. Anything else waits for the end of its test (AD-11): its finalizer can need something that the program is using at that moment and that frayed can't see, such as a queue that serves as a pool or the set that a loop goes over. Above 500 such objects or about 256 MB of them in one test, or 10,000 things that wait for the end of a test, no more are kept until the test ends, and none for a thread that still keeps as much of ended tests (AD-11): accesses to further ones go unrecorded, and the summary says so. The size of a dict or list is estimated from the values that are looked at. While no other thread is running, writes are compared but not recorded, because every later thread starts after them. Access history is cleared after each test. Clocks from before that point then count as empty, because they could only order forgotten accesses.
 
 ### AD-10 — One event interface, two cores
 
@@ -126,7 +129,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04
 - **Prevents:** deadlocks and endless recursion inside the detector.
-- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, or by rebinding one attribute, and an access is recorded before it is compared. An object that only frayed still refers to is freed when a test ends or the session stops, and nowhere else. What a test drops while it leaves its thread holding a lock waits until that thread holds none, and is never freed if that does not happen. A lock that no longer exists holds nothing back. Above a limit no more are kept. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
+- **Rule:** The core takes no lock of its own, because a signal handler, a finalizer or a garbage collection can run at any point of it. Clocks belong to one thread. What threads share is changed by single operations that CPython documents as safe without the GIL, which the module names, or by rebinding one attribute, and an access is recorded before it is compared. During a test, the core drops only plain data (AD-9), which runs no code of the program, so it can do that anywhere. Anything else that only frayed still refers to is dropped at the end of its test, while no tracked lock is taken: with the GIL by the thread that ends the test, without it by the thread that kept it, if it ends the test or has ended, and else at its next `on_given_back`: after it gave back a permit or an item, before it takes its next item, or as it starts a task. Not at other events, and not as it releases a lock, after which it may hold what it took under it. Old objects go while the thread holds no lock and none is taken that was taken since the last test ended. A test begins with `begin_test`: what the thread that runs it holds by then, such as the lock of a plugin that has its own around each test, counts as taken before the test, and what another thread holds then does not. The end of a test drops nothing of that while a lock that was taken during it still is, and what then waits is never freed if that lock is never let go of. A lock that no longer exists holds nothing back. Without the GIL, no other thread looks at a kept object while tests run; only the end of the session drops what other threads kept, if no lock is taken then. The reference that a look holds for a moment can be the last one, and free-threaded CPython then hands what the object refers to back to the thread that made it, which finalizes it at any point, also under a lock. In the child of a fork the core frees nothing that only frayed refers to, because the parent finalizes that, and lets go of what the child still uses, so that the child finalizes what it drops itself. It takes these from what the threads keep and not from the tables that all threads write to: a thread that the child didn't inherit can have held the lock of a table at the fork. The core never calls `__eq__`, `__hash__`, `__repr__` or anything else a user can define, also not of a metaclass: it compares classes by their addresses. Accesses raised while a thread is already inside frayed are ignored. Acquisitions, releases and hand-offs raised there still count.
 
 ### AD-12 — Races fail tests
 
@@ -139,6 +142,14 @@ flowchart LR
 - **Binds:** E05
 - **Prevents:** weakening AD-1 to fit NumPy.
 - **Rule:** For types named in a rule file, any two unordered accesses are reported when at least one writes; no sequence is needed. Rule files are data only (TOML) and say which arguments a call reads and writes.
+
+### AD-14 — No collection starts under a program's lock, within a limit
+
+- **Binds:** E01, E03, E04
+- **Prevents:** a program that never hangs hanging under frayed (INV-1), because a collection that frayed's own allocations start runs a finalizer that takes a lock which the thread holds already.
+- **Rule:** From the first tracked lock that a test takes, except the one that a plain `queue.Queue` takes for its own calls, under which frayed takes no memory, `frayed.collector` raises the collector's first threshold to one and a half times a *valve*: ten times the program's first threshold, and without the GIL at least an eighth of the memory blocks that the last collection left in use. It restores the threshold as a test ends with no tracked lock taken. A thread that releases its last tracked lock collects by hand once more than the valve has piled up: without the GIL a full collection, with it one of the young objects, and a full one after allocations of a quarter of the memory blocks. The program reads and sets its own thresholds. frayed never enables or disables the collector, and a forked child gets the program's threshold back. When the program takes the lock of a plain queue itself, frayed records under it, so a collection that is nearly due is put off until the lock is released. A finalizer that runs inside frayed's code and has waited 5 s for a tracked lock is named.
+- **Why:** this keeps collections out of all the places where frayed takes memory, also for finalizers that frayed never rewrites: those of libraries, callbacks of weak references and `weakref.finalize`. Putting single finalizers off, or running them on another thread, changed their order or missed some ([design](../tickets/epic-find-sequences/tickets/design-finalizer-locks.md)). With the collector switched off, garbage would pile up without end while a lock is used as a signal. The threshold is set once per test and not once per lock, because free-threaded CPython stops all threads to change it.
+- **Left open:** a collection that does start under a lock once very much has piled up, and, on free-threaded 3.15, a finalizer that another thread's last reference hands to the thread that made the object.
 
 ## Consistency conventions
 
@@ -171,7 +182,7 @@ frayed's only runtime dependency is pytest. E01 to E03 ship as pure Python. The 
 pyproject.toml
 docs/site/        # the published documentation
 src/frayed/
-  plugin.py  session.py  report.py  runtime.py
+  plugin.py  session.py  report.py  runtime.py  collector.py
   rewrite/        # import hook, transformer, sequence finder
   sync/           # one file per patched module
   core/           # events.py (the interface), python.py
@@ -210,13 +221,16 @@ class Core(Protocol):
     def on_pass(self, channel: Channel, prepared: Prepared) -> None: ...  # the rest of it
     def on_exit(self, channel: Channel) -> None: ...     # as a thread ends, for join
     def on_receive(self, channel: Channel, start: bool = False) -> None: ...  # after join, get; `start` in a new thread
+    def on_given_back(self) -> None: ...                 # where a thread is likely to hold nothing that others wait for (AD-11)
     def take_races(self) -> list[Race]: ...              # after each phase of a test
+    def reached_a_limit(self) -> bool: ...               # whether some accesses went unrecorded (AD-9)
+    def begin_test(self) -> None: ...                    # as a test begins, in its thread: what that holds now, the test doesn't leave taken (AD-9)
     def end_test(self) -> None: ...                      # forgets every access
     def on_fork(self) -> None: ...                       # in the child of a fork, only `close` follows
     def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 
-This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The end of a thread is `on_exit`, because the finalizers of its thread-local data run after its last event: what it hands over covers them, and the core keeps the thread's state until they have run. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. A channel made with `orders=False` stands for a lock that only keeps others out (AD-8). A hand-off can come in two parts, `on_prepare` and `on_pass`, for a `put` that only hands over once the item is in: a garbage collection that started then, under the queue's lock, could run a finalizer that needs that lock. So `on_pass` takes no memory that could start one, unless the thread has received something since `on_prepare`. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets, removes, or stores the very object that it read (`SAME`), and the key `ALL_ITEMS` stands for a whole container.
+This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. `on_given_back` orders nothing. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The end of a thread is `on_exit`, because the finalizers of its thread-local data run after its last event: what it hands over covers them, and the core keeps the thread's state until they have run. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. A channel made with `orders=False` stands for a lock that only keeps others out (AD-8). A hand-off can come in two parts, `on_prepare` and `on_pass`, for a `put` that only hands over once the item is in: a garbage collection that started then, under the queue's lock, could run a finalizer that needs that lock. So `on_pass` takes no memory that could start one, unless the thread has received something since `on_prepare`. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets, removes, or stores the very object that it read (`SAME`), and the key `ALL_ITEMS` stands for a whole container.
 
 ## Capability map
 

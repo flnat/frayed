@@ -41,6 +41,11 @@ HELD_ONLY_BY_THREADING = (
     threading.Semaphore.__init__.__code__,
 )
 
+# `threading` makes a lock in the child of a fork and takes it, before frayed is told of
+# the fork. frayed must stay out: a thread that the child didn't inherit can have held a
+# lock of one of the tables that frayed would write to.
+_AFTER_FORK: Final = getattr(threading, "_after_fork").__code__  # noqa: B009
+
 # Here a thread pool calls a task. What that makes is the user's, also if the task is a
 # class of the standard library, as in `pool.submit(threading.Event)`.
 _CALLS_A_TASK = thread.WorkerContext.run.__code__
@@ -52,6 +57,11 @@ _CALLS_FOR_THE_PROGRAM = ("_execute_mock_call", "__enter__")
 
 _FUTURE = _base.Future.__init__.__code__
 _HANDOFFS = f"{__name__}.handoffs"
+
+
+def made_in_a_forked_child(frame: FrameType | None) -> bool:
+    """Whether `threading.RLock`, which runs in `frame`, is called by `_after_fork`."""
+    return frame is not None and getattr(frame.f_back, "f_code", None) is _AFTER_FORK
 
 
 def made_for_a_future(frame: FrameType | None) -> bool:
@@ -255,6 +265,9 @@ class Patches:
         self._undo.append(lambda: setattr(owner, name, original))
         setattr(owner, name, value)
 
+    def on_undo(self, action: Callable[[], None]) -> None:
+        self._undo.append(action)
+
     def undo(self) -> None:
         self.live[0] = False
         while self._undo:
@@ -262,11 +275,13 @@ class Patches:
 
 
 def install() -> Patches:
+    from frayed import collector
     from frayed.sync import futures, handoffs, locks, queues, threads
 
     patches = Patches()
     try:
-        for module in (locks, threads, queues, handoffs, futures):
+        # The collector first, so that it is put back last.
+        for module in (collector, locks, threads, queues, handoffs, futures):
             module.install(patches)
     except BaseException:
         patches.undo()

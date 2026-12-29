@@ -151,8 +151,28 @@ class Core(Protocol):
         over from the thread that started it. No other event tells who started a thread.
         """
 
+    def on_given_back(self) -> None:
+        """Call where a thread is likely to hold nothing that others wait for: after it
+        gave back a permit or an item, before it takes its next item, and as it starts
+        its next task. Not as it releases a lock, under which it may just have taken
+        something.
+
+        A core can finalize objects of the program here that it has kept alive for too
+        long. A thread that is never here keeps them, and a core can then stop keeping
+        objects for it.
+        """
+
     def take_races(self) -> list[Race]:
         """Return the races found since the last call."""
+
+    def reached_a_limit(self) -> bool:
+        """Whether some accesses were not recorded, to keep what is held bounded."""
+
+    def begin_test(self) -> None:
+        """Call as a test begins, in the thread that runs it. A lock that this thread
+        holds by now, such as that of a plugin that has its own around each test, is not
+        one that the test leaves taken.
+        """
 
     def end_test(self) -> None:
         """Forget every access, so that no race spans two tests."""
