@@ -1,0 +1,124 @@
+# fetched: 2026-12-28T14:20:33Z
+# query: "free-threaded" is:pr is:merged is:public language:python created:2008-01-01T00:00:00Z..2026-12-28T14:00:00Z <repo: for each>
+# repositories: 3092, the ranked ones that GitHub calls Python
+# results: 4221; below, newest first, those whose title matches
+# name	created	merged	merge commit	title
+pytorch/tensordict#3978	2026-12-22T02:20:27Z	2026-12-22T03:47:44Z	97137eca5c5f7117c82537c44da3a4a8d5f9575c	[BugFix] Locking and unlocking roots that share a sub-tensordict, and sharing non-tensor data, no longer race between threads
+pytorch/tensordict#3962	2026-12-21T11:16:55Z	2026-12-21T12:31:11Z	d326b91a938b6643e6e6134562104c8c845e46e0	[Doc] Document thread safety and free-threaded Python
+pytorch/tensordict#3957	2026-12-20T22:53:48Z	2026-12-21T00:35:33Z	c0061b4d2d8a2f010b8f9d3cc52b427f3655863a	[BugFix] Keep concurrent tensorclass registrations in the class registry
+gaogaotiantian/viztracer#768	2026-12-19T21:07:38Z	2026-12-20T06:54:46Z	6cfd12acea87ce3405d6b9359d18abfd750a52e8	Make Tracer.dump() stream trace events to a file object
+holoviz/panel#9366	2026-12-17T15:20:50Z	2026-12-17T18:04:03Z	2e4b9e6958e9b7d9fb97c84f5156baba8ff4e5cd	fix: Close remaining races in overlapping document holds
+mailjet/mailjet-apiv3-python#206	2026-12-16T22:17:19Z	2026-12-21T05:08:00Z	c80e6b7bfdad8209b6e93ab2313c9989ad813a3b	fix(concurrency): harden 3.14t lock-outside-import and AsyncClient close guard (1/6)
+holoviz/panel#9349	2026-12-16T19:45:59Z	2026-12-17T10:11:41Z	5bf1bd145016c475771e30f4a9251b9e3393a84a	fix: Keep shared components in sync across concurrent renders
+holoviz/panel#9347	2026-12-16T19:45:37Z	2026-12-17T14:22:23Z	c37f26a1a79e40f8eb751e8e7b174d1ba71ec843	fix: Coordinate overlapping document holds and concurrent session requests
+urwid/urwid#1892	2026-12-15T08:59:22Z	2026-12-15T09:07:02Z	d7b087e85fbb8367b63632dc4cdb2a688b8c8896	Tests: races between widget trees on different threads
+urwid/urwid#1891	2026-12-15T08:20:10Z	2026-12-15T08:29:42Z	695d287d0994afc406a6c0c3657a38099e9e89e6	Thread safety: set_encoding, running loop lookup, Terminal close, caches
+gaogaotiantian/viztracer#766	2026-12-14T07:20:40Z	2026-12-21T07:10:10Z	0298316e26e50a91ef04b30bfcaf8e0317f02a42	Wait for the tracer's writers before stopping or reading it
+gaogaotiantian/viztracer#757	2026-12-08T20:27:42Z	2026-12-09T04:58:48Z	98161ce87ae2848b203082b7cb0b21bb36e30c5f	Reset snaptrace_mutex in the fork child
+scipy/scipy#26987	2026-12-04T07:35:31Z	2026-12-13T20:21:45Z	428cbda80fe99ad5b97f66985b2695614eba7426	BUG: fft: avoid race conditions
+cupy/cupy#10530	2026-12-03T22:04:53Z	2026-12-07T15:27:51Z	24dde0387273acfe6cf9dd47120b34e5af5ce142	Use cuda::constant_iterator in cupyx.jit and work around SciPy 1.18 Windows duccfft race in CI
+chardet/chardet#468	2026-12-03T21:57:34Z	2026-12-03T22:17:51Z	340d0c88c8f99fba3ed3fba18a8edeb1d7291198	Skip the fast-path ratio test under a Python tracer
+numpy/numpy#33563	2026-12-02T22:03:19Z	2026-12-02T22:56:15Z	bb02d596f4f42dd8ee08894694f1ee2a68bb549e	TST/BUG: fix lost-update race in test_arg_locking that can hang under free-threading (#33551)
+snowflakedb/snowpark-python#4598	2026-12-02T19:22:44Z	2026-12-15T21:25:24Z	bd2217228e7c4ee182d1adab40a7f179f0958ca2	SNOW-4672708: Preserve SQL bytes and inline ownership during trace cleanup
+jax-ml/jax#43099	2026-12-02T16:29:33Z	2026-12-02T22:14:57Z	79f3e72011d29737d49bc56f79d3869b4a91b8d4	Fix free-threaded Python race in WeakKeyWeakValueCache.
+numpy/numpy#33551	2026-12-02T01:26:32Z	2026-12-02T21:33:42Z	744cbe9133741f740da7a548d1ef6f873c4b0fcf	TST/BUG: fix lost-update race in test_arg_locking that can hang under free-threading
+numpy/numpy#33550	2026-12-01T23:47:27Z	2026-12-02T01:21:24Z	f16d3e9e7e52883905f3ac02307c7e4ecbfa0e3a	TST/BUG: mark `test_legacy_user_dtype_unchanged` as thread-unsafe (#33548)
+numpy/numpy#33548	2026-12-01T22:44:09Z	2026-12-01T23:42:35Z	46778ff2eaa41c6a56042129e4f298fde7b0ee94	TST/BUG: mark `test_legacy_user_dtype_unchanged` as thread-unsafe
+python/mypy#22565	2026-11-26T17:59:45Z	2026-12-02T18:30:38Z	45f1659865e2cde913071f3922fcb104ce787ebe	[mypyc] Stop list loops on free-threaded builds if the list shrinks concurrently
+pydantic/pydantic-ai#14658	2026-11-26T10:31:38Z	2026-11-26T14:33:03Z	9f2f69a0b571f5e4e40df4c7349b7e483d7ba0ae	Document thread-safety requirements for sync tools
+psycopg/psycopg#1513	2026-11-25T02:05:07Z	2026-12-05T00:11:18Z	5e2299941d7d7d586d4012499827dbcfa88968f4	Fix race condition updating the pool stats
+msgspec/msgspec#1359	2026-11-22T14:10:55Z	2026-11-24T23:40:18Z	7e86a745bdf05b97dceb4919d96318409dcfc867	Fix a race when threads first use the same schema
+chdb-io/chdb#808	2026-11-19T13:56:45Z	2026-12-10T02:17:33Z	fd3c219f733d27eb78f17a48590f999c87ed1b69	Pool in-memory connections and make Python and DataStore execution thread-safe
+scipy/scipy#26721	2026-11-16T03:19:10Z	2026-11-25T19:32:08Z	4709c22d6bac9e9e06c945b2290739a58f6f6c01	BUG: io: update vendored task-thread-pool to 1.0.10 to fix data races
+python/mypy#22486	2026-11-14T22:34:36Z	2026-11-19T15:12:45Z	c71c85bcc8084d1fcc526aad2019c2597f31cab1	[mypyc] Fix race in the __weakref__ getter on free-threaded builds
+python/mypy#22476	2026-11-14T12:30:09Z	2026-11-16T16:30:27Z	3e61c1a1fd633cb738c1c1a81b29680f5af33af1	[mypyc] Cache code objects used for traceback entries
+PyYoshi/cChardet#182	2026-11-13T17:22:07Z	2026-11-13T17:35:42Z	ef85862e7240a5c177d023597c88f32a9e5b3b6c	fix: UniversalDetector crashes with concurrent calls and after a weighted reset
+coveragepy/coveragepy#2386	2026-11-10T14:27:53Z	2026-11-29T17:37:17Z	8d9c7c46c84abe0fb11768d3297d541697fd477c	fix: a failed call in the C tracer records nothing #2385
+coveragepy/coveragepy#2382	2026-11-09T19:46:25Z	2026-11-22T00:18:39Z	f7fdc1812b1dedde44b7245d7628b61a3afcb56d	fix: snapshot file_tracers before iterating it in flush_data
+coveragepy/coveragepy#2371	2026-11-09T10:52:01Z	2026-11-10T11:50:09Z	7d382b360465fa860929c3fa53200560a5a0b5d5	perf: intern "f_trace" once in the C tracer
+scikit-learn/scikit-learn#35314	2026-11-04T20:51:21Z	2026-11-19T04:02:33Z	2fb90462edc857fd88fe91e3743924842dd36635	MNT Add CI job that tests for thread-safety bugs by enabling threaded parallelism by default
+gordon-code/cuid2#73	2026-10-30T16:40:23Z	2026-10-30T19:11:50Z	7b26e8de3994c60e8d5e3d49991d0b6d9f90fe2d	fix(generator): makes generator state fork- and thread-safe
+joblib/threadpoolctl#285	2026-10-29T16:21:59Z	2026-10-30T08:26:17Z	3c2b4d11fcf5b2e6b96c0a1dc634e1fdbd6b99f7	FIX get_cached_controller() must not return None under concurrent reset
+jpype-project/jpype#1508	2026-10-26T07:33:02Z	2026-10-29T11:13:01Z	92d4dad5ba7cb52281a0355cfa1fc19f29d740ee	Fix class hints initialization race on free-threaded Python
+scipy/scipy#26491	2026-10-24T18:55:48Z	2026-10-25T07:04:02Z	718b69b177ab76f9ba6459a468b2be889ddb2510	BUG: io.matlab: make savemat thread-safe
+notatallshaw/nab#1413	2026-10-22T14:15:21Z	2026-10-24T22:13:24Z	07b480abb318d2b0a2fe49efeae7d40c8c2fa063	Keep wheel metadata URLs valid during concurrent release
+gorakhargosh/watchdog#1321	2026-10-19T13:27:23Z	2026-10-19T18:17:22Z	93aa394333611ae84dea9f0d11b1a549229b9818	test(windows): fix race conditions in emitter tests
+numpy/numpy#33019	2026-10-13T20:46:43Z	2026-10-15T14:02:24Z	8bc1008e18a758697f704f87a8056cddc99b02e7	BUG: Fix a legacy user defined dtype pickle race when copy=True is requested
+tox-dev/filelock#809	2026-10-08T05:59:04Z	2026-10-08T14:22:07Z	cf092c7992d8348932835b563a3fcaf35cb88b5f	🧪 test: drop timing races from two runner-load flakes
+tkem/cachetools#434	2026-10-06T20:16:39Z	2026-10-07T19:34:55Z	f84cd55001687e77d35be273770be74c38ba2e9f	Test winning cached results under concurrent misses
+python/mypy#22120	2026-10-06T11:12:21Z	2026-10-06T12:11:31Z	e576c204a29a5a5567d5374aae93f61762c691b2	Work around concurrent import bug on free-threaded Python
+scylladb/python-driver#1087	2026-10-04T18:39:55Z	2026-11-04T14:07:39Z	29b0984663da41ce2f4e786319c496856a010654	tablets: fix get_tablet_for_key race with concurrent tablet updates
+bloomberg/memray#1033	2026-10-02T03:01:53Z	2026-10-03T21:08:24Z	5609dfebecd14fcbbf43376a9ca463f2bdced2b7	Fix a thread safety issue in writing frozen stacks
+scipy/scipy#26316	2026-09-30T17:18:00Z	2026-10-16T18:45:20Z	998d4a7650609829b0348afccdf2e7106bb18aed	TST: stats, special: make slow tests thread-safe under pytest-run-parallel
+ClickHouse/clickhouse-connect#1078	2026-09-30T05:27:08Z	2026-09-30T05:37:33Z	122edfecbe003ff5d151fa83ebb2a8f3c2688a97	Fix free-threaded insert concurrency test timeouts
+OpenHands/software-agent-sdk#5362	2026-09-29T02:53:31Z	2026-10-03T19:26:29Z	8ac973c9ac7e71b4589e480f5f62fea723530334	fix(server): dedupe concurrent conversation creates and forks
+urwid/urwid#1338	2026-09-23T09:17:48Z	2026-09-23T09:22:29Z	5c08da1be88da553b29f054d309a88714556c529	Make Text's line translation cache safe for concurrent readers
+python/mypy#22027	2026-09-23T08:45:27Z	2026-09-23T11:53:19Z	43ca27da11044c9e53a5c1f077644c0e45d9ee24	[mypyc] Fix missing module during concurrent circular import
+tox-dev/filelock#745	2026-09-23T00:13:59Z	2026-09-23T14:23:56Z	fe0e99d00f3a98f1df1e7b0d5fa9c4ce79023803	🐛 fix(api): serialize concurrent transitions on shared locks
+Blosc/python-blosc2#713	2026-09-21T20:05:41Z	2026-09-24T15:13:43Z	bf8ae3c57f06700b8e664df3534bf0990ab5f7ee	Fix two NDArray thread-safety bugs blocking free-threaded support (#555)
+astropy/astropy#20425	2026-09-17T13:41:30Z	2026-09-17T20:42:29Z	44da8ea4890877df41ab12dbc36eadc6b5fbf679	Fix a race condition in ``WCS.__deepcopy__``
+jannikmi/timezonefinder#681	2026-09-14T09:41:03Z	2026-09-15T19:57:42Z	2bfe4e4aab9d01cf4d09ec9a547748741339a843	FT-4: make the thread-safety documentation say one thing
+Kludex/uvicorn#3134	2026-09-12T16:34:27Z	2026-09-24T19:58:35Z	cd7ef6d31c1a09a3653f326cda7813d35ffd6082	Remove races from supervisor tests
+jax-ml/jax#40547	2026-09-08T20:21:05Z	2026-09-08T21:21:18Z	82862a0e76a07a6a8a7ead34a02f62601d6459f1	[jax] Fix data race in GSPMDSharding::Hash() under free-threaded Python.
+confluentinc/confluent-kafka-python#2350	2026-09-07T09:35:00Z	2026-09-18T09:29:03Z	aa81db7d5a2389e7f15b3ebd6193046548ea2c67	[NOGIL] Make Message class methods thread safe
+jax-ml/jax#40478	2026-09-04T22:06:44Z	2026-09-04T22:37:12Z	9e2186dc15c2db3a332db97634ea5b2b7b6fdd07	Fix a data race in jaxlib.config.
+beartype/plum#316	2026-09-04T19:53:52Z	2026-09-14T18:33:37Z	09cded65bd7cb28d98f8ec03d37ea7c3657ad2a7	fix(function): do not cache a resolution a concurrent clear invalidated
+jax-ml/jax#40468	2026-09-04T16:44:26Z	2026-09-04T17:35:14Z	e5d9421e116abf76de6229cae19da21ededc5b76	Make PyArray thread-safe.
+zopefoundation/zope.interface#382	2026-09-04T04:36:34Z	2026-09-23T06:57:19Z	05f0f4783496e545d164f1691a4f824dc08c6688	Fix free-threaded data race in the C LookupBase cache (#380)
+confluentinc/confluent-kafka-python#2334	2026-08-27T07:02:10Z	2026-09-02T12:19:46Z	d56425300ae0dff0d20129836d661afe1b7a66a3	[NOGIL] Fix borrowed-reference/stale-count races
+tableau/server-client-python#1871	2026-08-24T14:52:33Z	2026-09-09T05:43:22Z	fa69a606a4b956ac582c4ee3e261dd7060a33cae	Make Server thread-safe with per-thread sessions
+scylladb/python-driver#981	2026-08-15T05:08:44Z	2026-10-05T14:56:12Z	e554c9748656491758bfe445fef8cd04505b72dd	Fix cross-lock race in libev reactor thread exit check
+getsentry/sentry-python#7170	2026-08-11T11:44:18Z	2026-08-12T14:03:46Z	1c3b50d1cc5996249552b1808a77eeb3ad28e138	ref: Flush trace buckets when segment spans finish
+unslothai/unsloth#7698	2026-07-31T17:11:25Z	2026-08-03T05:44:10Z	259ec3b22deff082f63e409ce39bda34c5d30e58	Fix formatting_func race in UnslothVisionDataCollator without a lock
+confluentinc/confluent-kafka-python#2317	2026-07-29T09:14:17Z	2026-09-01T07:27:01Z	d8584683f39a0d76baf872b4c19880faa4161a3e	[NOGIL] Guard AdminClient against concurrent close() vs method-call races
+kedro-org/kedro#5695	2026-07-27T12:16:47Z	2026-08-19T15:05:53Z	5608cd79c8c3ecfeba83896eb8d8f1273d4eb305	Fix thread safety in `_ProjectPipelines`
+confluentinc/confluent-kafka-python#2313	2026-07-21T13:52:19Z	2026-08-18T13:18:32Z	f2f972ec585316c09c1816c59472b08c3f69cea4	[NOGIL] Fix Producer.close() races with concurrent calls and with itself
+narwhals-dev/narwhals#3807	2026-07-20T08:55:20Z	2026-11-29T12:11:11Z	3781efde49548967ae079ce422ec683505824562	fix: thread-safety for DuckDB and `narwhals.sql`, with a free-threading test suite
+open-telemetry/opentelemetry-python#5437	2026-07-19T01:13:07Z	2026-07-31T17:43:45Z	cd298d545dfdd04a16906e934a0f8b31bf834090	opentelemetry-sdk: make methods on FixedSizeExemplarReservoirABC thread safe
+beartype/plum#281	2026-07-13T20:55:38Z	2026-07-19T23:47:27Z	7168ff494722829e6f140b3a99bde3ccc88caefd	Make concurrent dispatch resolution thread-safe (#274)
+scikit-learn/scikit-learn#34449	2026-07-08T16:07:02Z	2026-07-10T16:18:04Z	6b9e392862ac86f6a3f3b71ee89622d5af49bb4e	TST Fix test_frozen.py not thread safe
+pycurl/pycurl#1030	2026-06-27T17:43:44Z	2026-06-29T15:25:37Z	00886a6b2225fed94ecc345e862be60326d209fd	Fix ws auto-pong test race on free-threaded Python 3.14t
+coveragepy/coveragepy#2203	2026-06-22T12:50:51Z	2026-06-22T22:22:08Z	f36248d7ba313734d4fcf3d6eab713b5eba2c259	Don't emit 'Couldn't import C tracer' warning for 3.13t
+open-feature/python-sdk#614	2026-06-19T07:23:22Z	2026-07-14T06:11:26Z	2bf4a3475a8863ddab439bd28c45ba09ce4c4cbe	fix: thread safety issues
+python/mypy#21620	2026-06-16T10:53:01Z	2026-06-16T15:42:52Z	0cd154158ab2829a2f8c7a2728c7d4ed55e8f193	[mypyc] Make function wrappers thread-safe on free-threaded builds
+python/mypy#21614	2026-06-15T14:14:30Z	2026-06-15T18:05:05Z	22a9cfd1595798810e27ef145ea4c989ccdcc883	[mypyc] Make list remove and index thread-safe on free-threaded builds
+agronholm/anyio#1173	2026-06-15T04:36:22Z	2026-08-18T19:13:05Z	c7096d303dd30e81711568da83a211ed7e8293f8	Add concurrency helper utilities: as_completed, gather, amap
+mongodb/mongo-python-driver#2848	2026-06-04T12:49:05Z	2026-06-08T11:26:33Z	06041261cb9020e4279db749f56a476156820e02	PYTHON-3519 Fix race condition in pool _reset() causing flaky test
+astropy/astropy#19862	2026-06-03T13:25:37Z	2026-09-16T13:59:41Z	f9790e390ccd60493ce34603e3e62714eda42469	Avoid NaN <-> UNDEFINED conversions in astropy.wcs to improve thread-safety
+streamlit/streamlit#15404	2026-06-02T16:09:52Z	2026-06-04T16:09:11Z	c10111bdde817d56c261de1cace155ef01599576	[refactor][Parallel Fragments] PagesManager thread safety: atomic set_pages_and_resolve() and lock-protected get_pages()
+ifduyue/python-xxhash#154	2026-05-28T15:38:22Z	2026-05-30T07:25:39Z	945da729d7081c256cab54788ff795a6ad3c9433	Add per-object locking for thread safety, sub-interpreter and free-threaded Python support
+networkx/networkx#8659	2026-05-21T22:08:36Z	2026-06-07T22:29:25Z	e187ba20b38583a329c960062e4b9e0f23c8fc74	BUG: Make argmap._lazy_compile thread-safe
+scipy/scipy#25140	2026-05-14T19:41:12Z	2026-05-14T20:59:12Z	a6127534b8f33af46bba56e346d936ad8c3a4101	BUG: special: make `sf_error_v` threadsafe
+CodSpeedHQ/pytest-codspeed#120	2026-05-12T23:37:29Z	2026-05-12T23:37:43Z	fda1fbc5f59ea9db783a13a2052c872d22ed9d28	feat(hooks): declare native extension free-thread safe
+streamlit/streamlit#14969	2026-04-29T15:53:00Z	2026-05-07T08:11:16Z	23cfb85b8528c2000080af5fe37321a2a919afcb	[refactor][ParallelFragments] Replace bare set fields on ScriptRunContext with ThreadSafeSet
+coveragepy/coveragepy#2165	2026-04-28T03:23:41Z	2026-05-10T00:54:15Z	8cd392e3b5c4bc15d534aaec0c21714f9f518469	fix: snapshot data in Collector.flush_data to avoid threading race
+Lightning-AI/pytorch-lightning#21618	2026-03-27T13:21:43Z	2026-04-01T21:24:46Z	bb7820f423785c71896b31e61a3ecb78d2a1f3ef	Fix free-threaded cleanup race in _replace_dunder_methods
+aio-libs/aiohttp#12172	2026-02-28T22:12:47Z	2026-02-28T23:12:46Z	0ec5ba44086fff232f1dba89e343f5c2da2c75df	[3.14 backport] Fix test_data_file race condition on Python 3.14 free-threaded
+aio-libs/aiohttp#12171	2026-02-28T22:09:50Z	2026-02-28T23:13:01Z	d5cd8727f90d65f74f5ba574eec1f8dc100fd96a	[3.13 backport] Fix test_data_file race condition on Python 3.14 free-threaded
+aio-libs/aiohttp#12170	2026-02-28T20:52:08Z	2026-02-28T21:43:28Z	2d03bc45722f4153c2a993f084ecac04023d54c4	Fix test_data_file race condition on Python 3.14 free-threaded
+scikit-learn/scikit-learn#33293	2026-02-16T10:09:15Z	2026-02-16T15:43:33Z	1725ec01d1bdca988ade34a6cd52ac53ff4195fe	TST Work around free-threaded warnings race condition
+pandas-dev/pandas#63783	2026-01-20T23:51:18Z	2026-02-08T18:13:13Z	8cfd376b58a9f7346825238c33be070760586d5e	BUG: Fix data races in block internals
+cupy/cupy#9621	2026-01-19T20:28:09Z	2026-01-21T03:31:48Z	3a4277488c3c9dd01cf3604aca73ee1a7eddbafd	BUG: Fix RandomState thread safety (and memory initialization)
+scikit-learn/scikit-learn#33080	2026-01-14T14:13:58Z	2026-01-15T09:07:51Z	0707e6287f128d824860d970896d414d9d96da7c	TST Mark test_logreg_l1 as thread-unsafe
+cupy/cupy#9523	2025-12-15T20:27:44Z	2026-01-17T04:42:52Z	e95af33a3936d4954c74f5817afa1f9a18765d99	Make FFT config more thread-safe and adatapt FFT tests
+sympy/sympy#28769	2025-12-15T15:36:23Z	2026-03-21T19:35:41Z	99e8816659474b2365c9cf533f430f9e016a7a45	fix(ntheory): Make ntheory functions thread-safe
+numpy/numpy#30400	2025-12-09T01:36:12Z	2025-12-09T02:58:10Z	e309549269f9e038633983d53a5882ae9655c8ab	BUG: fix free-threaded races in RandomState
+numpy/numpy#30360	2025-12-02T22:53:17Z	2025-12-03T08:09:34Z	24dcae96018a32e241cd76f02fb919d1c7c60f17	BUG: fix free-threaded races in RandomState
+numpy/numpy#30254	2025-11-18T17:47:05Z	2025-11-19T12:10:59Z	0ecf7805870507d6c0bbfa97f529eb82741284d0	BUG: fix data race in ufunc scalar fast path
+numpy/numpy#29685	2025-09-05T16:49:16Z	2025-09-05T17:55:03Z	fea7e59d832c89ca92ac9e2bba2bedcfe9aeccef	BUG: avoid thread-unsafe refcount check in temp elision
+numpy/numpy#29649	2025-09-01T17:37:40Z	2025-09-01T21:12:16Z	4e05a137164316a41d9ac8db3e59872759ab6249	BUG: avoid thread-unsafe refcount check in temp elision
+osmcode/pyosmium#299	2025-08-26T15:56:46Z	2025-08-26T17:34:22Z	82865cd5e56f693a6acb02cb29aba4b3a1cebc7e	Make Timstamp cast thread-safe
+numpy/numpy#29394	2025-07-17T21:45:12Z	2025-07-21T16:44:48Z	5a031d9b8822551711973e6ae220cd00817c9523	ENH: avoid thread safety issues around uses of `PySequence_Fast`
+HypothesisWorks/hypothesis#4453	2025-06-28T23:51:54Z	2025-07-03T02:32:11Z	25c272ee7795136211abddaaa6b487933afa4354	Make `deprecate_random_in_strategy` thread safe
+scipy/scipy#22561	2025-02-20T00:55:28Z	2025-02-20T12:09:36Z	2019f9d65e50f63af2d9e2a2f75532b6b39e4899	BUG: _lib: Fix data race found by TSAN, use SCIPY_TLS.
+scikit-hep/awkward#3396	2025-02-07T19:07:01Z	2025-02-13T21:05:36Z	e2f61af73e076fcb902fed939d69c79ea981a3b6	fix: mark awkward as freedthread safe with pybind11
+numpy/numpy#28290	2025-02-06T19:07:42Z	2025-02-11T16:55:15Z	1893f03c87350f560d8dc7526f2eb64f5b9f41f9	BUG: fix race initializing legacy dtype casts
+scipy/scipy#22399	2025-01-24T08:36:08Z	2025-01-24T23:17:03Z	bc42a09e1f00a4858b5611862056f4161a5670b4	TST: remove thread-unsafe skips for a now fixed Cython fused types issue
+scipy/scipy#22175	2024-12-23T19:02:16Z	2024-12-23T22:17:08Z	f40d2cd27d46efc6090e6612f19fc720a5ea48e2	MAINT: stats: fix thread-safety issues under free-threaded CPython
+scipy/scipy#22125	2024-12-18T18:41:52Z	2025-03-07T14:21:00Z	f0821cda44532ff6a8530abf5d5bc4df099fa154	TST: stats: ensure tests are thread-safe
+scipy/scipy#21941	2024-11-24T20:48:08Z	2024-11-28T17:17:44Z	cbc213cb8534aa3eb3f43c94cdf4d815a1b4eb96	DOC: add docs on parallel execution and thread safety
+scikit-learn/scikit-learn#30176	2024-10-30T13:54:24Z	2024-11-01T06:23:58Z	a2448b5ce8778b76f8d8c6e7b0ef9b6cca9c7313	FIX Make RFECV thread-safe when used with joblib threading backend
+scikit-learn/scikit-learn#30041	2024-10-10T10:19:02Z	2025-08-22T17:01:50Z	f19ff9c596faf62940b2498d8c315e2bb01e03a6	Make the test suite itself thread-safe to be able to detect thread-safety problems with or without free-threading
+numpy/numpy#27223	2024-08-15T20:55:15Z	2024-08-17T16:02:04Z	d60444f2383b9549e02bb61db956b91a5110ead1	DOC: add docs on thread safety in NumPy
+giampaolo/psutil#2428	2024-06-24T18:03:28Z	2024-06-24T18:39:22Z	73af407310689e73ef89fcbdedae7de839cb0d3a	Fix GIL warnings and a few thread-safety issues in free-threaded CPython
+scipy/scipy#20671	2024-05-08T21:44:19Z	2024-07-16T10:02:33Z	b4970179a16d8b353dd5790189748b9d69b0807f	ENH: interpolate: fix concurrency issues throughout

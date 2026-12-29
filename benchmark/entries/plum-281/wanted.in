@@ -1,0 +1,5 @@
+pytest==9.2.0
+beartype>=0.22.2
+typing-extensions>=4.9.0
+rich>=10.0
+sybil
