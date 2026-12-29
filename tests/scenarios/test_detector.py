@@ -1159,3 +1159,128 @@ def test_the_keys_of_a_dead_object_wait_while_a_lock_is_left_held(
         pass
     """
     run_in_time(app, test).assert_outcomes(passed=2)
+
+
+def test_finalizer_that_a_nonlocal_holds_takes_a_lock_that_is_in_use(
+    run_in_time: Run,
+) -> None:
+    # A cell can't be referenced weakly, so frayed has to keep it, with the connection
+    # in it, and must not free the two while the program holds the lock.
+    app = """
+    import threading
+    class Pool:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.closed = 0
+    class Connection:
+        def __init__(self, pool):
+            self.pool = pool
+        def __del__(self):
+            with self.pool.lock:
+                self.pool.closed += 1
+    def request(pool):
+        connection = None
+        def connect():
+            nonlocal connection
+            if connection is None:
+                connection = Connection(pool)
+        connect()
+    def count():
+        # A variable of its own each time, which frayed sees first under the lock.
+        served = 0
+        def add():
+            nonlocal served
+            served += 1
+        add()
+        return served
+    def serve(pool):
+        total = 0
+        for _ in range(5000):
+            request(pool)
+            with pool.lock:
+                total = total + count()
+        return total
+    """
+    test = """
+    def test_requests():
+        idle = threading.Event()
+        other = threading.Thread(target=idle.wait)
+        other.start()
+        assert app.serve(app.Pool()) == 5000
+        idle.set()
+        other.join()
+    """
+    run_in_time(app, test).assert_outcomes(passed=1)
+
+
+def test_a_value_that_is_put_back_is_no_race(run_in_time: Run) -> None:
+    app = """
+    import threading
+    lock = threading.Lock()
+    level = 0
+    def bump():
+        global level
+        with lock:
+            level += 1
+    class Counter:
+        n = 0
+    counter = Counter()
+    def count():
+        with lock:
+            counter.n += 1
+    def saved(call):
+        old = counter.n
+        call()
+        counter.n = old
+    """
+    test = f"""
+    level = 0
+
+    def bump():
+        global level
+        with app.lock:
+            level += 1
+
+    @pytest.fixture
+    def restore():
+        global level
+        old = level
+        yield
+        level = old
+
+    @pytest.fixture
+    def restore_app():
+        old = app.level
+        yield
+        app.level = old
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_a_global_of_the_test_file(run, restore):
+        together(bump, bump)
+        assert level == 2
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_a_global_of_a_module(run, restore_app):
+        together(app.bump, app.bump)
+        assert app.level == 2
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_an_attribute(run):
+        app.saved(lambda: together(app.count, app.count))
+
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_a_nonlocal(run):
+        n = 0
+        def hit():
+            nonlocal n
+            with app.lock:
+                n += 1
+        for _ in range(2):
+            before = n
+            together(hit, hit)
+            assert n == before + 2
+            n = before
+    """
+    result = run_in_time(app, test)
+    result.assert_outcomes(passed=4 * RUNS)
+    result.stdout.fnmatch_lines(["*0 race(s) found*"])

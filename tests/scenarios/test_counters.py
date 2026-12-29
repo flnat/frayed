@@ -48,7 +48,7 @@ def test_counter(run):
 def test_unlocked_update_is_reported(run: Run, update: str) -> None:
     result = run(counter(update), repeated("together(c.hit, c.hit)"))
     result.assert_outcomes(failed=RUNS)
-    result.stdout.fnmatch_lines(["*1 race(s) found, 1 module(s) analysed"])
+    result.stdout.fnmatch_lines(["*1 race(s) found, 2 module(s) analysed"])
 
 
 def test_update_is_reported_when_threads_never_overlap(run: Run) -> None:
@@ -61,7 +61,7 @@ def test_update_is_reported_when_threads_never_overlap(run: Run) -> None:
 def test_locked_update_is_quiet(run: Run, update: str, lock: str) -> None:
     result = run(counter(update, lock), repeated("together(c.hit, c.hit)"))
     result.assert_outcomes(passed=RUNS)
-    result.stdout.fnmatch_lines(["*0 race(s) found, 1 module(s) analysed"])
+    result.stdout.fnmatch_lines(["*0 race(s) found, 2 module(s) analysed"])
 
 
 def test_different_locks_do_not_help(run: Run) -> None:

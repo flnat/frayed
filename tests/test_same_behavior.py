@@ -2,12 +2,15 @@
 
 import ast
 import contextlib
-from collections.abc import Iterator
-from typing import Any
+import signal
+from collections.abc import Callable, Iterator
+from textwrap import dedent
+from typing import Any, cast
 
 import pytest
 
 from frayed import runtime
+from frayed.core.events import Core, Effect
 from frayed.rewrite.transform import rewrite
 
 PRELUDE = """
@@ -68,6 +71,18 @@ PROGRAMS = {
         p.n = p.n * 2
         del p.n
         show(p.v)
+    """,
+    "a key called self": """
+        d = {}
+        d.update(self=1, name=2, site=3)
+        show(d)
+    """,
+    "a function in an except block": """
+        try:
+            raise ValueError("no")
+        except ValueError as error:
+            def f(): return str(error)
+            show(f())
     """,
     "exception on the right": """
         b = Box(1)
@@ -256,7 +271,298 @@ PROGRAMS = {
             return locals()
         show(sorted(f(Box())))
     """,
+    "global variables": """
+        count, cache = 0, None
+        def update():
+            global count, cache
+            count += 1
+            count = count + 1
+            v = count; count = v * 2
+            if cache is None: cache = []
+            cache = cache or [1]
+            if not cache: cache = [2]
+            return count, cache
+        show(update()); show(update())
+        show((count, cache))
+    """,
+    "nonlocal variables": """
+        def outer(start):
+            count, seen = start, None
+            def hit(step=1):
+                nonlocal count, seen
+                count += step
+                count = count + step
+                v = count; count = v + 1
+                if seen is None: seen = count
+                return count
+            def read(): return count, seen
+            show((hit(), hit(2), read()))
+            return count
+        show(outer(1)); show(outer(10))
+    """,
+    "every way to bind a variable": """
+        import contextlib
+        def f():
+            global a, b, c, d, e, g, h, i, j, k, m, n, o, w, T, os, join, Nested, inner
+            a = b = 1
+            (c, [d, *e]) = 1, [2, 3, 4]
+            for g in range(2): show(g)
+            with contextlib.nullcontext(5) as h: show(h)
+            with contextlib.nullcontext((1, 2)) as (i, j): show((i, j))
+            try: raise ValueError("boom")
+            except ValueError as k: show(k)
+            show("k" in globals())
+            match {"x": 1, "y": 2}:
+                case {"x": m, **n}: show((m, n))
+            match [1, 2, 3]:
+                case [o, *w] if o: show((o, w))
+            class Nested: pass
+            def inner(): return 1
+            type T = int
+            import os
+            from os.path import join
+            show((a, b, c, d, e, h, i, j, Nested.__name__, inner(), T.__value__))
+            show((os.sep, join("x", "y")))
+            del a, (b, [c])
+            show(sorted(name for name in ("a", "b", "c", "d") if name in globals()))
+        f()
+    """,
+    "errors from variables": """
+        def attempt(function):
+            try: function()
+            except (NameError, ZeroDivisionError) as error:
+                show((type(error).__name__, str(error)))
+        def check():
+            global nothing
+            if nothing is None: nothing = 1
+        def augment():
+            global nothing
+            nothing += 1
+        def remove():
+            global nothing
+            del nothing
+        def divide():
+            global kept
+            kept = 1
+            kept += 1 / 0
+        for function in (check, augment, remove, divide):
+            attempt(function)
+        show(kept)
+        def outer():
+            def set():
+                nonlocal x
+                x = 1
+            def update():
+                nonlocal x
+                x += 1
+            def drop():
+                nonlocal x
+                del x
+            def early():
+                if x is None: show("never")
+            def augment():
+                nonlocal x
+                x += 1
+            attempt(early); attempt(update); attempt(drop)
+            set(); update(); show(x); drop(); attempt(drop); attempt(augment)
+            x = 0
+        outer()
+        def unbound():
+            def set():
+                nonlocal x
+                x = 1
+            if x is None: x = 2
+            x = 3
+        attempt(unbound)
+    """,
+    "a failure half way through": """
+        def f():
+            global first, second
+            first, [][0] = 1, 2
+        def g():
+            global first, second
+            del first, second
+        for function in (f, g):
+            try: function()
+            except (IndexError, NameError) as error: show(str(error))
+        show("first" in globals())
+    """,
+    "walrus": """
+        def f():
+            global total
+            total = 0
+            show([(total := total + n) for n in range(4)])
+            show(total)
+            if (total := total * 2) > 1: show(total)
+            show(((lambda: (total := 99))(), total))
+            def h():
+                seen = 0
+                def i():
+                    nonlocal seen
+                    show((seen := seen + 1, [seen for _ in range(2)]))
+                    show(list((seen := seen + n) for n in range(3)))
+                i(); show(seen)
+            h()
+        f()
+    """,
+    "class bodies with variables": """
+        def f():
+            x, y = 1, 2
+            def g():
+                nonlocal x, y
+                x += 1
+                class C:
+                    z = x
+                    pass
+                class D:
+                    x = 10
+                    show(x)
+                class E:
+                    nonlocal y
+                    y += 5
+                    v = y
+                    u = [y for _ in range(2)]
+                show((C.z, D.x, E.v, E.u, y, "y" in vars(E)))
+            g()
+            show((x, y))
+        f()
+    """,
+    "parameters and variables of the same name": """
+        def f(v):
+            def change():
+                nonlocal v
+                v += 1
+            def other(v):
+                v += 100
+                return v
+            def shadow():
+                v = 5
+                def deeper():
+                    nonlocal v
+                    v += 1
+                deeper()
+                return v
+            change(); show((other(v), shadow(), v))
+        f(1)
+    """,
+    "private variables": """
+        class C:
+            def go(self):
+                global __count
+                __count = 0
+                __count += 1
+                def inner():
+                    __v = 1
+                    def deeper():
+                        nonlocal __v
+                        __v += 1
+                        return __v
+                    return deeper()
+                return __count, inner()
+        show(C().go())
+        show(sorted(name for name in globals() if "count" in name))
+    """,
+    "closures": """
+        def f():
+            a = 0
+            def g():
+                nonlocal a
+                a += 1
+                b = 2
+                return sorted(locals())
+            show(g()); show(sorted(locals()))
+            show((g.__closure__[0].cell_contents, g.__code__.co_freevars))
+        f()
+    """,
+    "generators and coroutines": """
+        import asyncio
+        def f():
+            total = 0
+            def gen():
+                nonlocal total
+                for total in range(3): yield total
+                total = yield "more"
+                yield total
+            g = gen()
+            show([next(g) for _ in range(4)]); show(g.send(7)); show(total)
+            class Manager:
+                async def __aenter__(self): return 8
+                async def __aexit__(self, *error): return None
+            async def numbers():
+                yield 9
+            async def run():
+                nonlocal total
+                async with Manager() as total: show(total)
+                async for total in numbers(): show(total)
+                total += await asyncio.sleep(0, 1)
+            asyncio.run(run()); show(total)
+        f()
+    """,
+    "variables at module level": """
+        global x
+        x = 1
+        x += 1
+        if x: x = x + 1
+        [(y := n) for n in range(2)]
+        show((x, y))
+        del x
+        show("x" in globals())
+    """,
+    "order of an update of a variable": """
+        def f():
+            global n
+            n = 1
+            def g():
+                global n
+                show(("g", n)); n = 10; return 5
+            n += g()
+            show(n)
+            d = {}
+            def at(value): show(value); return value
+            x = d[at("k")] = at("v")
+            show((x, d))
+        f()
+    """,
+    "a builtin read as a global": """
+        def f(set_it):
+            global len
+            if set_it: len = None
+            if len is None: del len
+            return len("ab")
+        show(f(False)); show(f(True))
+    """,
 }
+
+
+class Recorder:
+    """Stands in for a core, and notes what happens to variables."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, object]] = []
+        self.owners: list[object] = []
+
+    def register(self, sequences: object) -> None:
+        pass
+
+    def on_read(self, owner: object, key: str, site: int) -> None:
+        self.events.append(("read", key))
+        self.owners.append(owner)
+
+    def on_write(self, owner: object, key: str, site: int, effect: Effect) -> None:
+        if isinstance(key, str):
+            self.events.append((effect.value, key))
+            self.owners.append(owner)
+
+
+def events(source: str) -> Recorder:
+    recorder = Recorder()
+    runtime.activate(cast(Core, recorder))
+    try:
+        outcome(dedent(source), rewritten=True)
+        assert not runtime.faults()
+    finally:
+        runtime.deactivate()
+    return recorder
 
 
 def outcome(source: str, rewritten: bool) -> tuple[list[str], str]:
@@ -286,11 +592,230 @@ def core(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.mark.parametrize("source", PROGRAMS.values(), ids=PROGRAMS.keys())
 def test_program_behaves_the_same(source: str, core: None) -> None:
-    from textwrap import dedent
-
     expected = outcome(dedent(source), rewritten=False)
     assert expected[0] or expected[1]
     assert outcome(dedent(source), rewritten=True) == expected
+
+
+def test_every_write_to_a_variable_is_reported() -> None:
+    recorder = events(
+        """
+        import contextlib
+        def f():
+            global a, b, c, d, e, g, h, i, j, k, m, n, o, T, os, join, Nested, inner
+            a = b = 1
+            (c, [d, *e]) = 1, [2, 3]
+            for g in range(2): pass
+            with contextlib.nullcontext(5) as h: pass
+            try: raise ValueError
+            except ValueError as i: pass
+            match {"x": 1}:
+                case {"x": j, **k}: pass
+            match [1, 2]:
+                case [m, *n]: pass
+            match 1:
+                case o: pass
+            class Nested: pass
+            def inner(): pass
+            type T = int
+            import os
+            from os.path import join
+            a += 1
+            del a, (b, c)
+            (d := 2)
+        f()
+        """
+    )
+    written = [str(name) for effect, name in recorder.events if effect == "set"]
+    # Not what an import binds: an import can't lose an update.
+    assert sorted(written) == sorted(
+        [
+            *("a", "b", "c", "d", "e", "g", "g", "h", "i", "j", "k", "m", "n", "o"),
+            *("Nested", "inner", "T", "a", "d"),
+        ]
+    )
+    assert [name for effect, name in recorder.events if effect == "remove"] == [
+        "a",
+        "b",
+        "c",
+    ]
+
+
+def test_what_is_not_shared_is_not_reported() -> None:
+    recorder = events(
+        """
+        x = 1
+        x += 1
+        class C:
+            y = 2
+            y += 1
+        class D:
+            global z
+            z = 1
+            z += 1
+        def f(p):
+            a = p
+            a += 1
+            def g():
+                return a
+            (lambda: (b := 1))()
+            return [c for c in range(2)], g()
+        f(1)
+        """
+    )
+    assert recorder.events == []
+
+
+def test_a_name_means_the_variable_that_python_means_by_it() -> None:
+    recorder = events(
+        """
+        def outer():
+            x = 0
+            class C:
+                x = "of the class"
+                def hit(self):
+                    nonlocal x
+                    x += 1
+            C().hit()
+        def walrus():
+            global y
+            [y := value for value in range(2)]
+        def comprehension():
+            global n
+            n = [0]
+            n = [n + 1 for n in n]
+        outer(); walrus(); comprehension()
+        """
+    )
+    assert recorder.events == [
+        # A function in a class body doesn't see the names of the class.
+        *[("read", "x"), ("set", "x")],
+        # A walrus in a comprehension assigns where the function declares it.
+        *[("set", "y"), ("set", "y")],
+        # The first iterable is outside the comprehension, where `n` is the global.
+        *[("set", "n"), ("read", "n"), ("set", "n")],
+    ]
+
+
+def test_a_write_that_runs_late_is_reported() -> None:
+    recorder = events(
+        """
+        def f():
+            n = 0
+            late = ((n := n + x) for x in range(2))
+            def change():
+                nonlocal n
+                n = 1
+            list(late)
+        f()
+        """
+    )
+    # The generator writes after `change` exists, although it stands above it.
+    assert [effect for effect, _ in recorder.events] == ["set", "set"]
+
+
+def test_each_call_has_variables_of_its_own() -> None:
+    recorder = events(
+        """
+        def counter():
+            n = 0
+            def hit():
+                nonlocal n
+                n += 1
+                n = n
+            def reset():
+                nonlocal n
+                del n
+                n = 0
+            hit(); reset()
+            n: int = 5
+        counter(); counter()
+        """
+    )
+    # `hit` reads and writes twice, `reset` deletes and sets, `counter` sets. Its
+    # write before `hit` exists is not reported.
+    one_call = ["read", "set", "read", "set", "remove", "set", "set"]
+    assert [effect for effect, _ in recorder.events] == one_call * 2
+    first, second = recorder.owners[:7], recorder.owners[7:]
+    assert len({id(owner) for owner in first}) == 1
+    assert len({id(owner) for owner in second}) == 1
+    assert first[0] is not second[0]
+
+
+class Failing(Recorder):
+    """A core that fails at every event with what `fail` raises."""
+
+    def __init__(self, fail: Callable[[], object]) -> None:
+        super().__init__()
+        self.fail = fail
+
+    def on_read(self, owner: object, key: str, site: int) -> None:
+        self.fail()
+
+    def on_write(self, owner: object, key: str, site: int, effect: Effect) -> None:
+        self.fail()
+
+
+class Alarm:
+    def handle(self, number: int, frame: object) -> None:
+        raise TimeoutError
+
+
+def time_out(number: int, frame: object) -> None:
+    raise TimeoutError
+
+
+def broken() -> None:
+    raise ValueError("frayed's own")
+
+
+# A timeout can use any signal, not only the one of an interrupt.
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("handler", [time_out, Alarm().handle], ids=["def", "method"])
+@pytest.mark.parametrize(
+    "helper",
+    [
+        lambda: runtime.read(1, None, "x", 0),
+        lambda: runtime.written(None, "x", 0),
+        lambda: runtime.held(1, None, "x", 0, 1),
+        lambda: runtime.updated(1, None, "x", 0, 1),
+    ],
+    ids=["read", "write", "held", "updated"],
+)
+def test_what_a_signal_handler_raises_is_not_swallowed(
+    handler: Callable[[int, object], None],
+    helper: Callable[[], object],
+    number: signal.Signals,
+) -> None:
+    previous = signal.signal(number, handler)
+    try:
+        # The signal arrives while frayed is at work.
+        runtime.activate(cast(Core, Failing(lambda: signal.raise_signal(number))))
+        with pytest.raises(TimeoutError):
+            helper()
+        assert not runtime.faults()
+        # With the handler in place, frayed's own failures are still only recorded.
+        runtime.activate(cast(Core, Failing(broken)))
+        helper()
+        assert "frayed's own" in runtime.faults()[0]
+    finally:
+        runtime.deactivate()
+        signal.signal(number, previous)
+
+
+def test_a_signal_while_a_fault_is_described(monkeypatch: pytest.MonkeyPatch) -> None:
+    previous = signal.signal(signal.SIGINT, time_out)
+    try:
+        runtime.activate(cast(Core, Failing(broken)))
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "traceback.format_exc", lambda: signal.raise_signal(signal.SIGINT)
+            )
+            with pytest.raises(TimeoutError):
+                runtime.written(None, "x", 0)
+    finally:
+        runtime.deactivate()
+        signal.signal(signal.SIGINT, previous)
 
 
 def test_rewritten_lock_types_pass_for_the_originals() -> None:

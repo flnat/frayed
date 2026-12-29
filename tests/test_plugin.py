@@ -148,8 +148,9 @@ def test_own_fault_does_not_change_results(run: Run, pytester: pytest.Pytester) 
     )
     result = run(RACY, TEST)
     result.assert_outcomes(passed=1)
+    # Two updates, and the assignment in the conftest, which is analysed as well.
     result.stdout.fnmatch_lines(
-        ["The analysis is incomplete: 2 error(s) inside frayed*", "*injected*"]
+        ["The analysis is incomplete: 3 error(s) inside frayed*", "*injected*"]
     )
 
 
@@ -192,7 +193,7 @@ def test_xdist_run_ends_with_one_summary(pytester: pytest.Pytester, run: Run) ->
         [
             "*race on Counter.n",
             "*Seen in 6 tests.",
-            "1 race(s) found, 1 module(s) analysed",
+            "1 race(s) found, 2 module(s) analysed",
         ]
     )
 

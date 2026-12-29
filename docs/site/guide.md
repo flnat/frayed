@@ -20,6 +20,8 @@ frayed: read-modify-write race on Counter.count
 No lock or hand-off puts these in order.
 ```
 
+The first line names what is shared: `Counter.count` is an attribute, `app.count` is a global variable of the module `app`, and `nonlocal count` is a variable of an enclosing function.
+
 It does not say that the write landed there during this run. It says that nothing prevents it.
 
 A single write such as `self.done = True` is not reported by itself, because Python already keeps single reads and writes intact.
@@ -73,12 +75,14 @@ frayed also accepts an order that comes from `Thread.start`, `Thread.join`, or h
 | `--frayed` | Look for races. Without it, frayed does nothing. |
 | `--frayed-report=warn` | List races at the end instead of failing the tests. |
 
-frayed analyses the modules under pytest's root directory, except virtual environments. To choose the packages yourself, name them in your pytest configuration:
+frayed analyses the modules under pytest's root directory, except virtual environments. That includes your test files and `conftest.py` files. To choose the packages yourself, name them in your pytest configuration. Test files outside those packages are then left out too:
 
 ```toml
 [tool.pytest.ini_options]
 frayed_packages = ["myproject"]
 ```
+
+Use the names that the modules are imported by. In pytest's default import mode, a test file in a folder without `__init__.py` is a module named after the file alone, such as `test_cache`. `frayed_packages = ["tests"]` finds nothing in such a folder.
 
 To accept a race, add a comment to one of the lines in the report:
 
@@ -86,16 +90,24 @@ To accept a race, add a comment to one of the lines in the report:
 self.hits += 1  # frayed: ignore
 ```
 
+## Test files
+
+In test files, frayed works together with pytest's assert rewriter, so the messages of failed asserts stay as they are. That rewriter is a private part of pytest. If a new version of pytest changes it, frayed leaves your test files out, runs them as usual, and lists them at the end of the run.
+
+If frayed fails to analyse something, such as a single `assert` that it can't find again in pytest's result, the end of the run says that the analysis is incomplete. What the next section lists is left out without a word.
+
 ## What frayed can't see yet
 
-- **Test files.** Only modules that your tests import are analysed.
-- **Global and `nonlocal` variables**, such as `global count; count += 1`. A dict in a global variable is tracked.
+- **Globals that are assigned while their module is imported.** Neither the module's top-level code nor a function that it calls then is reported for them, also if it has started a thread that uses them.
+- **A sequence inside a lambda or a comprehension.** Writes there are seen, so they can interrupt other code.
+- **A check before an augmented assignment**, such as `if tickets > 0: tickets -= 1`. frayed sees the `-=`, but not that it depends on the check.
 - **Lists, sets and other containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked.
 - **A dict that changes during iteration.**
 - **Checks in another function**, such as `if self.has(key): ...`.
 - **A thread that your code starts and joins between a read and the write that depends on it** counts like a function call, and so do the threads that it starts in turn. An update that such a thread makes and that is then overwritten isn't reported.
 - **A worker of a pool that starts its thread between such a read and write** counts the same, also for the jobs that other threads give the pool. Their updates can be missed. A pool whose threads run already isn't affected.
-- **An attribute that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
+- **A value that goes through a global or `nonlocal` variable that another function of the file assigns too**, as in `last = self.n` and then `self.n = last + 1` where `reset` also sets `last`. frayed can't tell whether a call in between replaced the value.
+- **An attribute or a variable that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
 - **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
 - **Properties, thread-local objects and classes with their own `__setattr__`.** Their data can live somewhere else, so frayed leaves them out.
@@ -113,7 +125,7 @@ The same happens to an object whose `__del__` changes what the object used befor
 
 ## Side effects
 
-frayed does not change what your code computes, but tests run slower. An object without weak-reference support, such as a `dict`, can stay until its test ends, together with everything in it, so a finalizer (`__del__`) can run later than without frayed. A test that counts on such a finalizer having run can then fail. Code that waits for something only the finalizer gives back, such as a pool that is refilled from `__del__`, can block.
+frayed does not change what your code computes, but tests run slower. An object without weak-reference support, such as a `dict`, can stay until its test ends, together with everything in it. So can what a `nonlocal` variable holds, after its function has returned. So a finalizer (`__del__`) can run later than without frayed. A test that counts on such a finalizer having run can then fail. Code that waits for something only the finalizer gives back, such as a pool that is refilled from `__del__`, can block.
 
 If a test ends while its own thread still holds a lock that it took, frayed keeps what that test dropped until the thread holds no lock, because a finalizer could need it. A lock that no longer exists doesn't count. If the thread never lets go of one that does, those finalizers don't run at all.
 

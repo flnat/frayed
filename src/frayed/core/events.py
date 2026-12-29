@@ -5,8 +5,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-# An attribute is its name. An item is a tuple with one value, which keeps `x["a"]`
-# apart from `x.a`. Hashing or comparing a key must not run user code.
+# A location is an owner and a key. The owner is the object that has the attribute or
+# item. A module owns its global variables, which are its attributes. If it is gone from
+# `sys.modules`, its dict of globals owns them. A closure variable is owned by its cell.
+#
+# An attribute or a variable is its name. An item is a tuple with one value, which keeps
+# `x["a"]` apart from `x.a`. Hashing or comparing a key must not run user code.
 type Key = Hashable
 
 # Every item of a container at once, for `clear`.
@@ -38,6 +42,9 @@ class Effect(Enum):
 
     SET = "set"
     REMOVE = "remove"
+    # Stores the very object that it read, as `+=` on a list does. It ends its sequence
+    # like any write, but two such writes lose nothing of each other.
+    SAME = "same"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +60,7 @@ class Race:
     other: int
     # Both ends hold the same lock, but it is released in between.
     split_lock: bool
+    # What a report calls the owner: its class, its module, or `nonlocal` for a cell.
     owner: str
     key: Key
 
