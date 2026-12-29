@@ -79,8 +79,10 @@ The wording is in the parent ticket.
 
 ## Notes
 
+- Decision: 2026-12-28 — No release either until ticket 10 is merged, which holds BUG-12 (dead objects, before in ticket 9). Ticket 4 merges without it: it removes hangs and false alarms that hit more programs than the memory does.
+- Decision: 2026-12-28 — No release until ticket 3 in E03 is merged as well. After ticket 6, a timeout that strikes inside `with lock:` leaves the lock locked more often (24 of 60 runs on 3.15, 5 of 60 before), and ticket 3 in E03 holds the fix (S4 in the review of ticket 6).
 - Decision: 2026-12-28 — No release until tickets 3, 4 and 6 are all merged. The review of story 3 showed that known faults reach far more users once test files are analysed: hangs after a timeout, warnings that point at frayed, and extra names in test modules.
-- Decision: 2026-12-28 — An independent review of the released alpha found programs that hang, fail or are wrongly reported. The fixes (tickets 4 to 9, and ticket 3 in E03) come before new stories, and before the benchmark scores anything.
+- Decision: 2026-12-28 — An independent review of the released alpha found programs that hang, fail or are wrongly reported. The fixes (tickets 4 to 10, and ticket 3 in E03) come before new stories, and before the benchmark scores anything.
 - Decision: 2026-12-28 — The user agreed to publish an alpha before E03, mainly to secure the name on PyPI.
 - Decision: 2026-12-27 — The stories run in order, because all three change the rewriter and the core.
 - Decision: 2026-12-27 — No separate epic PRD or design. The brief and the architecture spine settle enough.
