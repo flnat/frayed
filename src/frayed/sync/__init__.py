@@ -11,9 +11,11 @@ from typing import Any, Final
 from frayed import runtime
 from frayed.core.events import Channel
 
-# As it was when frayed was imported: a test can replace it, and its stand-in would
-# then be called whenever the program makes a lock or a queue.
+# As they were when frayed was imported: a test can replace either, and its stand-in
+# would then be called whenever the program makes a lock or a queue, or a process pool
+# ends a task.
 getframe: Final = sys._getframe
+current_thread: Final = threading.current_thread
 
 # What these modules make for themselves is a detail of a queue, a future and so on.
 # Tracking it would order threads that merely use the same one.

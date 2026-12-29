@@ -193,6 +193,32 @@ def test_what_a_test_replaces_is_not_called(run: Run, frayed: bool) -> None:
     run(USES_WHAT_FRAYED_WATCHES, test, frayed=frayed).assert_outcomes(passed=1)
 
 
+@pytest.mark.parametrize("frayed", [False, True], ids=["plain", "frayed"])
+def test_a_replaced_current_thread_is_not_called_for_a_process_pool(
+    run: Run, frayed: bool
+) -> None:
+    test = """
+    import os, sys, threading
+    from concurrent.futures import ProcessPoolExecutor
+    import frayed
+
+    def test_one(monkeypatch):
+        current, callers = threading.current_thread, []
+
+        def replaced():
+            callers.append(sys._getframe(1).f_code.co_filename)
+            return current()
+
+        with ProcessPoolExecutor(1) as pool:
+            monkeypatch.setattr(threading, "current_thread", replaced)
+            assert pool.submit(abs, -1).result() == 1
+        own = os.path.dirname(frayed.__file__) + os.sep
+        assert callers  # the standard library calls it
+        assert not [name for name in callers if name.startswith(own)]
+    """
+    run("", test, frayed=frayed).assert_outcomes(passed=1)
+
+
 def test_compiling_rewritten_code_draws_no_warning(run: Run) -> None:
     app = """
     count = 0

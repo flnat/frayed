@@ -18,6 +18,7 @@ from frayed import runtime
 from frayed.sync import (
     Patches,
     Waiters,
+    current_thread,
     forget_clock,
     getframe,
     has_clock,
@@ -69,7 +70,7 @@ def _told_by_the_pool(condition: object) -> bool:
     of that on. What the task comes after was sent when it was submitted.
     """
     if not has_clock(condition, PROCESS_TASK) or not isinstance(
-        threading.current_thread(), process._ExecutorManagerThread
+        current_thread(), process._ExecutorManagerThread
     ):
         return False
     # A done callback of the program runs in that thread too, and can cancel tasks.
