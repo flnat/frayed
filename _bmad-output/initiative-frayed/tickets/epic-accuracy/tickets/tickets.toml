@@ -38,6 +38,7 @@ after = [1, "1.4"]
 hitl = false
 risk = "high"
 refine = true
+notes = ["Decision: 2026-12-28 — R16 of the review of 3.1 belongs here: threads that share a ThreadPoolExecutor or a multiprocessing ThreadPool count as ordered, because a worker passes on what it has heard from every submitter (not reported in 0 of 20 runs, against 20 of 20 before 3.1). The guide names this gap under \"What frayed cannot see yet\"; take it out once this ticket closes it. Process pools are already fixed in 3.1."]
 
 [[entry]]
 id = 5

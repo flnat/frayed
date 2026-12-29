@@ -66,7 +66,20 @@ if key not in self.cache:
             self.cache[key] = make()
 ```
 
-frayed also accepts an order that comes from `Thread.start`, `Thread.join`, or handing an object over through a `queue.Queue`.
+frayed also accepts an order that comes from handing something over:
+
+- `Thread.start` and `Thread.join`
+- `put` before `get`, and `task_done` before `join`, of a `queue.Queue` or `queue.SimpleQueue`
+- futures and executors: what comes before `submit` also comes before the task, and the task comes before whatever tells of its end, such as `result`, `exception`, `done`, `wait`, `as_completed`, `map` or a done callback
+- the end of an executor's `with` block, or `shutdown()` if it waits, which comes after every task
+- `Event.set`, before `wait` or `is_set` returns true
+- `Condition.notify` or `notify_all`, and what the notifier then does under the lock, before `wait` or `wait_for` returns
+- releasing a `Semaphore` or `BoundedSemaphore`, before a later `acquire`
+- a `Barrier`, where everyone arrives before anyone leaves
+
+A call that fails or times out hands nothing over, apart from a `put` or a `task_done` that raises.
+
+frayed sees threads, not tasks. Two tasks that run one after the other on the same worker of a pool count as ordered, and a pool often gives quick tasks to the same worker. A race between such tasks is usually missed, so a run without a report proves nothing there.
 
 ## Options
 
@@ -109,17 +122,23 @@ If frayed fails to analyse something, such as a single `assert` that it can't fi
 - **A value that goes through a global or `nonlocal` variable that another function of the file assigns too**, as in `last = self.n` and then `self.n = last + 1` where `reset` also sets `last`. frayed can't tell whether a call in between replaced the value.
 - **An attribute or a variable that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
 - **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran.
+- **Races inside a semaphore.** Each `acquire` counts as coming after every earlier `release`, also if a permit was free. So two threads inside a block with several permits can count as ordered, and a race between them is often missed. A `Semaphore(1)` is treated the same way and not as a lock: an update in two steps under it is reported only in a run in which another write lands between the steps.
+- **Races between threads that share a thread pool.** A worker thread passes on what it has heard from everyone who gave it a task. So two threads that use the same `ThreadPoolExecutor` or `multiprocessing.pool.ThreadPool` can count as ordered.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
 - **Properties, thread-local objects and classes with their own `__setattr__`.** Their data can live somewhere else, so frayed leaves them out.
 - **Code that your tests never run from several threads.**
 
 ## False alarms
 
-frayed knows `Lock`, `RLock`, `Thread` and `queue.Queue`. If your code relies on something else, such as a future, an `Event`, a semaphore, or the order that `Condition.notify` gives, frayed can report a race that isn't one. Support for these is planned.
+frayed knows the locks, threads, queues, futures, executors, events, conditions, semaphores and barriers of the standard library. It does not know `asyncio`, `multiprocessing`, the thread-safe iterators that Python 3.15 adds to `threading`, or synchronization that a library builds in C. If your code relies on one of these, frayed can report a race that isn't one.
+
+A `Condition` hands over when `wait` or `wait_for` returns. In `while not ready: condition.wait()`, a thread that finds `ready` true at once never calls `wait`, so only the lock orders it. If it then updates something in two locked steps, frayed can report a split lock. `condition.wait_for(lambda: ready)` does not have this gap: what the notifier did before `notify` counts as ordered, however late you wait. A queue's `all_tasks_done` is such a condition: if the tasks were done first, `while q.unfinished_tasks: q.all_tasks_done.wait(5)` takes nothing from `task_done`, so even a plain `self.count += 1` afterwards can be reported, while after `q.all_tasks_done.wait_for(lambda: not q.unfinished_tasks, 5)` it is not.
+
+A hand-off passes on what its sender did, and what was handed to the sender, but not what the sender learned through a lock. Take a countdown latch: each worker updates an object of its own under that object's lock, then counts down under a shared one, and the last worker sets an event. Whoever waits for the event is ordered after the last worker only. If it then updates another worker's object in two locked steps, frayed reports a split lock.
 
 Some code releases a lock between a check and a write on purpose, because computing a value twice does no harm. frayed can't tell, so mark such a line with `# frayed: ignore`.
 
-An object that only one thread uses at a time, such as a connection from a pool, can be reported too. This happens if threads pass it on through a list with a lock, and the object updates itself in two locked steps. Passing it on through a `queue.Queue` avoids this.
+An object that only one thread uses at a time, such as a connection from a pool, can be reported too, because frayed does not see that a `list` or a `deque` hands it on. If a lock guards the container, this happens to an object that updates itself in two locked steps. If only a `Semaphore` with several permits guards it, as with a `deque` of connections, a plain `self.uses += 1` is enough. Passing the object on through a `queue.Queue` avoids both.
 
 The same happens to an object whose `__del__` changes what the object used before, if a garbage collection runs it in another thread. frayed doesn't see that nobody else can reach the object by then.
 
@@ -129,6 +148,8 @@ frayed does not change what your code computes, but tests run slower. An object 
 
 If a test ends while its own thread still holds a lock that it took, frayed keeps what that test dropped until the thread holds no lock, because a finalizer could need it. A lock that no longer exists doesn't count. If the thread never lets go of one that does, those finalizers don't run at all.
 
-**A program that never hangs can hang under frayed**, if it has a finalizer that takes a `threading.Lock`. A garbage collection can start in frayed's code while a thread holds that lock, and the finalizer then waits for its own thread. This is not rare: the more such objects a test run creates, the more likely it is. It can also happen without a collection, if a thread runs on past the end of a test, such as a thread of a module fixture: frayed drops what it kept when the test ends, and such a finalizer can then wait for a lock of that thread. To give something back from a finalizer, use `queue.SimpleQueue`: Python documents its `put` as safe there. frayed does not follow an order that goes through a `SimpleQueue` yet, so it can report a later update to what you hand over that way.
+**A program that never hangs can hang under frayed**, if it has a finalizer that takes a `threading.Lock`. A garbage collection can start in frayed's code while a thread holds that lock, and the finalizer then waits for its own thread. This is not rare: the more such objects a test run creates, the more likely it is. It can also happen without a collection, if a thread runs on past the end of a test, such as a thread of a module fixture: frayed drops what it kept when the test ends, and such a finalizer can then wait for a lock of that thread. To give something back from a finalizer, use `queue.SimpleQueue`: Python documents its `put` as safe there.
 
 In a test that throws away many thousands of objects without weak-reference support, frayed stops keeping new ones and can miss races there.
+
+A `queue.SimpleQueue` that was made before frayed started, by a module that a pytest plugin imports, is not an instance of `queue.SimpleQueue` under frayed.

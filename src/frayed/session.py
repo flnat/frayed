@@ -29,8 +29,8 @@ class Session:
         runtime.activate(self.core)
         sys.meta_path.insert(0, self.finder)
         if hasattr(os, "register_at_fork"):
-            # A child gets the locks as they are, and another thread may hold the one
-            # that faults are recorded with.
+            # A child gets the locks as they are, and another thread of the parent may
+            # hold one of the core's.
             os.register_at_fork(after_in_child=runtime.deactivate)
 
     def stop(self) -> None:

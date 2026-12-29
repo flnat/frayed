@@ -3,39 +3,19 @@
 import _thread
 import sys
 import threading
-from types import FrameType, TracebackType
+from types import TracebackType
 from typing import Any, ClassVar, NoReturn
 
 from frayed import runtime
-from frayed.sync import Patches
-
-# Locks made in these modules are details of queues, futures and so on. Tracking them
-# would order threads that merely use the same queue.
-INTERNAL = ("threading", "queue", "concurrent.futures", "logging")
-
-
-def _is_internal(module: object) -> bool:
-    return isinstance(module, str) and any(
-        module == name or module.startswith(f"{name}.") for name in INTERNAL
-    )
-
-
-def _made_internally(caller: FrameType) -> bool:
-    if caller.f_code is threading.Condition.__init__.__code__:
-        # `Condition()` makes the lock that its user then holds. What matters is who
-        # made the condition.
-        outer: FrameType | None = caller
-        while outer and outer.f_globals.get("__name__") == "threading":
-            outer = outer.f_back
-        caller = outer or caller
-    return _is_internal(caller.f_globals.get("__name__"))
+from frayed.core.events import Channel
+from frayed.sync import Patches, made_internally
 
 
 class _LockType(type):
     original: Any
 
     def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        if _made_internally(sys._getframe(1)):
+        if made_internally(sys._getframe(1)):
             return cls.original(*args, **kwargs)
         return super().__call__(*args, **kwargs)
 
@@ -44,12 +24,14 @@ class _LockType(type):
 
 
 class _Tracked:
-    __slots__ = ("__weakref__", "_channel", "_lock")
+    __slots__ = ("__weakref__", "_channel", "_lock", "_notified")
     original: ClassVar[Any]
 
     def __init__(self) -> None:
         self._lock = self.original()
         self._channel = runtime.new_channel(self)
+        # The clocks of conditions that were notified while the lock was held
+        self._notified: tuple[Channel, ...] = ()
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         acquired: bool = self._lock.acquire(blocking, timeout)
@@ -58,8 +40,17 @@ class _Tracked:
         return acquired
 
     def release(self) -> None:
+        if self._notified:
+            self._send_notified(last=True)
         runtime.releasing(self._channel)
         self._lock.release()
+
+    def _send_notified(self, last: bool) -> None:
+        """Send again for every `notify`, before the lock is let go of."""
+        for channel in self._notified:
+            runtime.sending(channel)
+        if last:
+            self._notified = ()
 
     def locked(self) -> bool:
         locked: bool = self._lock.locked()
@@ -82,7 +73,7 @@ class _Tracked:
         return repr(self._lock)
 
     def __reduce__(self) -> NoReturn:
-        raise TypeError(f"cannot pickle '{type(self._lock).__qualname__}' object")
+        raise TypeError(f"cannot pickle '_thread.{type(self._lock).__name__}' object")
 
 
 class Lock(_Tracked, metaclass=_LockType):
@@ -98,9 +89,18 @@ class RLock(_Tracked, metaclass=_LockType):
     __slots__ = ()
     original = _thread.RLock
 
+    def release(self) -> None:
+        if self._notified:
+            # Only the outermost release lets go of the lock.
+            self._send_notified(last=self._recursion_count() <= 1)
+        runtime.releasing(self._channel)
+        self._lock.release()
+
     # `threading.Condition` uses these to let go of the lock while it waits.
 
     def _release_save(self) -> object:
+        if self._notified:
+            self._send_notified(last=True)
         depth = self._recursion_count()
         for _ in range(depth):
             runtime.releasing(self._channel)
@@ -119,6 +119,12 @@ class RLock(_Tracked, metaclass=_LockType):
     def _recursion_count(self) -> int:
         count: int = self._lock._recursion_count()
         return count
+
+
+def send_again_on_release(lock: object, channel: Channel) -> None:
+    """Send to `channel` once more when `lock`, if frayed's, is let go of."""
+    if isinstance(lock, _Tracked) and channel not in lock._notified:
+        lock._notified += (channel,)
 
 
 def install(patches: Patches) -> None:
