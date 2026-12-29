@@ -9,21 +9,22 @@ baseline_revision: "6702ec989962dcec2dbe98aa137242dc5ccf4ac935b7882422076fd2ea37
 
 # Result
 
-`benchmark/score.py` runs every entry five times with `pytest --frayed` on each commit, counts the caught bugs, records a cause for each miss and writes the score file. It was built and shown on nine small entries of our own. frayed has run on no entry of the list, and nothing under `src/` changed.
+`benchmark/score.py` runs every entry five times with `pytest --frayed` on each commit, counts the caught bugs, records a cause for each miss and writes the score file. It was built and shown on small entries of our own, reviewed by an independent reviewer (ready after small fixes) and fixed. frayed has run on no entry of the list, and nothing under `src/` changed.
 
 ```sh
 export CONTAINER_HOST=unix://$HOME/.lima/frayed-bench/sock/podman.sock
 uv run benchmark/score.py --list benchmark/stand_ins --limit 30   # our own entries
 uv run benchmark/score.py --real-list                             # the 18 bugs
+uv run benchmark/score.py --real-list --fill benchmark/scores/FILE.json   # causes, later
 ```
 
-Commits on `score`, rebased on `main` at `0186a37`: `6702ec9` (ticket), `3c62858` (scoring), `53fa555` (result), `2934f4b` (no catch when a run on the fix did not finish), and this file.
+Commits on `score`, on `main` at `0186a37`: `6702ec9` (ticket), `3c62858` (scoring), `53fa555` (result), `2934f4b` (no catch when a run on the fix did not finish), `6f5ffb5` (result), `866e21c` (the fixes after the review), and this file.
 
 | Part | File |
 |------|------|
-| The command | `benchmark/score.py` |
-| Catch rule and causes, no Podman | `benchmark/rule.py`, `tests/test_benchmark_rule.py` |
-| Races out of a run | `benchmark/container/bench_score.py` |
+| The command | `benchmark/score.py`, `tests/test_benchmark_score.py` |
+| Catch rule, what a run has to prove, causes; no Podman | `benchmark/rule.py`, `tests/test_benchmark_rule.py` |
+| Races, test outcomes and dead threads out of a run | `benchmark/container/bench_score.py` |
 | frayed on top of an entry's image | `benchmark/container/frayed.Containerfile` |
 | Entries from a local folder | `benchmark/run.py --list`, `benchmark/container/local.Containerfile` |
 | Setup check, stand-ins | `benchmark/setup_check/`, `benchmark/stand_ins/` |
@@ -35,48 +36,77 @@ Commits on `score`, rebased on `main` at `0186a37`: `6702ec9` (ticket), `3c62858
 
 | ID | Implementation (file:line) | Executed Test / Command | Observed Result |
 |----|----------------------------|-------------------------|-----------------|
-| E02-REQ-07 | `benchmark/score.py:270`, `:316` | Stand-in run | 5 runs on each commit of 9 entries, `caught 2 of 9`. The command without arguments refuses instead (Rulings). |
-| E02-REQ-08, five cases | `benchmark/rule.py:77` | Stand-in run; `pytest tests/test_benchmark_rule.py` | `caught` 5/5 to 0/5: caught. `noise` 5/5 to 5/5: not. `blind-spot` 0/5 to 0/5: not. `outside` (1 report per run, in an unchanged function) 0/5: not. `one-of-five` 1/5 to 0/5: caught. |
-| E02-REQ-08, a run on the fix that did not finish | `benchmark/rule.py:92` | Unit tests; stand-in `fix-unfinished`, whose fix crashes in one run of five | 5/5 to 0/5: `missed, reported before, fix not shown silent: gap`, `1 of 5 runs after the fix did not finish (1 crash)`. `caught`, whose test fails on both commits, stays caught. |
-| E02-REQ-08, `<locals>` | `benchmark/rule.py:62` | Unit test; stand-in `caught` | `create_counter.counter` counts for `create_counter.<locals>.counter`. |
-| E02-REQ-09 | `benchmark/score.py:225` | `--frayed` with a copy whose `take_races` returns nothing, and one without the lock patches | `STOP, no score: frayed does not report an unlocked counter` and `… reports a locked counter`. Exit 1, no file. A source that does not build stops the same way. |
-| E02-REQ-10 | `benchmark/rule.py:105` | Stand-in run | `noise` and four `gap` (time, crash, memory, a fix that did not finish) set by the command, `blind spot` from the file, `outside` named and `missing`, a made-up cause for `caught` called stale. File written. |
-| E02-REQ-11 (OKR-1) | `benchmark/score.py:370` | Read the file | Score, version, commit, uncommitted flag, and per bug verdict, cause, reason, and per commit the reports of every run and the places of the races. |
-| E02-REQ-12 | `benchmark/score.py:201` | Stand-in `never-ends`; 30 runs of it at a 4 s limit | 5 of 5 `did not finish (time)`, the other entries ran. 30 of 30 classified as time; crash 15 of 15, memory 15 of 15. A run stopped for time on the fix is no silence (unit test). |
-| INV-3 | `benchmark/rule.py:77` | The stand-in run twice; the places in the score file | Two whole runs from `2934f4b`, a clean tree: the same terminal output and byte-identical score files, `caught 2 of 9`. Each place has a file and a line. |
-| The rest of the suite | | `ruff format --check`, `ruff check`, `mypy`, `check.py --offline`, `pytest -n 4` | Clean; 854 passed, 1 skipped. |
+| E02-REQ-07 | `benchmark/score.py:331`, `:437` | Stand-in run; unit test | 5 runs on each commit of 9 entries, `caught 2 of 9` as the last line. The command without `--real-list` refuses the real list. |
+| E02-REQ-08, five cases | `benchmark/rule.py:148` | Stand-in run; `pytest tests/test_benchmark_rule.py` | `caught` 5/5 to 0/5: caught. `noise` 5/5 to 5/5: not. `blind-spot` 0/5 to 0/5: not. `outside` (a race in an unchanged function) 0/5: not. `one-of-five` 1/5 to 0/5: caught. |
+| E02-REQ-08, silence after the fix | `benchmark/rule.py:64`, `:159` | Unit tests; stand-in `fix-unfinished`; the reviewer's tricky entries | `fix-not-rewritten`, `fix-imported-early`, `fix-raises-with-frayed`, `fix-test-fails`, `fix-test-skipped`, `fix-subtest-fails`, `fix-prints-much`: 5/5 to 0/5, all `reported before, fix not shown silent`; before the fixes six of them were `caught`. `hard-options` and `child-out-of-memory` stay caught. `caught`, whose test fails before the fix only, is caught. |
+| E02-REQ-08, a dead thread however pytest is set | `benchmark/container/bench_score.py:31` | Unit test with frayed; a control in an entry's image | Counted with `-Wignore`, `filterwarnings=ignore`, `--disable-warnings`, `-p no:threadexception` and `-p no:warnings`, where the test passes and pytest says nothing. |
+| E02-REQ-09 | `benchmark/score.py:280` | Seven broken builds of frayed; the setup check 100 times on each side outside the machine | Items unseen, items failing inside frayed, variables unseen, check-then-act unseen, check-then-use unseen, `RLock` unseen, `join` unseen: each `STOP, no score`, naming the counter or the error. 6 of 6 unlocked and 0 locked counters reported, 100 of 100 times. |
+| E02-REQ-10 | `benchmark/rule.py:127`, `:148` | Stand-in run; tricky entries | `noise` and four `gap` set by the command, `blind spot` from the file, `outside` named and `missing`. `pytest stopped`, `too much output` and every doubt wait for a person. |
+| E02-REQ-11 (OKR-1) | `benchmark/score.py:389` to `:506` | Read the file; a second scoring; a scoring stopped by SIGINT and one by a Podman failure; `--fill` | The commits of frayed and of the benchmark, `complete`, and per bug verdict, cause, reason and per commit the reports and the problem of every run. The second file is `-run2`. The stopped ones hold what ran and `complete: false`. `--fill` changed the `cause` and `reason` lines only and refused a score of another list. |
+| E02-REQ-12 | `benchmark/score.py:205` | Stand-in `never-ends` | 5 of 5 `did not finish (time)`, the other entries ran. |
+| INV-3 | `benchmark/score.py:301` | Read the score file | Each race with the file and line of its three places. |
+| The same result twice | | Stand-in run twice from `866e21c`, a clean tree | Byte-identical score files and the same terminal lines, apart from quoted output. |
+| The rest of the suite | | `ruff format --check`, `ruff check`, `mypy`, `check.py --offline`, `pytest -n 4` | Clean; 935 passed, 1 skipped. |
+| Do the tests notice | | `rule.py`, `score.py`, `bench_score.py` and `run.py` broken in 75 ways, one at a time | 75 of 75 noticed by the two test files. |
+
+## Check of the 18 entries under the stricter rule, without frayed
+
+2026-12-29, in the machine, in the images of the list as they are (none has frayed installed), with a plugin of our own that counts dead threads as `bench_score.py` does:
+
+- 90 of 90 runs on the fix (18 entries, 5 each): every test passed, none skipped, no thread ended with an exception, the GIL off.
+- Every file with a faulty function exists on the fix, and it is the one that the test imports.
+- The tests of `cuid2-73`, `urwid-1338` and `plum-281` collect the errors of their threads. None of them swallows one: with the faulty method made to raise once in a worker thread, at runtime and in the container only, each test failed and named that error. So no entry is named here.
 
 ## Found while verifying
 
-- A time limit was told from elapsed time, and two of five hanging runs counted as crashes in the second whole run. The machine's timer can fire a little early. `State.ExitCode` -1 decides now.
-- Two scorings at once would have replaced each other's frayed. The images carry a digest of the wheel now.
-- `filelock-745`'s project gives each test 20 s (`pytest-timeout`), and its test takes 12 s without frayed. Scoring switches that limit off (`PYTEST_TIMEOUT=0`). The entry's test has no timeout mark of its own.
+- A time limit was told from elapsed time, and two of five hanging runs counted as crashes in one whole run. The machine's timer can fire a little early. `State.ExitCode` -1 decides now.
+- `filelock-745`'s project gives each test 20 s (`pytest-timeout`), and its test takes 12 s without frayed. Scoring switches that limit off (`PYTEST_TIMEOUT=0`).
+- The reviewer's check-then-act counter was written only if a thread got there first, so whether the setup check saw it depended on timing. Every thread gets through it now, and check-then-use got a counter of its own.
 
 ## Rulings
 
-- Ruling: the real list needs `--real-list`, so the command without arguments only says why it refuses - the orchestrator asked for it - one word to type, or a default to change.
-- Ruling: only `State.OOMKilled`, the time limit and a missing result make a run unfinished. It is also unfinished if a test of the entry did not run. Races of a crashed run that did print count; those of a run stopped for time do not (`E02-REQ-12`) - the rule names only time, and the decision of 2026-12-29 on runs after the fix says the same - a verdict in a corner case.
-- Ruling: the verdict of a bug reported before the fix whose fix did not finish reads `reported before, fix not shown silent` - a verdict of its own was asked for, its words were not - a rename, and recorded causes that name it.
+- Ruling: the real list needs `--real-list` - the orchestrator asked for it - one word to type.
+- Ruling: only `State.OOMKilled`, the time limit, the output limit, pytest's exit codes 2 to 5 and a missing result make a run unfinished. A test that was skipped or failed before it was called leaves the run finished, with a doubt - "gap" by itself is for a crash, time and memory only - a person looks at a run that was called a crash before.
+- Ruling: a run stopped for what it prints is `too much output`, not a crash - it is our limit, so no gap by itself - a person looks.
+- Ruling: exit code 1 with every test passed is a doubt too - something failed, and silence should not count then - a miss that a person has to look at.
+- Ruling: the rule on `gap` by itself holds before the fix as well: `pytest stopped` on any run before leaves the cause to a person - one rule for both - none.
+- Ruling: the verdict of a bug reported before the fix whose fix is not shown silent reads `reported before, fix not shown silent` - the orchestrator's words.
 - Ruling: `noise` and the automatic `gap` win over a recorded cause, and the command says that it did not use it - decision of 2026-12-29 - none.
 - Ruling: named entries print their result and write no score file - a part of the list is no score - none.
-- Ruling: no `--jobs` - a run may take 2 GB of the machine's 4 GB, and a kill for memory would count against frayed - a full run is longer.
-- Ruling: `causes.toml` and `scores/` do not mark a score as `-dirty` - they change nothing that is measured - none.
-- Ruling: entries of our own have their own recipe - `entry.Containerfile` and the 18 verified images stay as they were - two recipes to keep alike.
+- Ruling: `--fill` writes into the file it is given, in one step, and refuses a file with an entry that the list does not have - causes belong in the score of the first run - none.
+- Ruling: `-dirty` also marks a score whose benchmark had uncommitted changes; `causes.toml` and `scores/` mark nothing - they change nothing that is measured - none.
+- Ruling: no `--jobs` - a run may take 2 GB of the machine's 4 GB - a full run is longer.
+- Ruling: `--verbose` is gone - what it showed is always shown.
 
 ## Before the first real run
 
 - Time: the 180 runs take 6 minutes without frayed (one plain pass of all 18: 116 s, 75 s of it in runs). With images and the setup check that makes about 9 minutes at the least. How much frayed slows these projects is not measured. A guess is 15 to 40 minutes. The limit of 10 minutes a run bounds it at 30 hours.
-- To record causes: score once, write `causes.toml`, score again, then commit both. There is no way to fill causes into a score without running again.
+- Save the terminal output: the score file has no output of the runs. Most bug tests fail before the fix, so expect about 30 lines for most bugs.
+- The first complete run is the score. Causes go into `causes.toml`, then `--fill`.
 - The score file holds what frayed reported, not what it recorded. To tell a gap from a blind spot, someone has to look in the machine, for example in the image `localhost/frayed-bench-<id>-frayed:<digest>`.
-- The plugin reads races at `Report._describe`. If frayed renames it, the setup check stops the score.
-- The branch sits on `main` with #11 (futures, events, conditions and more), and the stand-ins ran on that frayed.
+- The plugin reads races at `Report._describe` and dead threads at `threading._make_invoke_excepthook`. If frayed renames the first, the setup check stops the score; a Python without the second stops the plugin.
 
 ## Not verified
 
-- No entry of the list ran with frayed, and no frayed layer was built on a real entry's image. A layer that does not build stops the command before the first run.
+- No entry of the list ran with frayed, and this run of the work built no frayed layer on a real entry's image (the reviewer built all 18). A layer that does not build stops the command before the first run.
 - That two scorings give the same verdicts is shown on the stand-ins only. On the real list a race that depends on timing may show in one scoring and not in the next.
+- Not counted as a dead thread: one started with `_thread.start_new_thread`, or one in a child process.
 - Whether the plugin fits under `pytest-xdist`. No entry installs it.
 
 ## Review
 
-Level low, two inline passes over the changes since `6702ec9`. Fixed: `--limit 0` would have removed Podman's time limit; `causes.toml` would have marked a score as dirty; one README sentence. No finding was rejected. The orchestrator then decided that a bug is not caught when a run after the fix did not finish; that is in, with its tests. An independent review follows.
+Level low, two inline passes over the changes since `6702ec9`. Fixed: `--limit 0` would have removed Podman's time limit; `causes.toml` would have marked a score as dirty; one README sentence. An independent review of `6f5ffb5` then found 11 things, all fixed in `866e21c`:
+
+| Finding | Fix |
+|---------|-----|
+| 1. A run on the fix counted as silent although it proved nothing | `rule.doubts`; any doubt or unfinished run after the fix, no catch |
+| 2. A mistake of the setup became a gap | `pytest stopped`, no automatic cause |
+| 3. The setup check knew one kind of race and lock | A counter for each kind, each by name, no error inside frayed |
+| 4. One failure lost all results, and a second run replaced the first | Written after every entry, never replaced, `--fill` |
+| 5. A changed rule or list did not show | The benchmark's commit is in the file |
+| 6. No tests for the command | `tests/test_benchmark_score.py` |
+| 7. Two scorings could take each other's image | Images by id |
+| 8. A catch in a function without the fault looked like any other | `in_faulty_function`, and a line on the terminal |
+| 9. "silent on both" hid reports elsewhere | A line with their number |
+| 10. The text of a problem was thrown away | The end of the first such run and the first error inside frayed are shown |
+| 11. README: the last line | `caught X of Y` is the last line now |
