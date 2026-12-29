@@ -13,9 +13,15 @@ The other actions name a lock or a hand-off: `acquire`, `release`, `send` and `r
 A thread that was just started takes over from its starter with `start`, which is the
 only one to tell who started it.
 
+`prepare` and `pass` are a hand-off in two parts. What a thread prepares for a channel
+is what its next `pass` to that channel hands over.
+
 A race is found by the step that completes it, and is named after the object and the key
 of that step. Its kind is that of the sequence. `races` lists each with each step that
 finds it, as `[start, end, other, step]`, with the steps counted from 1.
+
+The locks listed as `unordered` only keep others out, as those of the standard library
+do.
 """
 
 import dis
@@ -40,7 +46,7 @@ import pytest
 
 from frayed import runtime
 from frayed.core import python
-from frayed.core.events import ALL_ITEMS, Core, Effect, Key, SequenceKind
+from frayed.core.events import ALL_ITEMS, Core, Effect, Key, Prepared, SequenceKind
 from frayed.core.python import PythonCore
 
 CORES: list[Callable[[], Core]] = [PythonCore]
@@ -99,6 +105,8 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
     core.register(sequences)
     things: dict[str, Thing] = {}
     channels: dict[str, Any] = {}
+    prepared: dict[tuple[int, str], Any] = {}
+    unordered = trace.get("unordered", [])
     threads = Threads()
 
     def perform(action: str, *details: Any) -> None:
@@ -121,9 +129,15 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
         else:
             name = details[0]
             if name not in channels:
-                channels[name] = core.new_channel()
+                channels[name] = core.new_channel(orders=name not in unordered)
             if action == "start":
                 core.on_receive(channels[name], start=True)
+            elif action == "prepare":
+                made = core.on_prepare(channels[name])
+                prepared[threading.get_ident(), name] = made
+            elif action == "pass":
+                made = prepared.pop((threading.get_ident(), name))
+                core.on_pass(channels[name], made)
             else:
                 getattr(core, f"on_{action}")(channels[name])
 
@@ -166,6 +180,29 @@ class Nosy:
     def __hash__(self) -> int:
         self.action()
         return 1
+
+
+def test_hand_overs_that_nobody_receives_do_not_pile_up() -> None:
+    core = PythonCore()
+    channel = core.new_channel()
+    threads = Threads()
+    prepared: dict[str, Prepared] = {}
+
+    def prepare(name: str) -> None:
+        prepared[name] = core.on_prepare(channel)
+
+    def hand_over(name: str) -> None:
+        core.on_pass(channel, prepared[name])
+
+    try:
+        for _ in range(100):
+            for name in ("a", "b"):
+                threads.run(name, partial(prepare, name))
+            for name in ("a", "b"):  # `b` is overtaken, and can't be put behind `a`
+                threads.run(name, partial(hand_over, name))
+        assert len(channel.passed) <= 1
+    finally:
+        threads.stop()
 
 
 def test_events_from_a_finalizer_inside_the_core_are_ignored() -> None:
@@ -211,6 +248,31 @@ def test_dead_dicts_are_forgotten_during_a_test() -> None:
     # What is still in use is remembered.
     core.on_read(kept, ("k",), 1)
     assert len(core.take_races()) == 1
+
+
+@pytest.mark.parametrize("depth", [0, 1])
+def test_a_lock_that_could_not_be_taken_does_not_count_as_held(
+    depth: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = PythonCore()
+    lock = core.new_channel()
+    for _ in range(depth):  # an `RLock` that the thread has already
+        core.on_acquire(lock)
+    core.on_send(lock)  # so that there is something to learn
+
+    def too_deep(*args: object) -> None:
+        raise RecursionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(python, "_learn", too_deep)
+        with pytest.raises(RecursionError):
+            core.on_acquire(lock)
+    thread = core._thread(core._test)
+    assert (lock in thread.held, lock.holder is thread.id) == (depth > 0, depth > 0)
+    for _ in range(depth):
+        core.on_release(lock)
+    assert not thread.held
+    assert lock.holder is None
 
 
 def test_nothing_is_kept_while_there_is_only_one_thread() -> None:
@@ -747,6 +809,33 @@ def test_a_left_over_entry_says_nothing_about_a_new_object() -> None:
     with another_thread():
         leave_an_entry_behind(core, thing)
         increment(core, thing)
+    assert core.take_races() == []
+
+
+def test_an_object_let_go_as_its_entry_is_made_ends_the_search_for_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    core = PythonCore()
+    thing: dict[str, int] = {}  # without weak-reference support, so it is kept
+    keep_alive, keep_back = core._keep_alive, python._keep_back
+    searched = list[int]()
+
+    def and_let_go(shard: Any, owner: object) -> Any:
+        strong = keep_alive(shard, owner)
+        # As another thread does that cleans up and takes the object for garbage
+        assert strong is not None
+        strong.target = None
+        return strong
+
+    def counted(waiting: Any, items: Any) -> None:
+        searched.append(1)
+        assert len(searched) < 10, "the search for an entry does not end"
+        keep_back(waiting, items)
+
+    monkeypatch.setattr(core, "_keep_alive", and_let_go)
+    monkeypatch.setattr(python, "_keep_back", counted)
+    with another_thread():
+        core.on_write(thing, "n", 2)
     assert core.take_races() == []
 
 

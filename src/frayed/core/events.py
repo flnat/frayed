@@ -69,14 +69,22 @@ class Channel(Protocol):
     """Carries ordering from one thread to another. Only its core looks inside."""
 
 
+class Prepared(Protocol):
+    """A hand-off that is made and not passed on yet. Only its core looks inside."""
+
+
 class Core(Protocol):
     def register(self, sequences: Mapping[int, Starts]) -> None:
         """Add the sequences found in one module, by the site they end at."""
 
-    def new_channel(self, lock: object | None = None) -> Channel:
+    def new_channel(self, lock: object | None = None, orders: bool = True) -> Channel:
         """Return a channel for a hand-off, or for `lock`.
 
         A core keeps no lock alive. It can ask later whether `lock` still exists.
+
+        With `orders` False, for a lock that only keeps others out. A write that holds
+        it can't come between the two ends of a sequence that held it all along. It
+        orders nothing, and no lock is ever split by it.
         """
 
     def on_read(
@@ -116,8 +124,25 @@ class Core(Protocol):
     def on_release(self, lock: Channel) -> None:
         """Call before the real release."""
 
+    def on_exit(self, channel: Channel) -> None:
+        """Call as a thread ends, to hand over to whoever joins it. That covers what the
+        thread still does after this, in finalizers of its thread-local data.
+        """
+
     def on_send(self, channel: Channel) -> None:
         """Call before the real hand-off, such as `Thread.start` or `Queue.put`."""
+
+    def on_prepare(self, channel: Channel) -> Prepared:
+        """Do the part of `on_send` that takes memory, ahead of `on_pass`."""
+
+    def on_pass(self, channel: Channel, prepared: Prepared) -> None:
+        """Hand over what `on_send` would at this point, by the `channel` that was given
+        to `on_prepare`. Call before the real hand-off can be seen.
+
+        If the thread has received nothing since `on_prepare`, it takes no memory that
+        could start a garbage collection, so it can be called under a lock that a
+        finalizer may need.
+        """
 
     def on_receive(self, channel: Channel, start: bool = False) -> None:
         """Call after the real hand-off, such as `Thread.join` or `Queue.get`.

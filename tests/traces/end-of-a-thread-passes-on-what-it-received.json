@@ -1,0 +1,14 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["inner", "read", "c.k", 1],
+    ["inner", "write", "c.k", 2],
+    ["inner", "exit", "inner ended"],
+    ["outer", "receive", "inner ended"],
+    ["outer", "exit", "outer ended"],
+    ["main", "receive", "outer ended"],
+    ["main", "read", "c.k", 1],
+    ["main", "write", "c.k", 2]
+  ],
+  "races": []
+}

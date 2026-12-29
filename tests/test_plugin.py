@@ -143,7 +143,7 @@ def test_everything_is_put_back_after_the_run(
         import sys, threading, queue, pytest
         def state():
             t, q = threading.Thread, queue.Queue
-            return [threading.Lock, threading.RLock, t.start, t.join,
+            return [threading.Lock, threading.RLock, threading._CRLock, t.start, t.join,
                     t._bootstrap_inner, q.put, q.get, q.task_done, q.join,
                     len(sys.meta_path)]
         before = state()

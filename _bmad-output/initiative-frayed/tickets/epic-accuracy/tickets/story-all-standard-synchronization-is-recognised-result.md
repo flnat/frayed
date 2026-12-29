@@ -102,11 +102,11 @@ The verdict was "not ready". Commits are on `standard-sync` after `0b58e51`. S i
 | R12 | `result()` receives nothing from an exception class | Fixed | `19a35d1`, S `test_a_result_that_raises_a_class_of_exception_is_received` |
 | R13 | `pool.submit(threading.Lock)` and a wait on `all_tasks_done` | Both fixed | `19a35d1`, S `test_what_a_task_makes_is_not_the_librarys_own`, `test_a_wait_for_all_tasks_of_a_queue_receives_them` |
 | R14 | Connections from a semaphore and a `deque` are reported | In the guide | `c48e7db` |
-| R15 | A semaphore with several permits hides races | Kept (coordinator). In the guide with the ruling on `Semaphore(1)`. AD-2's list: already on `real-locks` (`09c2da8`) | `c48e7db` |
+| R15 | A semaphore with several permits hides races | Kept (coordinator). In the guide with the ruling on `Semaphore(1)`. AD-2's list: already on `real-locks` | `c48e7db` |
 | R16 | Threads that share an executor are ordered by it | Process pools: fixed. Thread pools and `multiprocessing.pool.ThreadPool`: noted on ticket 3.4 and named in the guide | `ab9c648`, `3752b04`, S `test_a_process_pool_does_not_order_those_who_share_it`, `test_a_process_task_comes_after_its_submission` |
-| R17 | "A call that fails or times out hands nothing over" is not true | `put` that raises `Full` or after `shutdown`: already fixed on `real-locks` (`a3eba04`, S1). `task_done` once too often: the guide says so | `c48e7db` |
+| R17 | "A call that fails or times out hands nothing over" is not true | `put` that raises `Full` or after `shutdown`: already fixed on `real-locks` (S1). `task_done` once too often: the guide says so | `c48e7db` |
 | R18 | Rules that can break unnoticed | Each of the six, the late sends, the two `setdefault` calls, `release(0)`, `notify_all` without a waiter and the buffered `map` has a test, checked by breaking the rule. The fault test goes by qualified name, checks results, and now covers `queue.Queue` and a process pool | `e87ee75` |
-| R19 | AD-8 and a note on ticket 3 are out of date | AD-8: already updated on `real-locks` (`09c2da8`), and again for one clock per future. The note: fixed | `c48e7db` |
+| R19 | AD-8 and a note on ticket 3 are out of date | AD-8: already updated on `real-locks`, and there again for one clock per future. The note: fixed | `c48e7db` |
 
 Rulings of this round. The first two replace the rulings above on the table and on the two clocks of a future.
 

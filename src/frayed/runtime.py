@@ -26,7 +26,15 @@ from types import (
 )
 from typing import Any, cast
 
-from frayed.core.events import ALL_ITEMS, Channel, Core, Effect, Key, Weak
+from frayed.core.events import (
+    ALL_ITEMS,
+    Channel,
+    Core,
+    Effect,
+    Key,
+    Prepared,
+    Weak,
+)
 
 _core: Core | None = None
 _faults: list[str] = []
@@ -46,13 +54,14 @@ def activate(core: Core) -> Callable[[], None]:
 
     A run can start inside another one, as with `pytest.main` in a test.
     """
-    global _core, _faults
-    before = _core, _faults
-    _core, _faults = core, []
+    global _core, _faults, lost_event
+    before = _core, _faults, lost_event
+    faults: list[str] = []
+    _core, _faults, lost_event = core, faults, faults.append
 
     def restore() -> None:
-        global _core, _faults
-        _core, _faults = before
+        global _core, _faults, lost_event
+        _core, _faults, lost_event = before
         # It wasn't told what has put threads in order in the meantime, so it forgets
         # what it knows.
         if _core is not None:
@@ -72,6 +81,12 @@ def deactivate() -> None:
     """Stop sending events. Rewritten modules keep working."""
     global _core
     _core = None
+
+
+# Records that an event was lost for want of stack. Without a frame of its own, for
+# which there may be no room.
+lost_event = _faults.append
+LOST = "an event was lost at the recursion limit\n"
 
 
 def faults() -> list[str]:
@@ -148,11 +163,11 @@ def _handler_codes() -> list[CodeType]:
     return codes
 
 
-def new_channel(lock: object | None = None) -> Channel | None:
+def new_channel(lock: object | None = None, orders: bool = True) -> Channel | None:
     core = _core
     if core is not None:
         try:
-            return core.new_channel(lock)
+            return core.new_channel(lock, orders)
         except Exception:
             record_fault()
     return None
@@ -181,6 +196,34 @@ def sending(channel: Channel | None) -> None:
     if core is not None and channel is not None:
         try:
             core.on_send(channel)
+        except Exception:
+            record_fault()
+
+
+def exiting(channel: Channel | None) -> None:
+    core = _core
+    if core is not None and channel is not None:
+        try:
+            core.on_exit(channel)
+        except Exception:
+            record_fault()
+
+
+def preparing(channel: Channel | None) -> Prepared | None:
+    core = _core
+    if core is not None and channel is not None:
+        try:
+            return core.on_prepare(channel)
+        except Exception:
+            record_fault()
+    return None
+
+
+def passing(channel: Channel | None, prepared: Prepared) -> None:
+    core = _core
+    if core is not None and channel is not None:
+        try:
+            core.on_pass(channel, prepared)
         except Exception:
             record_fault()
 

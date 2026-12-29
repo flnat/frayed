@@ -55,7 +55,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04
 - **Prevents:** missing sequences whose steps are each locked, but separately.
-- **Rule:** Each thread keeps two vector clocks. The *full* clock advances on locks and hand-offs, the *hand-off* clock on hand-offs only: start/join, queue, future, event, condition.
+- **Rule:** Each thread keeps two vector clocks. The *full* clock advances on locks and hand-offs, the *hand-off* clock on hand-offs only: start/join, queue, future, event, condition, semaphore, barrier.
   - **Unsynchronized:** the full clock does not order the write and the sequence.
   - **Split lock:** the full clock does order them, but the hand-off clock does not; both ends of the sequence hold the same lock from *different* acquisitions, and the other write holds that lock too.
 - **Why:** one clock with locks included misses split locks whenever the threads happen not to overlap. One without locks raises false alarms on objects passed through a locked list.
@@ -95,8 +95,8 @@ flowchart LR
 ### AD-8 — Standard-library internals stay invisible (tested)
 
 - **Binds:** E01, E03
-- **Prevents:** two unrelated `queue.put` calls seeming to order two threads.
-- **Rule:** Locks created inside `threading`, `queue`, `concurrent.futures` and `logging` are the original, untracked ones. The lock of a bare `Condition()` counts as created by whoever made the condition. Their meaning is modelled instead: `put` comes before `get`, `set` before `wait`, `set_result` before `result`. Each such object has one merged clock. That can order too much, which causes a miss and not a false alarm (INV-4).
+- **Prevents:** two unrelated `queue.put` calls seeming to order two threads, and correct code that runs under a lock of the library being reported.
+- **Rule:** A lock that `threading`, `queue`, `concurrent.futures`, `logging` or `unittest.mock` makes for itself keeps others out and orders nothing: a write that holds it can't come between the ends of a sequence that held it all along, and it neither orders two threads nor counts as a split lock. One thing orders through such a lock: a program that takes the lock of a `queue.Queue`, directly or with one of its conditions, receives from every earlier `put` of that queue, and one that takes it in `with q.all_tasks_done:`, to wait for the tasks, also from every `task_done`. So a queue class that takes its own lock does not order its workers. The locks inside an `Event`, a semaphore or a future of the standard library stay the original ones, because no code of the program runs under them. In a subclass of the program it can, and a `Barrier` runs its action under its lock, so those are tracked. The lock of a bare `Condition()` counts as created by whoever made the condition, and a lock that a mock passes on or `mock.patch` makes counts as the program's. A lock that another module of the library makes for itself orders like one of the program: frayed can't tell whether it is how the module hands something over, and rather misses a race (INV-4). What `threading`, `queue`, `concurrent.futures` and `logging` make for themselves, such as the conditions of a queue, orders nothing either. Their meaning is modelled instead: `put` comes before `get`, `set` before `wait`, `set_result` before `result`. Each such object has one merged clock, or a few where one would order what never is ordered: a barrier has a new one for each round, and a queue one each for its items, its tasks and its shutdown. A merged clock can order too much, which causes a miss and not a false alarm (INV-4).
 
 ### AD-9 — A location is an owner plus a key
 
@@ -199,13 +199,16 @@ CI runs ruff, mypy and the tests on 3.14 and 3.15, both builds, on Linux, plus f
 ```python
 class Core(Protocol):
     def register(self, sequences: Mapping[int, Starts]) -> None: ...
-    def new_channel(self, lock: object | None = None) -> Channel: ...  # `lock` for the channel of a lock
+    def new_channel(self, lock: object | None = None, orders: bool = True) -> Channel: ...  # `lock` for the channel of a lock
     def on_read(self, owner: object, key: Key, site: int, call: Hashable | None = None) -> None: ...  # before or after the read, see AD-5
     def on_untracked_read(self, site: int, call: Hashable | None = None) -> None: ...  # that line reads something untracked
     def on_write(self, owner: object, key: Key, site: int, effect: Effect = Effect.SET, call: Hashable | None = None) -> None: ...  # after the real write
     def on_acquire(self, lock: Channel) -> None: ...     # after the real acquire
     def on_release(self, lock: Channel) -> None: ...     # before the real release
     def on_send(self, channel: Channel) -> None: ...     # before start, put
+    def on_prepare(self, channel: Channel) -> Prepared: ...  # what of on_send takes memory
+    def on_pass(self, channel: Channel, prepared: Prepared) -> None: ...  # the rest of it
+    def on_exit(self, channel: Channel) -> None: ...     # as a thread ends, for join
     def on_receive(self, channel: Channel, start: bool = False) -> None: ...  # after join, get; `start` in a new thread
     def take_races(self) -> list[Race]: ...              # after each phase of a test
     def end_test(self) -> None: ...                      # forgets every access
@@ -213,7 +216,7 @@ class Core(Protocol):
     def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 
-This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets, removes, or stores the very object that it read (`SAME`), and the key `ALL_ITEMS` stands for a whole container.
+This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The end of a thread is `on_exit`, because the finalizers of its thread-local data run after its last event: what it hands over covers them, and the core keeps the thread's state until they have run. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. A channel made with `orders=False` stands for a lock that only keeps others out (AD-8). A hand-off can come in two parts, `on_prepare` and `on_pass`, for a `put` that only hands over once the item is in: a garbage collection that started then, under the queue's lock, could run a finalizer that needs that lock. So `on_pass` takes no memory that could start one, unless the thread has received something since `on_prepare`. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets, removes, or stores the very object that it read (`SAME`), and the key `ALL_ITEMS` stands for a whole container.
 
 ## Capability map
 

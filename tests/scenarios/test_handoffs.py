@@ -910,3 +910,21 @@ with ThreadPoolExecutor(2) as pool:
 @pytest.mark.parametrize("body", STILL_REPORTED.values(), ids=STILL_REPORTED.keys())
 def test_race_next_to_it_is_reported(run: Run, body: str) -> None:
     assert_reported(scenario(run, body))
+
+
+# A thread that only looks into a queue under its lock is told what was put there, like
+# one that takes everything out. frayed can't tell them apart, so this race is missed.
+# It is reported if the thread looks before the `put`.
+def test_a_race_behind_a_look_into_a_queue_is_missed(run: Run) -> None:
+    body = """
+q = queue.Queue()
+def first():
+    FIRST()
+    q.put(1)
+def second():
+    with q.mutex:
+        len(q.queue)
+    SECOND()
+after(first, second)
+"""
+    assert_quiet(scenario(run, body, "unlocked"))

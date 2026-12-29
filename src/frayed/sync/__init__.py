@@ -4,17 +4,18 @@ import sys
 import threading
 from collections import deque
 from collections.abc import Callable
-from concurrent.futures import thread
+from concurrent.futures import _base, thread
 from types import FrameType
 from typing import Any, Final
 
 from frayed import runtime
 from frayed.core.events import Channel
 
-# As they were when frayed was imported: a test can replace either, and its stand-in
-# would then be called whenever the program makes a lock or a queue, or a process pool
-# ends a task.
+# As they were when frayed was imported: a test can replace them, and its stand-ins
+# would then be called whenever the program makes or takes a lock or a queue, or a
+# process pool ends a task.
 getframe: Final = sys._getframe
+getframemodulename: Final = sys._getframemodulename
 current_thread: Final = threading.current_thread
 
 # What these modules make for themselves is a detail of a queue, a future and so on.
@@ -24,6 +25,8 @@ INTERNAL = ("threading", "queue", "concurrent.futures", "logging")
 # Making one of these objects is part of making another one, whose caller counts. Taken
 # now, before anything is replaced.
 _PART_OF_ANOTHER = (
+    # A function that makes a lock for its caller.
+    getattr(threading.RLock, "__code__", None),
     # `Condition()` makes the lock that its user then holds.
     threading.Condition.__init__.__code__,
     threading.BoundedSemaphore.__init__.__code__,
@@ -31,13 +34,68 @@ _PART_OF_ANOTHER = (
     threading.Timer.__init__.__code__,
 )
 
+# The locks that these make need no events, unless a subclass of the program takes them,
+# see `for_itself_alone`. A barrier runs the program's action under its lock.
+HELD_ONLY_BY_THREADING = (
+    threading.Event.__init__.__code__,
+    threading.Semaphore.__init__.__code__,
+)
+
 # Here a thread pool calls a task. What that makes is the user's, also if the task is a
 # class of the standard library, as in `pool.submit(threading.Event)`.
 _CALLS_A_TASK = thread.WorkerContext.run.__code__
 
+# Where `unittest.mock` calls what stands behind a mock, such as `wraps`, and where
+# `mock.patch` calls its `new_callable`. What that makes is the user's too.
+_CALLS_FOR_THE_PROGRAM = ("_execute_mock_call", "__enter__")
+
+
+_FUTURE = _base.Future.__init__.__code__
+_HANDOFFS = f"{__name__}.handoffs"
+
+
+def made_for_a_future(frame: FrameType | None) -> bool:
+    """Whether a lock is that of the condition of a future of the standard library.
+
+    No code of the program runs under it, and `futures.wait` holds that of every future
+    at once, which takes long if each of them is recorded.
+    """
+    while frame and frame.f_globals.get("__name__") in ("threading", _HANDOFFS):
+        frame = frame.f_back
+    return (
+        frame is not None
+        and frame.f_code is _FUTURE
+        and for_itself_alone(frame.f_locals.get("self"))
+    )
+
+
+def for_itself_alone(made: object) -> bool:
+    """Whether only the standard library ever holds the lock inside `made`. A subclass
+    of the program can run code under it.
+    """
+    return type(made).__module__.partition(".")[0] in ("threading", "concurrent")
+
 
 def made_internally(frame: FrameType | None) -> bool:
-    """Whether the standard library makes an object for itself, called from `frame`."""
+    """Whether `INTERNAL` makes an object for itself, called from `frame`."""
+    module = _maker(frame)
+    return any(module == name or module.startswith(f"{name}.") for name in INTERNAL)
+
+
+def made_by_library(frame: FrameType | None) -> bool:
+    """Whether a lock that is made here keeps others out and orders nothing.
+
+    Those are the locks that threads share who merely use the same queue, handler or
+    mock. Of any other module's lock, frayed can't tell whether it is how that module
+    hands something over, and rather misses a race than reports correct code.
+    """
+    return made_internally(frame) or _maker(frame) == "unittest.mock"
+
+
+def _maker(frame: FrameType | None) -> str:
+    """The module that makes an object, called from `frame`. Empty if that is none of
+    frayed's business, as for what a task of a pool makes.
+    """
     while frame:
         module = frame.f_globals.get("__name__")
         if not isinstance(module, str):
@@ -46,11 +104,12 @@ def made_internally(frame: FrameType | None) -> bool:
         if not ours and all(frame.f_code is not code for code in _PART_OF_ANOTHER):
             if frame.f_code is _CALLS_A_TASK:
                 break
-            return any(
-                module == name or module.startswith(f"{name}.") for name in INTERNAL
-            )
+            if module == "unittest.mock":
+                if frame.f_code.co_name in _CALLS_FOR_THE_PROGRAM:
+                    break
+            return module
         frame = frame.f_back
-    return False
+    return ""
 
 
 # An object's clocks are kept in a private part of it: the condition that it is built
@@ -119,6 +178,12 @@ def channel_of(holder: object, name: str) -> Channel | None:
         return None
 
 
+def clock_of(condition: object, name: str) -> Channel | None:
+    """The clock that a condition has as `name`, without making one."""
+    clocks = getattr(getattr(condition, "_waiters", None), CLOCKS, None)
+    return clocks.get(name) if isinstance(clocks, Clocks) else None
+
+
 def set_clock(holder: object, name: str, clock: Channel | None) -> None:
     """Use `clock` as `name` on `holder`. With None, nothing is ordered by it."""
     try:
@@ -172,10 +237,18 @@ def take_over(holder: Any, name: str) -> None:
 
 
 class Patches:
-    """Attributes that were replaced, and how to put them back."""
+    """Attributes that were replaced, and how to put them back.
+
+    A program can hold on to a method that was replaced, and call it after that, down to
+    the end of the interpreter, when frayed's modules have been emptied under it. So
+    every public method looks at `live` first. Once that says no, it needs nothing from
+    a module of frayed.
+    """
 
     def __init__(self) -> None:
         self._undo: list[Callable[[], None]] = []
+        # A list, so that the closures that hold it see the change
+        self.live = [True]
 
     def set(self, owner: Any, name: str, value: object) -> None:
         original = getattr(owner, name)
@@ -183,6 +256,7 @@ class Patches:
         setattr(owner, name, value)
 
     def undo(self) -> None:
+        self.live[0] = False
         while self._undo:
             self._undo.pop()()
 

@@ -10,6 +10,10 @@ pytest_plugins = ["pytester"]
 
 type Run = Callable[..., pytest.RunResult]
 
+# The `consecutive` lines of a run whose first fault inside frayed is an event that was
+# lost for want of stack
+LOST = ["*The analysis is incomplete*", "an event was lost at the recursion limit"]
+
 
 # Built in and no `OSError`: only how it was raised tells that it isn't frayed's.
 class TimedOut(Exception):
@@ -54,6 +58,7 @@ def run(pytester: pytest.Pytester) -> Run:
         *options: str,
         frayed: bool = True,
         incomplete: bool = False,
+        timeout: float | None = None,
     ) -> pytest.RunResult:
         files = {
             "app": dedent(app),
@@ -61,7 +66,10 @@ def run(pytester: pytest.Pytester) -> Run:
         }
         pytester.makepyfile(**files)
         flags = ["--frayed"] if frayed else []
-        result = pytester.runpytest_subprocess("-p", "no:xdist", *flags, *options)
+        # With a time limit, a run that hangs fails the test instead of the session.
+        result = pytester.runpytest_subprocess(
+            "-p", "no:xdist", *flags, *options, timeout=timeout
+        )
         if not incomplete:
             result.stdout.no_fnmatch_line("*The analysis is incomplete*")
         return result

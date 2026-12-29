@@ -1,0 +1,14 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["t", "read", "c.k", 1],
+    ["t", "write", "c.k", 2],
+    ["t", "exit", "finished"],
+    ["t", "send", "from the finalizer"],
+    ["t", "write", "c.k", 3],
+    ["main", "receive", "finished"],
+    ["main", "read", "c.k", 1],
+    ["main", "write", "c.k", 2]
+  ],
+  "races": []
+}
