@@ -25,7 +25,7 @@ A developer runs one command and learns how many of the 18 frozen bugs the curre
 ## Requirements
 
 - **E02-REQ-07 — One command:** WHEN a developer runs the benchmark command, the benchmark shall run every entry five times on each commit and print the score.
-- **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function, all five runs after the fix finish and none of them reports one.
+- **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function, none of the five runs after the fix reports one, and each of those five shows that silence: it finishes, every test passes, no thread ends with an exception, frayed has no error inside, and frayed analysed every file with a faulty function.
 - **E02-REQ-09 — Setup check:** IF frayed does not report an unlocked counter, or reports a locked one, THEN the benchmark shall stop without a score.
 - **E02-REQ-10 — Cause of a miss:** WHEN a bug is not caught, the benchmark shall record one cause from the experiment's table: gap, noise or blind spot.
 - **E02-REQ-11 (OKR-1) — Recorded score:** WHEN a run ends, the benchmark shall write the score, the frayed version and the verdict for each bug to a file.
@@ -41,7 +41,7 @@ The three causes, from the experiment. If a second one also fits, the miss is no
 
 ## Invariants & Boundaries
 
-- INV-3: a correct program produces no report. Here it means that reports on the fixed version count against frayed.
+- INV-3 (Evidence): every report names the file and line of the sequence and of the access that can interrupt it. The score file fulfils it by naming the places of each race.
 - Must not change: the list, the commits, the named functions, the tests of the entries, and anything under `src/`.
 - frayed runs on no entry of the list while this story is built. Everything is shown on small programs of our own. The first real run follows when the conditions in story 1 are met.
 - All rules of story 1 for running other people's code stay in force: only in the machine, tests without network, no project code in a build step.
@@ -57,7 +57,7 @@ The three causes, from the experiment. If a second one also fits, the miss is no
 | E02-REQ-10 | A miss without a recorded cause | The command names the bug, writes the score file and marks the cause as missing | Container run |
 | E02-REQ-11 | The file after a run | Score, frayed's version and commit, verdict, cause and number of reports for each bug and side | Reading the file |
 | E02-REQ-12 | A stand-in that never ends, with a shorter limit | The run is stopped and counted as a run without a report; the other entries go on | Container run |
-| INV-3 | The whole command twice on the same frayed | The same score and verdicts | Two runs |
+| INV-3 | The score file after a run | Each race with the file and line of its three places | Reading the file |
 
 Verify: The command prints a score out of the number of frozen bugs, and running it twice on the same frayed version gives the same score.
 
@@ -78,3 +78,5 @@ Verify: The command prints a score out of the number of frozen bugs, and running
 - Decision: 2026-12-29 — `lightning-21618` stays, although its fix only swallows the error and leaves the race in. A correct detector reports both versions, so by E02-REQ-08 it can hardly count as caught, and 17 is the best score to expect. Known before frayed ran on any entry. Dropping it now would shape the list.
 - Decision: 2026-12-29 — Building this can start before tickets 1.6 and 3.3 are on `main`, because it needs no run on the list. The first real run waits for them.
 - Decision: 2026-12-29 — A bug is not caught when a run after the fix did not finish, by a crash, memory or time: a catch means reported before the fix and silent after it, and such a run has not shown silence. Reported before and not after, with such a run, is a verdict of its own, so that a recorded cause can go stale against it, and the command sets `gap` with how many runs did not finish and why. A race inside a changed function in a run after the fix stays `noise`, finished or not, except in a run stopped for time, which counts as silent. Before the fix one reporting run is still enough. A test that fails is a finished run. Decided before frayed ran on any entry of the list.
+- Decision: 2026-12-29 — After an independent review: a run after the fix shows silence only if it proved something. It finished, every test passed (none failed, none skipped, subtests included), no thread ended with an exception, also where the project silences the warning, frayed had no error inside, and frayed analysed every file with a faulty function. If one of the five runs doesn't, the verdict is `reported before, fix not shown silent`, with the reason of each run. This replaces "A test that fails is a finished run" above for the runs after the fix; before the fix one reporting run is still enough. The command sets `gap` by itself only if all runs in question crashed or ran out of time or memory; otherwise a person gives the cause. pytest's own exit codes 2 to 5 are `pytest stopped`. Decided before frayed ran on any entry of the list.
+- Decision: 2026-12-29 — The first complete run of a commit is its score. No score file is replaced, and causes are filled into the file without running again (`score.py --fill`). The setup check has an unlocked and a locked counter for each kind of race and of place, each checked by name.

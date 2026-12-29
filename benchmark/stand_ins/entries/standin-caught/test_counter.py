@@ -10,5 +10,6 @@ def test_counter_from_two_threads() -> None:
         thread.start()
     for thread in threads:
         thread.join()
-    # On purpose: a test that fails is still a finished run, so this stays caught.
-    raise AssertionError("fails on both commits")
+    # Like the test of a real bug, this fails before the fix. That is a finished run
+    # all the same, and what frayed reports in it counts.
+    assert "lock" in shared.__code__.co_freevars, "the counter has no lock"

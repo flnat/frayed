@@ -1,9 +1,16 @@
-# The setup check of score.py: frayed has to report the unlocked counter (before)
-# and must not report the locked one (after), or there is no score.
+# The setup check of score.py: frayed has to report each of these unlocked counters
+# (before) and must not report a locked one (after), or there is no score.
 
 [[entry]]
 id = "setup-counter"
 test = ["bench_test/test_counter.py"]
 pythonpath = ["."]
-functions = ["counter.py::Counter.add"]
+functions = [
+    "counter.py::Counter.add",
+    "counter.py::Counter.add_item",
+    "counter.py::Counter.settle",
+    "counter.py::Counter.look_up",
+    "counter.py::add_global",
+    "counter.py::create_counter.<locals>.counter",
+]
 faulty = ["counter.py::Counter.add"]

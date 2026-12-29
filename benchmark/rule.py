@@ -6,9 +6,8 @@ and the function as frayed names it.
 """
 
 import tomllib
-from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 Place = tuple[str, int, str]
 Race = tuple[Place, Place, Place]
@@ -17,7 +16,7 @@ CAUGHT = "caught"
 BOTH = "reported on both"
 NEITHER = "silent on both"
 ONLY_AFTER = "reported only on the fix"
-# Reported before the fix and not after it, but a run after it did not finish.
+# Reported before the fix and not after it, but not every run after it shows silence.
 UNSHOWN = "reported before, fix not shown silent"
 MISSES = (BOTH, NEITHER, ONLY_AFTER, UNSHOWN)
 VERDICTS = {
@@ -29,17 +28,68 @@ VERDICTS = {
 CAUSES = ("gap", "noise", "blind spot")
 MISSING = "missing"  # a miss for which no cause is recorded
 
+# The ways in which a run does not finish.
+CRASH = "crash"
+TIME = "time"
+MEMORY = "memory"
+# It was stopped because of what it printed, which is our limit and no crash.
+TOO_MUCH_OUTPUT = "too much output"
+# pytest gave up by itself: a wrong option, a test that is not there, a failed import.
+# That can well be a mistake of ours, so a person has to look.
+PYTEST_STOPPED = "pytest stopped"
+# The ways that are a gap of frayed's without anybody looking.
+GAPS = frozenset({CRASH, TIME, MEMORY})
+
+# What a test that did not pass is called, by pytest's word for it.
+OUTCOMES = {"failed": "a test failed", "skipped": "a test was skipped"}
+
 
 @dataclass(frozen=True)
 class Run:
     """One run of an entry's test with frayed."""
 
     races: tuple[Race, ...] = ()
-    unfinished: str = ""  # "time", "memory" or "crash"; empty if it ran to the end
+    unfinished: str = ""  # one of the ways above; empty if it ran to the end
+    doubts: tuple[str, ...] = ()  # what a finished run did not prove; see `doubts`
 
     def reported(self) -> tuple[Race, ...]:
         """What counts as reported. A run stopped for time counts as silent."""
-        return () if self.unfinished == "time" else self.races
+        return () if self.unfinished == TIME else self.races
+
+    def problem(self) -> str:
+        """Why this run does not show silence after the fix, or nothing."""
+        return self.unfinished or ", ".join(self.doubts)
+
+
+def doubts(
+    *,
+    outcomes: Iterable[str],
+    all_ran: bool,
+    exit_code: int,
+    thread_errors: int,
+    frayed_errors: int,
+    not_analysed: Sequence[str],
+) -> tuple[str, ...]:
+    """What a finished run did not prove. Without any of this its silence counts.
+
+    `outcomes` are pytest's words for how its tests ended, subtests included, and
+    `not_analysed` the files with a faulty function that frayed did not analyse.
+    """
+    bad = sorted(set(outcomes) - {"passed"})
+    found = [OUTCOMES.get(outcome, f"a test ended as {outcome}") for outcome in bad]
+    if not bad and not all_ran:
+        found.append("a test did not run")
+    elif not bad and exit_code:
+        found.append(f"pytest ended with exit code {exit_code}")
+    if thread_errors:
+        one = "a thread" if thread_errors == 1 else f"{thread_errors} threads"
+        found.append(f"{one} ended with an exception")
+    if frayed_errors:
+        one = "an error" if frayed_errors == 1 else f"{frayed_errors} errors"
+        found.append(f"{one} inside frayed")
+    if not_analysed:
+        found.append(f"frayed did not analyse {', '.join(not_analysed)}")
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -74,6 +124,27 @@ def reporting(runs: Sequence[Run], changed: Iterable[str]) -> int:
     return sum(any(inside(race, names) for race in run.reported()) for run in runs)
 
 
+def explain(judgement: Judgement, recorded: Recorded | None) -> Judgement:
+    """Add what a person recorded to what the runs show by themselves.
+
+    `judgement` is the one without a recorded cause. The verdict is never changed.
+    """
+    if recorded is None:
+        return judgement
+    if recorded.verdict != judgement.verdict:
+        stale = (
+            f"the recorded cause is stale: it was written for '{recorded.verdict}', "
+            f"the runs now show '{judgement.verdict}'"
+        )
+        return replace(judgement, notes=(stale,))
+    if judgement.cause == MISSING:
+        return replace(judgement, cause=recorded.cause, reason=recorded.reason)
+    if recorded.cause != judgement.cause:
+        unused = f"the recorded cause is not used: the runs show {judgement.cause}"
+        return replace(judgement, notes=(unused,))
+    return judgement
+
+
 def judge(
     before: Sequence[Run],
     after: Sequence[Run],
@@ -82,40 +153,34 @@ def judge(
 ) -> Judgement:
     """Count one bug: caught only if reported before the fix and silent after it.
 
-    Only runs that finished show silence: one that did not after the fix, and there is
-    no catch. Before the fix one reporting run is enough, whatever the others did.
+    Before the fix one reporting run is enough, whatever the others did. After it every
+    run has to show silence: with one that does not, there is no catch.
     """
     seen = reporting(before, changed) > 0, reporting(after, changed) > 0
     verdict = VERDICTS[seen]
-    stopped = Counter(run.unfinished for run in after if run.unfinished)
-    if verdict == CAUGHT and stopped:
+    unproven = {n: run for n, run in enumerate(after, 1) if run.problem()}
+    if verdict == CAUGHT and unproven:
         verdict = UNSHOWN
-    notes = []
-    if recorded and recorded.verdict != verdict:
-        notes.append(
-            f"the recorded cause is stale: it was written for '{recorded.verdict}', "
-            f"the runs now show '{verdict}'"
-        )
-        recorded = None
-    if verdict == CAUGHT:
-        return Judgement(verdict, None, "", tuple(notes))
 
-    # Two causes the runs show by themselves. Any other takes a person.
-    cause, reason = MISSING, ""
-    if verdict == BOTH:
+    # Three causes the runs show by themselves. Any other takes a person.
+    cause: str | None = MISSING
+    reason = ""
+    if verdict == CAUGHT:
+        cause = None
+    elif verdict == BOTH:
         cause, reason = "noise", "frayed reports both versions"
     elif verdict == UNSHOWN:
-        ways = ", ".join(f"{count} {how}" for how, count in sorted(stopped.items()))
-        left = f"{stopped.total()} of {len(after)} runs after the fix"
-        cause, reason = "gap", f"{left} did not finish ({ways})"
+        each = "; ".join(f"run {n}: {run.problem()}" for n, run in unproven.items())
+        left = f"{len(unproven)} of {len(after)} runs after the fix"
+        reason = f"{left} do not show silence: {each}"
+        if all(run.unfinished in GAPS for run in unproven.values()):
+            cause = "gap"
     elif all(run.unfinished for run in before):
         kinds = ", ".join(sorted({run.unfinished for run in before}))
-        cause, reason = "gap", f"no run before the fix finished ({kinds})"
-    if recorded and cause == MISSING:
-        cause, reason = recorded.cause, recorded.reason
-    elif recorded and recorded.cause != cause:
-        notes.append(f"the recorded cause is not used: the runs show {cause}")
-    return Judgement(verdict, cause, reason, tuple(notes))
+        reason = f"no run before the fix finished ({kinds})"
+        if all(run.unfinished in GAPS for run in before):
+            cause = "gap"
+    return explain(Judgement(verdict, cause, reason, ()), recorded)
 
 
 def recorded_causes(text: str, ids: Iterable[str]) -> dict[str, Recorded]:

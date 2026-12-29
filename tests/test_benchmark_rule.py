@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -74,15 +75,115 @@ def test_one_run_after_the_fix_that_did_not_finish_is_no_catch(how: str) -> None
     after = [SILENT] * 4 + [rule.Run(unfinished=how)]
     judgement = rule.judge([HIT] * 5, after, CHANGED)
     assert (judgement.verdict, judgement.cause) == (rule.UNSHOWN, "gap")
-    assert judgement.reason == f"1 of 5 runs after the fix did not finish (1 {how})"
+    assert judgement.reason == (
+        f"1 of 5 runs after the fix do not show silence: run 5: {how}"
+    )
     assert judgement.notes == ()
 
 
-def test_the_reason_counts_each_way_a_run_did_not_finish() -> None:
-    after = [SILENT, CRASHED, rule.Run(unfinished="time"), CRASHED, SILENT]
+def test_the_reason_names_each_run_that_shows_no_silence() -> None:
+    doubted = rule.Run(doubts=("a test failed", "an error inside frayed"))
+    after = [SILENT, CRASHED, rule.Run(unfinished="time"), doubted, SILENT]
     assert rule.judge([HIT] * 5, after, CHANGED).reason == (
-        "3 of 5 runs after the fix did not finish (2 crash, 1 time)"
+        "3 of 5 runs after the fix do not show silence: run 2: crash; run 3: time; "
+        "run 4: a test failed, an error inside frayed"
     )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        rule.Run(doubts=("a test failed",)),
+        rule.Run(unfinished=rule.PYTEST_STOPPED),
+        rule.Run(unfinished=rule.TOO_MUCH_OUTPUT),
+    ],
+)
+def test_the_cause_is_a_gap_by_itself_only_if_each_run_crashed_or_ran_out(
+    bad: rule.Run,
+) -> None:
+    for after in ([SILENT] * 4 + [bad], [SILENT] * 3 + [CRASHED, bad]):
+        judgement = rule.judge([HIT] * 5, after, CHANGED)
+        assert (judgement.verdict, judgement.cause) == (rule.UNSHOWN, rule.MISSING)
+        assert judgement.reason.startswith(f"{len(after) - after.count(SILENT)} of 5")
+    recorded = rule.Recorded("noise", rule.UNSHOWN, "Looked at it.")
+    judgement = rule.judge([HIT] * 5, after, CHANGED, recorded)
+    assert (judgement.cause, judgement.reason) == ("noise", "Looked at it.")
+
+
+def test_a_doubt_matters_only_after_the_fix() -> None:
+    doubted = rule.Run((race(),), doubts=("a test failed",))
+    assert rule.judge([doubted] * 5, [SILENT] * 5, CHANGED).verdict == rule.CAUGHT
+
+
+def test_a_report_after_the_fix_is_noise_whatever_else_the_run_did() -> None:
+    after = [SILENT] * 4 + [rule.Run((race(),), doubts=("a test failed",))]
+    judgement = rule.judge([HIT] * 5, after, CHANGED)
+    assert (judgement.verdict, judgement.cause) == (rule.BOTH, "noise")
+
+
+def test_a_bug_reported_only_on_the_fix_waits_for_a_person() -> None:
+    judgement = rule.judge([SILENT] * 5, [HIT] * 5, CHANGED)
+    assert (judgement.verdict, judgement.cause, judgement.reason) == (
+        rule.ONLY_AFTER,
+        rule.MISSING,
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        [rule.Run(unfinished=rule.PYTEST_STOPPED)] * 5,
+        [CRASHED] * 4 + [rule.Run(unfinished=rule.PYTEST_STOPPED)],
+    ],
+)
+def test_no_gap_by_itself_if_pytest_stopped_before_the_fix(
+    before: list[rule.Run],
+) -> None:
+    judgement = rule.judge(before, [SILENT] * 5, CHANGED)
+    assert judgement.cause == rule.MISSING
+    assert judgement.reason.startswith("no run before the fix finished (")
+
+
+GOOD_RUN: dict[str, Any] = {
+    "outcomes": ["passed", "passed"],
+    "all_ran": True,
+    "exit_code": 0,
+    "thread_errors": 0,
+    "frayed_errors": 0,
+    "not_analysed": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "doubts"),
+    [
+        ({}, ()),
+        ({"outcomes": ["passed", "failed"], "exit_code": 1}, ("a test failed",)),
+        ({"outcomes": ["skipped"], "all_ran": False}, ("a test was skipped",)),
+        ({"outcomes": ["rerun"]}, ("a test ended as rerun",)),
+        ({"outcomes": [], "all_ran": False}, ("a test did not run",)),
+        ({"exit_code": 1}, ("pytest ended with exit code 1",)),
+        ({"thread_errors": 1}, ("a thread ended with an exception",)),
+        ({"thread_errors": 2}, ("2 threads ended with an exception",)),
+        ({"frayed_errors": 1}, ("an error inside frayed",)),
+        ({"frayed_errors": 3}, ("3 errors inside frayed",)),
+        ({"not_analysed": ["a.py", "b.py"]}, ("frayed did not analyse a.py, b.py",)),
+    ],
+)
+def test_what_a_finished_run_has_to_prove(
+    changes: dict[str, Any], doubts: tuple[str, ...]
+) -> None:
+    assert rule.doubts(**GOOD_RUN | changes) == doubts
+
+
+def test_a_cause_recorded_later_gives_what_judging_with_it_gives() -> None:
+    after = [SILENT] * 4 + [rule.Run(doubts=("a test failed",))]
+    recorded = rule.Recorded("blind spot", rule.UNSHOWN, "Looked at it.")
+    by_the_runs = rule.judge([HIT] * 5, after, CHANGED)
+    at_once = rule.judge([HIT] * 5, after, CHANGED, recorded)
+    assert rule.explain(by_the_runs, recorded) == at_once
+    assert rule.explain(by_the_runs, None) == by_the_runs
 
 
 @pytest.mark.parametrize(
@@ -135,7 +236,7 @@ def test_a_gap_is_set_when_no_run_before_the_fix_finished() -> None:
     assert judgement.reason == "no run before the fix finished (crash, memory, time)"
     # One run that finished, and the runs no longer show why nothing was reported.
     judgement = rule.judge([*before, SILENT], [SILENT] * 4, CHANGED)
-    assert judgement.cause == rule.MISSING
+    assert (judgement.cause, judgement.reason) == (rule.MISSING, "")
 
 
 def test_any_other_miss_takes_the_recorded_cause_and_is_missing_without_one() -> None:

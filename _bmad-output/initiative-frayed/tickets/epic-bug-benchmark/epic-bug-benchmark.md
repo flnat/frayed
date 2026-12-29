@@ -43,7 +43,7 @@ frayed's developers see, with one command, how many of 18 real bugs the current 
 - **E02-REQ-05 — Frozen list:** The bug list shall be committed before frayed runs on any of its entries.
 - **E02-REQ-06 — Search limit:** IF 100 fixes are checked and fewer than 15 qualify, THEN the search shall stop and report how many qualify.
 - **E02-REQ-07 — One command:** WHEN a developer runs the benchmark command, the benchmark shall run every entry five times on each commit and print the score.
-- **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function, all five runs after the fix finish and none of them reports one.
+- **E02-REQ-08 — Catch rule:** The benchmark shall count a bug as caught only if at least one run before the fix reports a race inside a changed function, none of the five runs after the fix reports one, and each of those five shows that silence: it finishes, every test passes, no thread ends with an exception, frayed has no error inside, and frayed analysed every file with a faulty function.
 - **E02-REQ-09 — Setup check:** IF frayed does not report an unlocked counter, or reports a locked one, THEN the benchmark shall stop without a score.
 - **E02-REQ-10 — Cause of a miss:** WHEN a bug is not caught, the benchmark shall record one cause from the experiment's table: gap, noise or blind spot.
 - **E02-REQ-11 (OKR-1) — Recorded score:** WHEN a run ends, the benchmark shall write the score, the frayed version and the verdict for each bug to a file.

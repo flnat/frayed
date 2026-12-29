@@ -75,19 +75,29 @@ lines slows the faulty code and so changes its timing.
 uv run benchmark/score.py --list benchmark/stand_ins --limit 30   # try it on our entries
 uv run benchmark/score.py --real-list                             # score the 18 bugs
 uv run benchmark/score.py --real-list --frayed ../another-branch  # another frayed
+uv run benchmark/score.py --fill benchmark/scores/FILE.json       # causes into a score
 ```
 
 Without `--real-list` the command refuses the 18 bugs: the list may only change as long
 as frayed has run on none of it.
 
 Each entry's test runs 5 times with `pytest --frayed --frayed-report=warn` on the commit
-before its fix and 5 times on the fix. A bug is **caught** if at least one run before the
-fix reports a race inside a function the fix changed, all five runs after the fix finish,
-and none of them reports one. A run finishes unless it crashes, runs out of memory or is
-stopped for time: a test that fails is a finished run. Before the fix one reporting run is
-enough, whatever the others did. A report names three places: where a thread's sequence
-starts and ends, and the other thread's write. One of them inside a changed function is
-enough. The last line is `caught X of Y`.
+before its fix and 5 times on the fix. A bug is **caught** if
+
+- at least one run before the fix reports a race inside a function the fix changed,
+  whatever the other runs did,
+- no run after the fix reports one, and
+- every run after the fix shows that silence: it finished, every test passed (none
+  failed, none skipped, subtests included), no thread ended with an exception, frayed had
+  no error inside, and frayed analysed every file with a faulty function.
+
+A thread that ends with an exception counts even if the project silences pytest's warning
+about it. A run does not finish if it crashes, runs out of memory, is stopped for time or
+for what it prints, or if pytest gives up by itself (its exit codes 2 to 5).
+
+A report names three places: where a thread's sequence starts and ends, and the other
+thread's write. One of them inside a changed function is enough, also one that does not
+hold the fault; the score file says whether a race is in a faulty function.
 
 frayed is built as a wheel from this repository, or from `--frayed DIR`, and installed on
 top of each entry's image without network. A run gets 2 GB of memory and 10 minutes
@@ -95,26 +105,36 @@ top of each entry's image without network. A run gets 2 GB of memory and 10 minu
 project sets for `pytest-timeout` is switched off. The thread probe of `run.py` is not
 loaded.
 
-Before any entry, a setup check runs frayed on an unlocked and a locked counter. If it
-does not report the first, or does report the second, or the plugin that reads its races
-no longer fits it, there is no score.
+Before any entry, a [setup check](setup_check/) runs frayed on unlocked and locked
+counters: one of each for every kind of race frayed knows and every kind of place. There
+is no score unless frayed reports every unlocked counter and no locked one, has no error
+inside, and the plugin that reads its races still fits it.
 
 | Cause of a miss | Meaning | Who says so |
 |-----------------|---------|-------------|
 | `noise` | frayed reports the fixed version too | the command, when both commits are reported |
-| `gap` | frayed did not see an access, lock or hand-off, or crashed, ran out of memory or time | the command, when no run before the fix finished, and when a bug reported before the fix has a run after it that did not finish |
+| `gap` | frayed did not see an access, lock or hand-off, or crashed, ran out of memory or time | the command, when every run before the fix, or every run after it that shows no silence, crashed or ran out of memory or time |
 | `blind spot` | frayed saw everything and reported nothing | a person |
 
 Every other miss needs a person, who writes the cause and a sentence into
 [causes.toml](causes.toml), with the verdict the command showed. Until then the cause is
 `missing`, and the command names the bug. If the verdict changes, the command calls the
-cause stale and does not use it.
+cause stale and does not use it. `--fill` reads causes.toml and writes what it records
+into a score file: causes, reasons and notes only, never a verdict, a count or a run.
 
-The score goes to `scores/<version>-<commit>.json`, with `-dirty` if the source had
-uncommitted changes. It holds, for each bug and commit, the runs that reported, the number
-of reports of every run, the places of the races, the runs that did not finish, errors
-inside frayed and faulty files it did not analyse. If you name entries, only those run
-and no score file is written. Commit the files of the real list.
+For each bug the command shows the reason of every run after the fix that does not show
+silence, and, for each commit, the end of the output of the first run that did not go well
+and the first error inside frayed. The last line is `caught X of Y`.
+
+The score goes to `scores/<version>-<commit>.json`, with `-dirty` if frayed's source or
+the benchmark had uncommitted changes. The file is written after every entry and says in
+`complete` whether all of them ran. It is never replaced: the next scoring of a commit
+writes `-run2`, then `-run3`. **The first complete run of a commit is its score, and
+causes are filled into that file.** It holds the commits of frayed and of the benchmark
+and, for each bug and commit, the runs that reported, the number of reports and the
+problem of every run, the places of the races, errors inside frayed and faulty files it
+did not analyse. If you name entries, only those run and no score file is written. Commit
+the files of the real list.
 
 ## How a run is isolated and pinned
 

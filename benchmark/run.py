@@ -44,6 +44,7 @@ SIDES = ("before", "after")
 TIMEOUT = 600  # seconds for one run of one test
 BUILD_TIMEOUT = 3600  # seconds for one image; unsloth, which compiles, takes longest
 OUTPUT = 4_000_000  # bytes of output after which Podman is stopped
+TOO_MUCH = f"printed more than {OUTPUT} bytes"  # why it was stopped then
 MACHINE = "frayed-bench"  # in the host name of the only machine that is used
 # Podman would send the registry logins of this computer to the machine with a build.
 NO_LOGINS = CONTAINER / "no_logins.json"
@@ -138,7 +139,7 @@ def limited(
                     else:
                         ready.unregister(key.fileobj)
                 if sum(map(len, received.values())) > OUTPUT:
-                    stopped = f"printed more than {OUTPUT} bytes"
+                    stopped = TOO_MUCH
                 elif time.monotonic() >= deadline:
                     stopped = f"still running after {timeout} seconds"
             if stopped:
@@ -274,7 +275,16 @@ def build_shared(name: str, recipe: str) -> None:
     succeeded(result, f"building {name}")
 
 
-def build(entry: Entry) -> None:
+def image_id(output: str) -> str:
+    """The id of the image, which a build prints last."""
+    found = output.split()[-1:]
+    if not found or not re.fullmatch(r"[0-9a-f]{64}", found[0]):
+        raise RuntimeError("Podman's build did not print the id of the image")
+    return found[0]
+
+
+def build(entry: Entry) -> str:
+    """Build the image of an entry and return its id, which nobody can take away."""
     recipe = "local.Containerfile" if local(entry) else "entry.Containerfile"
     with tempfile.TemporaryDirectory() as context:
         folder = Path(context)
@@ -321,6 +331,7 @@ def build(entry: Entry) -> None:
             timeout=BUILD_TIMEOUT,
         )
         succeeded(result, f"building the image of {entry['id']}")
+        return image_id(result.stdout)
 
 
 def reported(output: str, marker: str) -> Any:

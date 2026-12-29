@@ -5,11 +5,13 @@
 
     uv run benchmark/score.py --real-list                the 18 bugs of entries.toml
     uv run benchmark/score.py --list DIR [ID ...]        entries of our own, in DIR
+    uv run benchmark/score.py [--list DIR] --fill FILE   causes into a score file
 
 Every entry's test runs 5 times with `pytest --frayed` on the commit before its fix and
 5 times on the fix. frayed is built from this repository, or from the source that
 --frayed names, and put into each entry's image. Podman builds and runs where
-CONTAINER_HOST points, under the same rules as for run.py.
+CONTAINER_HOST points, under the same rules as for run.py. --fill runs nothing: it
+writes what causes.toml records into a score file that is there already.
 """
 
 import argparse
@@ -51,6 +53,8 @@ class Attempt:
     analysed: frozenset[str] = frozenset()
     too_early: tuple[str, ...] = ()
     errors: int = 0  # inside frayed
+    first_error: str = ""  # inside frayed
+    thread_error: str = ""  # of the first thread that ended with an exception
     output: str = ""
 
 
@@ -63,8 +67,7 @@ def git(folder: Path, *args: str) -> str | None:
 def committed(folder: Path) -> tuple[str, bool]:
     """The commit of a source, and whether anything differs from it.
 
-    The score files and the causes do not count. Neither changes what is measured, and
-    a run that fills in causes should replace the score, not mark it as another.
+    The score files and the causes do not count. Neither changes what is measured.
     """
     top = git(folder, "rev-parse", "--show-toplevel")
     if top is None or Path(top).resolve() != folder:
@@ -85,12 +88,12 @@ def wheel(source: Path, folder: Path) -> Path:
 
 
 def prepare(entry: run.Entry, built: Path) -> str:
-    """Build the entry's image, put this frayed on top and return the name of that.
+    """Build the entry's image, put this frayed on top and return the id of that.
 
-    The name holds a digest of the wheel, so that two scorings of two versions of
-    frayed, running at once, never take each other's.
+    By id, because a scoring that runs at the same time can take the names: with the
+    same frayed and another bench_score.py, or another version of an entry.
     """
-    run.build(entry)
+    below = run.build(entry)
     digest = hashlib.sha256(built.read_bytes()).hexdigest()
     image = f"{run.image(entry)}-frayed:{digest[:12]}"
     with tempfile.TemporaryDirectory() as context:
@@ -105,12 +108,12 @@ def prepare(entry: run.Entry, built: Path) -> str:
             image,
             "-f",
             f"{context}/{recipe.name}",
-            f"--build-arg=ENTRY={run.image(entry)}",
+            f"--build-arg=ENTRY={below}",
             context,
             timeout=run.BUILD_TIMEOUT,
         )
         run.succeeded(result, f"adding frayed to the image of {entry['id']}")
-    return image
+    return run.image_id(result.stdout)
 
 
 def as_place(found: Any) -> rule.Place:
@@ -131,6 +134,9 @@ def said(found: Any) -> dict[str, Any] | None:
             "analysed": list(),
             "too_early": list(),
             "errors": int(),
+            "first_error": str(),
+            "thread_errors": int(),
+            "first_thread_error": str(),
         }:
             with contextlib.suppress(TypeError, ValueError):
                 found["races"] = tuple(
@@ -191,52 +197,103 @@ def attempt(
     out_of_memory, _, code = state.stdout.strip().partition(" ")
     found = said(run.reported(result.stdout, "BENCH-SCORE "))
     completed = result.returncode in (0, 1)
-    if completed and found and run.ran_all(entry, found["tests"]):
+    if completed and found:
         unfinished = ""
     elif out_of_memory == "true":
-        unfinished = "memory"
+        unfinished = rule.MEMORY
     # Podman records -1 for a run that hit --timeout. Its timer ticks in whole seconds
     # and can fire a little early, so the time measured here does not tell. That only
     # covers a run that had to be stopped from here.
     elif code == "-1" or (not completed and seconds >= limit):
-        unfinished = "time"
+        unfinished = rule.TIME
+    elif result.returncode < 0 and result.stderr.endswith(run.TOO_MUCH):
+        unfinished = rule.TOO_MUCH_OUTPUT
+    elif result.returncode in (2, 3, 4, 5):  # what pytest itself gives up with
+        unfinished = rule.PYTEST_STOPPED
     else:
-        unfinished = "crash"
+        unfinished = rule.CRASH
     if found is None:
         return Attempt(rule.Run(unfinished=unfinished), output=output)
     if found["gil"]:
         raise RuntimeError(f"the GIL was on in {entry['id']}")
     if bool(found["reports"]) != bool(found["races"]):
         raise RuntimeError("bench_score.py no longer gets the races from frayed")
+    doubts: tuple[str, ...] = ()
+    if not unfinished:
+        doubts = rule.doubts(
+            outcomes=found["tests"].values(),
+            all_ran=run.ran_all(entry, found["tests"]),
+            exit_code=result.returncode,
+            thread_errors=found["thread_errors"],
+            frayed_errors=found["errors"],
+            not_analysed=sorted(faulty_files(entry) - set(found["analysed"])),
+        )
     return Attempt(
-        rule.Run(found["races"], unfinished),
+        rule.Run(found["races"], unfinished, doubts),
         found["reports"],
         frozenset(found["analysed"]),
         tuple(found["too_early"]),
         found["errors"],
+        found["first_error"],
+        found["first_thread_error"],
         output,
     )
 
 
-def tail(output: str) -> str:
-    return "\n".join(output.splitlines()[-30:])
+def faulty_files(entry: run.Entry) -> set[str]:
+    return {name.partition("::")[0] for name in entry["faulty"]}
+
+
+def indented(lines: Sequence[str]) -> str:
+    return "\n".join(f"        {line}" for line in lines)
+
+
+def explanation(made: Attempt) -> list[str]:
+    """What a run that did not go well says about why."""
+    kept = [
+        line for line in made.output.splitlines() if not line.startswith("BENCH-SCORE ")
+    ]
+    end = "\n".join(kept).rstrip().splitlines()[-30:]
+    found = ["    Its output ends:", indented(end)]
+    if made.thread_error:
+        found += [
+            "    The first thread that ended with an exception:",
+            indented(made.thread_error.splitlines()),
+        ]
+    return found
+
+
+def shown(side: str, attempts: Sequence[Attempt]) -> list[str]:
+    """What explains the problems of one commit: the first run with one, and the first
+    error inside frayed."""
+    found = []
+    for number, made in enumerate(attempts, 1):
+        if problem := made.run.problem():
+            found += [f"    {side}, run {number}: {problem}", *explanation(made)]
+            break
+    if error := next((made.first_error for made in attempts if made.first_error), ""):
+        said = indented(error.splitlines())
+        found += [f"    {side}: the first error inside frayed:", said]
+    return found
 
 
 def check_setup(built: Path, limit: int) -> None:
-    """Stop unless frayed reports an unlocked counter and does not report a locked one.
+    """Stop unless frayed reports each unlocked counter and none of the locked ones.
 
-    A frayed or a plugin that is broken would otherwise make a score that looks real.
+    There is one of each for every kind of race that frayed knows and every kind of
+    place. A frayed or a plugin that is broken in one would otherwise make a score that
+    looks real.
     """
     [entry] = run.entries([], SETUP)
     image = prepare(entry, built)
     unlocked, locked = (attempt(entry, image, side, 0, limit) for side in run.SIDES)
-    for made in (unlocked, locked):
-        if made.run.unfinished:
-            how = f"{made.run.unfinished}:\n{tail(made.output)}"
-            raise RuntimeError(f"the setup check did not finish, {how}")
-    changed = entry["functions"]
-    if not any(rule.inside(race, changed) for race in unlocked.run.races):
-        raise RuntimeError("frayed does not report an unlocked counter")
+    for counters, made in (("unlocked", unlocked), ("locked", locked)):
+        if made.run.problem():
+            said = "\n".join(shown(counters, [made]))
+            raise RuntimeError(f"the setup check proves nothing:\n{said}")
+    for name in entry["functions"]:
+        if not any(rule.inside(race, [name]) for race in unlocked.run.races):
+            raise RuntimeError(f"frayed does not report an unlocked counter: {name}")
     if locked.run.races:
         raise RuntimeError(f"frayed reports a locked counter: {locked.run.races}")
 
@@ -245,21 +302,25 @@ def summary(entry: run.Entry, attempts: Sequence[Attempt]) -> dict[str, Any]:
     """What the score file says about one commit of an entry."""
     changed = entry["functions"]
     answered = [made for made in attempts if made.reports is not None]
-    faulty = {name.partition("::")[0] for name in entry["faulty"]}
     analysed = {file for made in answered for file in made.analysed}
     races = dict.fromkeys(race for made in attempts for race in made.run.reported())
     unfinished = Counter(m.run.unfinished for m in attempts if m.run.unfinished)
     return {
         "reporting_runs": rule.reporting([made.run for made in attempts], changed),
         "reports_per_run": [made.reports for made in attempts],
+        # Why each run would not show silence after the fix; empty if it would.
+        "problems_per_run": [made.run.problem() for made in attempts],
         "unfinished": dict(unfinished),
         "frayed_errors": max(made.errors for made in attempts),
         # Without a single result there is nothing to say about the files.
-        "faulty_files_not_analysed": sorted(faulty - analysed) if answered else None,
+        "faulty_files_not_analysed": (
+            sorted(faulty_files(entry) - analysed) if answered else None
+        ),
         "imported_too_early": sorted({m for made in attempts for m in made.too_early}),
         "races": [
             {
                 "in_changed_function": rule.inside(race, changed),
+                "in_faulty_function": rule.inside(race, entry["faulty"]),
                 "places": [f"{file}:{line} in {name}" for file, line, name in race],
             }
             for race in races
@@ -269,18 +330,18 @@ def summary(entry: run.Entry, attempts: Sequence[Attempt]) -> dict[str, Any]:
 
 def score_entry(
     entry: run.Entry, image: str, limit: int, recorded: rule.Recorded | None
-) -> tuple[dict[str, Any], list[Attempt]]:
+) -> tuple[dict[str, Any], list[Attempt], list[Attempt]]:
     """Run the entry 5 times on each commit and count it."""
     before, after = (
         [attempt(entry, image, side, number, limit) for number in range(RUNS)]
         for side in run.SIDES
     )
-    judgement = rule.judge(
+    by_the_runs = rule.judge(
         [made.run for made in before],
         [made.run for made in after],
         entry["functions"],
-        recorded,
     )
+    judgement = rule.explain(by_the_runs, recorded)
     result = {
         "id": entry["id"],
         "caught": judgement.verdict == rule.CAUGHT,
@@ -288,10 +349,12 @@ def score_entry(
         "cause": judgement.cause,
         "reason": judgement.reason,
         "notes": list(judgement.notes),
+        # What --fill starts from, whatever was recorded at the time.
+        "by_the_runs": {"cause": by_the_runs.cause, "reason": by_the_runs.reason},
         "before": summary(entry, before),
         "after": summary(entry, after),
     }
-    return result, before + after
+    return result, before, after
 
 
 def lines(result: dict[str, Any]) -> list[str]:
@@ -300,17 +363,75 @@ def lines(result: dict[str, Any]) -> list[str]:
     missed = f"missed, {result['verdict']}: {result['cause']}"
     verdict = "caught" if result["caught"] else missed
     found = [f"{result['id']:32}{f'{before}/{RUNS}':8}{f'{after}/{RUNS}':8}{verdict}"]
-    if result["reason"]:
-        found.append(f"    {result['reason']}")
+    reasons = dict.fromkeys((result["reason"], result["by_the_runs"]["reason"]))
+    found += [f"    {reason}" for reason in reasons if reason]
     for side in run.SIDES:
         part = result[side]
         for how, count in part["unfinished"].items():
             found.append(f"    {side}: {count} of {RUNS} runs did not finish ({how})")
-        if part["frayed_errors"]:
-            found.append(f"    {side}: {part['frayed_errors']} errors inside frayed")
-        if skipped := part["faulty_files_not_analysed"]:
-            found.append(f"    {side}: frayed did not analyse {', '.join(skipped)}")
+        doubted = Counter(
+            why
+            for why in part["problems_per_run"]
+            if why and why not in part["unfinished"]
+        )
+        for why, count in doubted.items():
+            found.append(f"    {side}: {count} of {RUNS} runs: {why}")
+        races = part["races"]
+        if races and not part["reporting_runs"]:
+            many = "1 race" if len(races) == 1 else f"{len(races)} races"
+            found.append(f"    {side}: {many}, none in a changed function")
+        faulty = any(race["in_faulty_function"] for race in races)
+        if part["reporting_runs"] and not faulty:
+            found.append(f"    {side}: no race is in a faulty function")
     return found + [f"    {note}" for note in result["notes"]]
+
+
+def new_file(folder: Path, name: str) -> Path:
+    """Make a file that did not exist: no score replaces an earlier one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path, number = folder / f"{name}.json", 1
+    while True:
+        with contextlib.suppress(FileExistsError):
+            path.touch(exist_ok=False)
+            return path
+        number += 1
+        path = folder / f"{name}-run{number}.json"
+
+
+def write(path: Path, record: dict[str, Any]) -> None:
+    """Put the whole text there in one step, so that no file is ever half written."""
+    part = path.with_name(f"{path.name}.part")
+    part.write_text(json.dumps(record, indent=1) + "\n")
+    part.replace(path)
+
+
+def fill(path: Path, causes: dict[str, rule.Recorded], ids: set[str]) -> list[str]:
+    """Put the recorded causes into a score file and return what to show.
+
+    Only the causes, reasons and notes change: no verdict, no count and no run.
+    """
+    record = json.loads(path.read_text())
+    found = []
+    for result in record["entries"]:
+        if result["id"] not in ids:
+            raise ValueError(f"{result['id']} is not an entry of this list")
+        by_the_runs = result["by_the_runs"]
+        judgement = rule.explain(
+            rule.Judgement(
+                result["verdict"], by_the_runs["cause"], by_the_runs["reason"], ()
+            ),
+            causes.get(result["id"]),
+        )
+        result["cause"] = judgement.cause
+        result["reason"] = judgement.reason
+        result["notes"] = list(judgement.notes)
+        if not result["caught"]:
+            found.append(f"{result['id']:32}{judgement.cause}: {judgement.reason}")
+        found += [f"{result['id']:32}{note}" for note in judgement.notes]
+    write(path, record)
+    complete = "" if record["complete"] else ", of a scoring that is not complete"
+    found += [f"filled {path}{complete}", ""]
+    return [*found, f"caught {record['caught']} of {record['bugs']}"]
 
 
 def score(
@@ -320,6 +441,7 @@ def score(
 ) -> None:
     frayed = options.frayed.resolve()
     commit, uncommitted = committed(frayed)  # before anything is written
+    benchmark, benchmark_uncommitted = committed(run.HERE.parent)
     with tempfile.TemporaryDirectory() as scratch:
         built = wheel(frayed, Path(scratch))
         version = built.name.split("-")[1]
@@ -329,46 +451,58 @@ def score(
         if any(entry.get("rust") for entry in selected):
             run.build_shared(run.RUST, "rust.Containerfile")
         check_setup(built, options.limit)
-        print("setup check: the unlocked counter is reported, the locked one is not")
+        print("setup check: every unlocked counter is reported, no locked one")
         # Every image before the first run, so that a build that fails stops early.
         images = [prepare(entry, built) for entry in selected]
 
+    folder = options.folder.resolve()
+    results: list[dict[str, Any]] = []
+
+    def record() -> dict[str, Any]:
+        return {
+            "caught": sum(result["caught"] for result in results),
+            "bugs": len(selected),
+            "complete": len(results) == len(selected),
+            "frayed": {
+                "version": version,
+                "commit": commit,
+                "uncommitted_changes": uncommitted,
+            },
+            # What counted the runs: its rule, its plugin and its list.
+            "benchmark": {
+                "commit": benchmark,
+                "uncommitted_changes": benchmark_uncommitted,
+            },
+            "runs_per_commit": RUNS,
+            "seconds_per_run_at_most": options.limit,
+            "entries": results,
+        }
+
+    path = None
+    if not options.ids:  # only the whole list makes a score
+        dirty = "-dirty" if uncommitted or benchmark_uncommitted else ""
+        name = f"{version}-{commit[:12]}{dirty}"
+        path = new_file(options.out or folder / "scores", name)
+        write(path, record())
+        print(f"writing to {path} after every entry", flush=True)
+
     print(f"\n{'entry':32}{'before':8}{'after':8}verdict", flush=True)
-    results = []
     for entry, image in zip(selected, images, strict=True):
         recorded = causes.get(entry["id"])
-        result, attempts = score_entry(entry, image, options.limit, recorded)
+        result, before, after = score_entry(entry, image, options.limit, recorded)
         results.append(result)
-        print("\n".join(lines(result)), flush=True)
-        if options.verbose:
-            for made in [m for m in attempts if m.run.unfinished][:1]:
-                print(tail(made.output), flush=True)
+        if path:  # after every entry, so that what stops a scoring costs only one
+            write(path, record())
+        said = lines(result) + shown("before", before) + shown("after", after)
+        print(run.printable("\n".join(said)), flush=True)
 
-    caught = sum(result["caught"] for result in results)
-    print(f"\ncaught {caught} of {len(results)}")
-    folder = options.folder.resolve()
     if missing := [r["id"] for r in results if r["cause"] == rule.MISSING]:
         print(f"no cause recorded in {folder / 'causes.toml'}: {', '.join(missing)}")
-    if options.ids:
+    if path:
+        print(f"written to {path}")
+    else:
         print("only a part of the list ran, so no score file is written")
-        return
-    record = {
-        "caught": caught,
-        "bugs": len(results),
-        "frayed": {
-            "version": version,
-            "commit": commit,
-            "uncommitted_changes": uncommitted,
-        },
-        "runs_per_commit": RUNS,
-        "seconds_per_run_at_most": options.limit,
-        "entries": results,
-    }
-    out = options.out or folder / "scores"
-    out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{version}-{commit[:12]}{'-dirty' if uncommitted else ''}.json"
-    path.write_text(json.dumps(record, indent=1) + "\n")
-    print(f"written to {path}")
+    print(f"\ncaught {record()['caught']} of {len(results)}")
 
 
 def main() -> None:
@@ -399,29 +533,41 @@ def main() -> None:
         "--out", type=Path, help="folder for the score file; default: scores/ in DIR"
     )
     parser.add_argument(
-        "--verbose", action="store_true", help="show a run that did not finish"
+        "--fill",
+        type=Path,
+        metavar="FILE",
+        help="write the causes of causes.toml into this score file; nothing runs",
     )
     options = parser.parse_args()
     if options.limit < 1:  # to Podman, 0 means no limit at all
         parser.error("--limit needs at least 1 second")
 
     folder = options.folder.resolve()
-    everything = run.entries([], folder)
-    selected = run.entries(options.ids, folder)
-    if not options.real_list and not all(map(run.local, selected)):
-        sys.exit(NOT_BY_ACCIDENT)
+    ids = [entry["id"] for entry in run.entries([], folder)]
     # Read before anything runs: a mistake in it must not cost the whole run.
     file = folder / "causes.toml"
     try:
         text = file.read_text() if file.exists() else ""
-        causes = rule.recorded_causes(text, [entry["id"] for entry in everything])
+        causes = rule.recorded_causes(text, ids)
     except ValueError as error:
         sys.exit(f"{file}: {error}")
+    if options.fill:
+        if options.ids:
+            parser.error("--fill takes no ids")
+        try:
+            said = fill(options.fill, causes, set(ids))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            sys.exit(f"{options.fill}: not a score of this list: {error}")
+        print(run.printable("\n".join(said)))
+        return
+    selected = run.entries(options.ids, folder)
+    if not options.real_list and not all(map(run.local, selected)):
+        sys.exit(NOT_BY_ACCIDENT)
     run.machine()
     try:
         score(options, selected, causes)
     except RuntimeError as error:
-        sys.exit(f"STOP, no score: {error}")
+        sys.exit(run.printable(f"STOP, no score: {error}"))
 
 
 if __name__ == "__main__":
