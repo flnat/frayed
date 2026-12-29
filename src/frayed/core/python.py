@@ -41,6 +41,7 @@ from _thread import _count, _local
 from collections import deque
 from collections.abc import Callable, Hashable, Iterator, Mapping
 from functools import partial
+from itertools import count
 from types import CellType, FrameType, ModuleType
 from typing import cast
 
@@ -79,6 +80,10 @@ MAX_WAITING = 10_000
 _VALUES = frozenset({str, bytes, int, float, bool, type(None)})
 # Code in files below this is frayed's own.
 _PACKAGE = os.path.dirname(os.path.dirname(__file__)) + os.sep
+# Numbers the tests of all cores of this process: a lock or a queue can be used in a run
+# and in one inside it, and each of the two has to tell what the other one left there
+# from its own. Made in C, so that no two tests get the same.
+_numbers = count(1)
 
 
 class _Thread:
@@ -291,8 +296,9 @@ class _Test:
     __slots__ = ("number", "races", "shards")
 
     def __init__(self, number: int) -> None:
-        # Goes up with every test. Clocks of another number count as empty: they
-        # could only order accesses that are forgotten by now.
+        # Each test of each core has its own, and a later one is higher. Clocks of
+        # another number count as empty: they could only order accesses that are
+        # forgotten by now, or that another core was told about.
         self.number = number
         self.shards = [_Shard() for _ in range(SHARDS)]
         # Its own, so that what is found once it has ended is not told to the next one.
@@ -329,7 +335,7 @@ class PythonCore:
         self._starts: dict[int, Starts] = {}
         # The sites that can start a check-then-act sequence.
         self._checks: set[int] = set()
-        self._test = _Test(0)
+        self._test = _Test(next(_numbers))
         self._local = _local()
         # The threads that are alive, by their id.
         self._threads: dict[object, weakref.ref[_Thread]] = {}
@@ -489,7 +495,7 @@ class PythonCore:
     def end_test(self) -> None:
         old = self._test
         # One store: a thread sees the old test or the new one, never parts of both.
-        self._test = new = _Test(old.number + 1)
+        self._test = new = _Test(next(_numbers))
         # Found, not yet taken. What an event of the ended test finds later is not told.
         while old.races:
             new.races.append(old.races.popleft())

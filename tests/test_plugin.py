@@ -2,6 +2,7 @@
 
 import os
 import re
+from textwrap import dedent
 
 import pytest
 
@@ -315,6 +316,76 @@ def test_a_fault_before_a_run_inside_is_still_reported(
     result = run(app, test, "--ignore=inner", incomplete=True)
     result.assert_outcomes(passed=2)
     result.stdout.fnmatch_lines(["The analysis is incomplete: 1 error(s)*"])
+
+
+def test_a_run_inside_another_keeps_the_order_of_what_both_use(
+    run: Run, pytester: pytest.Pytester
+) -> None:
+    # The inner run can report only what its own modules do, so its test has a sequence
+    # of its own that it locks with the lock of the outer run.
+    inner = """
+    import app, pytest, threading
+
+    @pytest.mark.parametrize("i", range(6))
+    def test_inner(i):
+        n = 0
+
+        def add():
+            nonlocal n
+            with app.shared.lock:
+                n += 1
+
+        threads = [threading.Thread(target=add) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        app.use()
+    """
+    pytester.mkdir("inner").joinpath("test_inner.py").write_text(dedent(inner))
+    app = """
+    import queue, threading
+
+    class Counter:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.jobs = queue.Queue()
+            self.n = 0
+
+        def add(self):
+            with self.lock:
+                self.n += 1
+
+        def give(self):
+            self.n += 1
+            self.jobs.put(1)
+
+        def take(self):
+            self.jobs.get()
+            self.n += 1
+
+    shared = Counter()
+
+    def use():
+        for targets in ((shared.add, shared.add), (shared.give, shared.take)):
+            threads = [threading.Thread(target=target) for target in targets]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+    """
+    # The outer run is a few tests further than the inner one when that one starts, and
+    # fewer than it has run when it ends. Its test goes on after the inner run.
+    test = """
+    @pytest.mark.parametrize("i", range(3))
+    def test_before(i):
+        app.use()
+
+    def test_inside():
+        assert pytest.main(["--frayed", "-p", "no:xdist", "inner"]) == 0
+        app.use()
+    """
+    run(app, test, "--ignore=inner").assert_outcomes(passed=4)
 
 
 def test_a_fault_while_starting_leaves_the_tests_to_run(
