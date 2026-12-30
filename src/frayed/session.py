@@ -7,12 +7,17 @@ from typing import Any
 
 import pytest
 
-from frayed import runtime, sync
+from frayed import collector, runtime, sync
 from frayed.core import create_core
 from frayed.report import Report
 from frayed.rewrite.hook import Finder, Scope
 
 OUTSIDE = "outside a test"
+LIMITED = (
+    "Some dicts, lists and the like were not tracked, so their races are missed:"
+    " frayed keeps only so much of what tests have dropped and it can't free yet,"
+    " because freeing it could run code of your program."
+)
 
 # The sessions that are on. Python can't take back what it runs in the child of a fork,
 # so that is one function of this module, which keeps no session once it has stopped.
@@ -34,6 +39,7 @@ class Session:
         self.report = Report(config.rootpath)
         # From pytest-xdist workers
         self.faults: list[str] = []
+        self.limited = False
         self.core = create_core()
         scope = Scope(config.rootpath, config.getini("frayed_packages"))
         self.finder = Finder(scope, self.core, config)
@@ -58,6 +64,8 @@ class Session:
             self.core.on_fork()
         except Exception:
             runtime.record_fault()
+        # Last: with the usual threshold, a collection can start at once.
+        collector.turn_off()
 
     def _remove_finder(self) -> None:
         sys.meta_path[:] = [f for f in sys.meta_path if f is not self.finder]
@@ -81,6 +89,11 @@ class Session:
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_setup(self, item: pytest.Item) -> Generator[None]:
+        try:
+            if not self.forked:
+                self.core.begin_test()
+        except Exception:
+            runtime.record_fault()
         return (yield from self._phase(item, "setup"))
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
@@ -89,14 +102,23 @@ class Session:
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_teardown(self, item: pytest.Item) -> Generator[None]:
+        raised = True
         try:
-            return (yield from self._phase(item, "teardown"))
+            yield from self._phase(item, "teardown")
+            raised = False
         finally:
             try:
                 if not self.forked:
                     self.core.end_test()
             except Exception:
                 runtime.record_fault()
+            # What objects raise as they go here belongs to this test, and pytest has
+            # collected its unraisable errors already. With `-W error` the plugin raises
+            # them, which must not replace what the teardown raised, such as a
+            # `pytest.exit`: pytest then collects them later.
+            plugin = item.config.pluginmanager.get_plugin("unraisableexception")
+            if plugin is not None and not raised:
+                plugin.pytest_runtest_teardown(item)
 
     def _phase(self, item: pytest.Item, phase: str) -> Generator[None]:
         try:
@@ -136,6 +158,7 @@ class Session:
                 "skipped": sorted(self.finder.skipped),
                 "too_early": self.too_early,
                 "left_out": self.left_out,
+                "limited": self.core.reached_a_limit(),
                 "faults": runtime.faults(),
             }
 
@@ -152,6 +175,7 @@ class Session:
         self.too_early = sorted({*self.too_early, *output["too_early"]})
         self.left_out = sorted({*self.left_out, *output["left_out"]})
         self.faults += output["faults"]
+        self.limited = self.limited or output["limited"]
 
     def pytest_terminal_summary(
         self, terminalreporter: pytest.TerminalReporter
@@ -175,6 +199,8 @@ class Session:
             write(f"Not analysed, imported too early: {', '.join(self.too_early)}")
         if self.left_out:
             write(f"Not analysed, loaded by another loader: {', '.join(self.left_out)}")
+        if self.limited or self.core.reached_a_limit():
+            write(LIMITED)
         if faults := [*runtime.faults(), *self.faults]:
             write(
                 f"The analysis is incomplete: {len(faults)} error(s) inside frayed."

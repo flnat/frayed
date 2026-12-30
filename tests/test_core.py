@@ -13,6 +13,9 @@ The other actions name a lock or a hand-off: `acquire`, `release`, `send` and `r
 A thread that was just started takes over from its starter with `start`, which is the
 only one to tell who started it.
 
+`given_back` names nothing: a thread tells of it where it is likely to hold nothing
+that others wait for, and it orders nothing.
+
 `prepare` and `pass` are a hand-off in two parts. What a thread prepares for a channel
 is what its next `pass` to that channel hands over.
 
@@ -25,14 +28,18 @@ do.
 """
 
 import dis
+import enum
 import gc
 import itertools
 import json
+import os
 import queue
 import subprocess
 import sys
 import threading
 import time
+import typing
+import warnings
 from _thread import _count
 from collections import UserDict, deque
 from collections.abc import Callable, Hashable, Iterator
@@ -40,11 +47,11 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from types import CodeType, FrameType
-from typing import Any, Never
+from typing import Any, Never, cast
 
 import pytest
 
-from frayed import runtime
+from frayed import collector, runtime
 from frayed.core import python
 from frayed.core.events import ALL_ITEMS, Core, Effect, Key, Prepared, SequenceKind
 from frayed.core.python import PythonCore
@@ -112,8 +119,12 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
     def perform(action: str, *details: Any) -> None:
         if action == "end_test":
             core.end_test()
+        elif action == "begin_test":
+            core.begin_test()
         elif action == "untracked":
             core.on_untracked_read(*details)
+        elif action == "given_back":
+            core.on_given_back()
         elif action in ("read", "write", "remove", "same", "clear"):
             place, site, *call = details
             name, key = location(place)
@@ -678,26 +689,30 @@ class Noisy:
         self.freed.append(1)
 
 
-def test_kept_objects_are_freed_only_when_their_test_ends() -> None:
+def test_what_only_frayed_keeps_alive_is_freed_before_its_test_ends() -> None:
+    core = PythonCore()
+    freed = list[int]()
+
+    with another_thread():
+        for _ in range(4_500):
+            core.on_write(Noisy(freed), (Noisy(freed),), 2)
+        assert len(freed) > 4_000  # the objects in the keys still wait
+        core.end_test()
+    assert len(freed) == 9_000
+
+
+def test_nothing_is_freed_early_while_a_lock_is_held() -> None:
     core = PythonCore()
     lock, freed = core.new_channel(), list[int]()
 
-    def churn() -> None:
-        for _ in range(4_500):  # more per shard than it takes to clean one up
-            core.on_write(Noisy(freed), (Noisy(freed),), 2)
-
     with another_thread():
-        in_thread(churn)
-        # No event frees them, whether a lock is held or not.
         core.on_acquire(lock)
-        core.on_write(Thing(), "n", 2)
-        core.on_release(lock)
-        core.on_write(Thing(), "n", 2)
-        core.on_receive(lock)
+        for _ in range(400):
+            core.on_write(Noisy(freed), "n", 2)
         assert not freed
-        assert core._waiting  # the clean-ups did run, so there was something to free
+        core.on_release(lock)
         core.end_test()
-    assert len(freed) == 9_000
+    assert len(freed) == 400
 
 
 def test_a_test_ends_though_threads_that_outlive_it_keep_adding_to_what_waits() -> None:
@@ -820,11 +835,11 @@ def test_an_object_let_go_as_its_entry_is_made_ends_the_search_for_one(
     keep_alive, keep_back = core._keep_alive, python._keep_back
     searched = list[int]()
 
-    def and_let_go(shard: Any, owner: object) -> Any:
-        strong = keep_alive(shard, owner)
-        # As another thread does that cleans up and takes the object for garbage
+    def and_let_go(test: Any, owner: object) -> Any:
+        strong = keep_alive(test, owner)
+        # As the thread that keeps it does, if the test ends during this event
         assert strong is not None
-        strong.target = None
+        strong.let_go()
         return strong
 
     def counted(waiting: Any, items: Any) -> None:
@@ -944,6 +959,103 @@ def test_the_keys_of_a_dead_object_wait_for_the_end_of_the_test(nested: bool) ->
     assert freed
 
 
+def test_a_threshold_of_0_stays_0_however_large_the_heap_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the GIL, the size of the heap alone would switch the collector on."""
+    monkeypatch.setattr(collector, "_FREE_THREADED", True)
+    monkeypatch.setattr(collector, "_heap", 10**8)
+    monkeypatch.setattr(collector, "_program", (0, 10, 10))
+    assert collector._limit() == 0
+
+
+@pytest.mark.parametrize("by", ["its own", "another thread's"])
+def test_old_objects_go_one_by_one_while_no_lock_is_taken(
+    by: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(python, "_FREE_THREADED", True)  # the keeper lets go itself
+    core = PythonCore()
+    lock, freed, seen = core.new_channel(), list[int](), list[int]()
+    threads = Threads()
+
+    def keep() -> None:
+        core.on_write(Noisy(freed), "n", 2)
+        core.on_write(Noisy(freed), "n", 2)
+
+    def give_back() -> None:
+        core.on_given_back()
+        gc.collect()
+        seen.append(len(freed))
+
+    try:
+        threads.run("a", keep)
+        if by == "its own":  # one that it has had since before the test ended
+            threads.run("a", partial(core.on_acquire, lock))
+            core.end_test()
+            threads.run("a", give_back)
+            threads.run("a", partial(core.on_release, lock))
+        else:  # one that is taken as soon as the first object has gone
+            core.end_test()
+            monkeypatch.setattr(collector, "idle", lambda new_only=False: not freed)
+            threads.run("a", give_back)
+            monkeypatch.undo()
+            monkeypatch.setattr(python, "_FREE_THREADED", True)
+        threads.run("a", give_back)
+    finally:
+        threads.stop()
+    assert seen == [0 if by == "its own" else 1, 2]
+
+
+def test_the_history_of_a_dropped_object_goes_with_it() -> None:
+    core = PythonCore()
+
+    with another_thread():
+        dropped = [{"n": n} for n in range(1_000)]
+        for each in dropped:
+            core.on_write(each, ("n",), 2)
+        del dropped, each
+        kept = [{"n": n} for n in range(3_000)]  # enough to look at the old ones again
+        for each in kept:
+            core.on_write(each, ("n",), 2)
+    assert sum(len(shard.owners) for shard in core._shards) < 3_500
+
+
+def test_the_end_of_a_test_ignores_what_the_finalizers_that_it_runs_do() -> None:
+    """It lets go of what is kept while it is inside frayed, not only as it returns."""
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    stats = Thing()
+
+    class Counting:
+        __slots__ = ()
+
+        def __del__(self) -> None:
+            core.on_read(stats, "n", 1)
+            core.on_write(stats, "n", 2)
+
+    with another_thread():
+        core.on_write(Counting(), "n", 2)
+        core.end_test()
+        in_thread(partial(core.on_write, stats, "n", 3))
+    assert not core.take_races()
+
+
+def test_closing_leaves_what_other_threads_keep_without_the_gil(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(python, "_FREE_THREADED", True)  # the end of a test does not
+    core, freed = PythonCore(), list[int]()
+    threads = Threads()
+    try:
+        threads.run("a", lambda: core.on_write(Noisy(freed), "n", 2))
+        core.close()
+        gc.collect()
+        # The thread lives on. It would run the finalizer wherever it is just then.
+        assert not freed
+    finally:
+        threads.stop()
+
+
 def test_the_keys_of_reads_that_are_forgotten_wait_for_the_end_of_the_test() -> None:
     core = PythonCore()
     owner, freed = Thing(), list[int]()
@@ -989,17 +1101,22 @@ def test_a_thread_that_is_alone_is_compared_with_those_that_have_ended() -> None
     in_time(compare_with_a_thread_that_has_ended)
 
 
-def test_an_idle_thread_keeps_nothing_of_an_ended_test_alive() -> None:
+def test_only_the_thread_that_kept_an_object_alive_lets_go_of_it() -> None:
+    """Without the GIL. With it, the end of a test lets go for idle threads too."""
     core = PythonCore()
     lock, freed, owner = core.new_channel(), list[int](), Thing()
     noisy = [Noisy(freed), Noisy(freed)]
-    read, done = threading.Event(), threading.Event()
+    read, go = threading.Event(), threading.Event()
+    seen = list[int]()
 
     def idle() -> None:
         core.on_read(noisy.pop(), "n", 1)  # an object that frayed keeps alive
         core.on_read(owner, (noisy.pop(),), 1)  # and a key that only the read holds
         read.set()
-        done.wait()
+        go.wait()
+        core.on_read(owner, "n", 1)  # it uses the core again
+        seen.append(len(freed))
+        core.on_given_back()  # and only now lets go of what it kept
 
     thread = threading.Thread(target=idle)
     thread.start()
@@ -1014,10 +1131,132 @@ def test_an_idle_thread_keeps_nothing_of_an_ended_test_alive() -> None:
         core.on_release(lock)
         core.end_test()
         gc.collect()
-        assert len(freed) == 2
+        # The key, which the idle thread need not hold on to. With the GIL also the
+        # object that it kept, as no count is left to the thread that made it.
+        assert len(freed) == (1 if python._FREE_THREADED else 2)
     finally:
-        done.set()
+        go.set()
         thread.join()
+    gc.collect()
+    assert len(freed) == 2
+    # Not at any event: it may have just taken what a finalizer needs.
+    assert seen == [1 if python._FREE_THREADED else 2]
+
+
+@pytest.mark.parametrize("limit", ["MAX_DEAD", "MAX_DEAD_BYTES"])
+def test_no_more_is_kept_for_a_thread_that_still_keeps_much_of_ended_tests(
+    monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    """A thread that never gives anything back would keep more with each test."""
+    monkeypatch.setattr(python, "_FREE_THREADED", True)  # each thread lets go itself
+    monkeypatch.setattr(python, limit, 1)
+    core = PythonCore()
+    freed, seen = list[int](), list[tuple[int, bool]]()
+    kept, ended = threading.Event(), threading.Event()
+
+    def note() -> None:
+        seen.append((len(freed), core.reached_a_limit()))
+
+    def work() -> None:
+        core.on_write(Noisy(freed), "n", 2)
+        note()
+        kept.set()
+        ended.wait()
+        core.on_write(Noisy(freed), "n", 2)  # the first one is still kept
+        note()
+        core.on_given_back()
+        note()
+        core.on_write(Noisy(freed), "n", 2)  # and there is room again
+        note()
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    try:
+        assert kept.wait(10)
+        core.end_test()
+    finally:
+        ended.set()
+        thread.join()
+    assert seen == [(0, False), (1, True), (2, True), (2, True)]
+
+
+def test_a_lock_that_is_taken_again_as_a_test_ends_is_not_old(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock that counts as old does not keep a finalizer of an ended test from
+    running, so one that a thread has only just taken must not.
+    """
+
+    class Held:
+        _frayed_key: collector.Key
+
+        def _lets_go(self) -> bool:
+            return True
+
+    lock = Held()
+    lock._frayed_key = collector.Key(lock)
+
+    class Meanwhile(dict[collector.Key, int]):
+        def clear(self) -> None:  # another thread, while the test ends
+            collector.releasing(lock)
+            collector.taken(lock)
+            super().clear()
+
+    monkeypatch.setattr(collector, "_on", True)
+    monkeypatch.setattr(collector, "_is_raised", True)  # leaves the threshold alone
+    monkeypatch.setattr(collector, "_taken", {})
+    monkeypatch.setattr(collector, "_old", Meanwhile())
+    collector.taken(lock)
+    collector.test_ended()
+    assert not collector.idle(new_only=True)
+    monkeypatch.setattr(collector, "_old", {})
+    collector.test_ended()
+    assert collector.idle(new_only=True)  # held all through a test now
+
+
+def test_only_the_keeping_thread_looks_at_a_kept_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A look holds the object for a moment. If the keeper lets go just then, the other
+    thread is left with it, and finalizes it wherever it is.
+    """
+    strays = list[str]()
+
+    class Watched(python._Strong):
+        __slots__ = ("keeper",)
+
+        def __init__(self, target: object) -> None:
+            super().__init__(target)
+            self.keeper = threading.get_ident()
+
+        def __getattribute__(self, name: str) -> object:
+            if name == "target" and threading.get_ident() != self.keeper:
+                strays.append(sys._getframe(1).f_code.co_name)
+            return super().__getattribute__(name)
+
+    monkeypatch.setattr(python, "_Strong", Watched)
+    monkeypatch.setattr(collector, "idle", lambda new_only=False: False)  # locked
+    core = PythonCore()
+    mine: dict[str, int] = {}
+    core.on_read(mine, "n", 1)
+    read, go = threading.Event(), threading.Event()
+
+    def other() -> None:
+        core.on_read(mine, "n", 1)  # it uses this one for now
+        for i in range(200):
+            core.on_read({"n": i}, "n", 1)  # it drops these
+        read.set()
+        go.wait()
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    try:
+        read.wait()
+        core.end_test()
+    finally:
+        go.set()
+        thread.join()
+    assert not strays
 
 
 def end_a_test_during_a_read(point: int) -> bool:
@@ -1031,11 +1270,14 @@ def end_a_test_during_a_read(point: int) -> bool:
     reached = interrupt(read, point, partial(in_thread, core.end_test))
     gc.collect()
     before = len(freed)
+    idle = collector.idle
+    collector.idle = lambda new_only=False: False  # some thread has a lock
     core.on_write(Thing(), "n", 2)  # this thread starts over
     gc.collect()
     # What it read for the ended test, it hands on. Freeing that here could run a
     # finalizer while the thread holds a lock that the finalizer needs.
     assert len(freed) == before, point
+    collector.idle = idle
     core.end_test()
     gc.collect()
     assert freed, point
@@ -1159,6 +1401,245 @@ class Named:
         self.freed.append(self.name)
 
 
+class Colour(enum.StrEnum):
+    RED = "r"
+
+
+SHARED_LIST = [1]
+SHARED_TUPLE = ([1],)
+CONSTANTS = (1, (2, 3))
+
+
+def closed_over(value: object) -> object:
+    """A cell that holds `value`, which nothing else does."""
+
+    def read() -> object:
+        return value
+
+    assert read.__closure__ is not None
+    return read.__closure__[0]
+
+
+# What `handle` drops, and whether freeing it runs no code of the program
+DROPPED: dict[str, tuple[Callable[[], object], bool]] = {
+    "empty": (dict, True),
+    "built-ins all through": (lambda: {"a": [1, (2, {"b": bytearray(9)})]}, True),
+    "sets": (lambda: [{1, 2}, frozenset({"x"})], True),
+    "keys that are tuples": (lambda: {("a", int("1000")): 1}, True),
+    "classes": (lambda: {"a": Named, "b": int}, True),
+    "members of an enum": (lambda: {Colour.RED: [Colour.RED]}, True),
+    "constants that others have": (lambda: {"a": CONSTANTS}, True),
+    "a variable of a closure": (lambda: closed_over([[1]]), True),
+    "an object": (lambda: {"a": Thing()}, False),
+    "an object as a key": (lambda: {Thing(): 1}, False),
+    "an object deep down": (lambda: {"a": [(Thing(),)]}, False),
+    "a function": (lambda: {"a": lambda: None}, False),
+    "a list that others have": (lambda: {"a": SHARED_LIST}, False),
+    "a list in a tuple that others have": (lambda: {"a": SHARED_TUPLE}, False),
+    "a closure's variable that others have": (lambda: closed_over(SHARED_LIST), False),
+    "more than is looked at": (lambda: {n: n for n in range(100)}, False),
+}
+
+
+@pytest.mark.parametrize("name", DROPPED)
+def test_only_data_that_is_freed_without_code_of_the_program_is_plain(
+    name: str,
+) -> None:
+    make, plain = DROPPED[name]
+    value = make()
+    assert python._size(value)[1] is plain
+
+
+def test_what_nothing_else_refers_to_counts_towards_the_size() -> None:
+    held = "y" * int("100000")
+    own = {"a": [bytearray(200_000)], "b": "x" * int("100000"), "c": held}
+    assert 300_000 < python._size(own)[0] < 400_000
+
+
+def test_a_large_dict_or_list_counts_with_what_is_in_it() -> None:
+    """Else ever more of them waits for the end of a test."""
+    assert python._size(dict.fromkeys(range(100_000), 1.5))[0] > 2_000_000
+    assert python._size([None] * 100_000)[0] > 700_000
+    # Only a few values are looked at. The others count like these.
+    names = {"names": [f"{n:60}" for n in range(100_000)]}
+    assert python._size(names)[0] > 10_000_000
+
+
+def test_the_end_of_a_test_leaves_what_a_thread_keeps_for_the_new_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the GIL, the end of a test lets go for the other threads. One of them can
+    have gone on to the new test meanwhile.
+    """
+    monkeypatch.setattr(python, "_FREE_THREADED", False)
+    core, owner, freed = PythonCore(), Thing(), list[int]()
+    ready, go, used, done = [threading.Event() for _ in range(4)]
+
+    def work() -> None:
+        core.on_read(owner, "n", 1)
+        ready.set()
+        go.wait()
+        core.on_write(Noisy(freed), "n", 2)  # the new test has begun
+        used.set()
+        done.wait()
+
+    living = core._living_threads
+
+    def meanwhile() -> list[python._Thread]:
+        go.set()
+        assert used.wait(10)
+        return living()
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    try:
+        assert ready.wait(10)
+        monkeypatch.setattr(core, "_living_threads", meanwhile)
+        core.end_test()
+        gc.collect()
+        assert not freed  # the new test still knows the object
+    finally:
+        go.set()
+        done.set()
+        thread.join()
+
+
+def test_a_thread_that_goes_on_as_a_test_ends_finalizes_nothing_in_its_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the GIL, the end of a test takes over what a thread keeps. The thread can be
+    just putting it aside for the new test, right after it has taken a lock.
+    """
+    monkeypatch.setattr(python, "_FREE_THREADED", False)
+    core, freed = PythonCore(), list[int]()
+    aside, taken_over = threading.Event(), threading.Event()
+    seen = list[int]()
+    set_aside = python._set_aside
+
+    def slowly(strongs: list[Any], to: Any) -> int:
+        aside.set()
+        assert taken_over.wait(10)
+        return set_aside(strongs, to)
+
+    living = core._living_threads
+
+    def meanwhile() -> list[python._Thread]:
+        go.set()
+        assert aside.wait(10)
+        return living()
+
+    ready, go = threading.Event(), threading.Event()
+    states = list[python._Thread]()
+
+    def work() -> None:
+        core.on_write(Noisy(freed), "n", 2)
+        states.append(core._local.thread)
+        # As if it still kept much of earlier tests, which this end takes over too
+        states[0].stale_bytes = 10**9
+        ready.set()
+        go.wait()
+        core.on_write(Thing(), "n", 2)  # the new test has begun
+        seen.append(len(freed))
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    try:
+        assert ready.wait(10)
+        monkeypatch.setattr(core, "_living_threads", meanwhile)
+        monkeypatch.setattr(python, "_set_aside", slowly)
+        core.end_test()
+    finally:
+        go.set()
+        taken_over.set()
+        thread.join()
+    assert seen == [0]
+    assert states[0].stale_bytes < 10**9  # what was taken over is not counted again
+
+
+def test_a_lock_is_new_when_taken_also_if_its_release_was_not_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A signal handler can raise in a release before frayed has recorded it."""
+
+    class Held:
+        _frayed_key: collector.Key
+
+        def _lets_go(self) -> bool:
+            return True
+
+    lock = Held()
+    lock._frayed_key = collector.Key(lock)
+    monkeypatch.setattr(collector, "_on", True)
+    monkeypatch.setattr(collector, "_is_raised", True)  # leaves the threshold alone
+    monkeypatch.setattr(collector, "_taken", {})
+    monkeypatch.setattr(collector, "_old", {})
+    collector.taken(lock)
+    collector.test_ended()
+    assert collector.idle(new_only=True)
+    collector.taken(lock)  # by the same thread, and the record still has it
+    assert not collector.idle(new_only=True)
+
+
+class Frame:
+    """A frame of a function `name` in `filename`, called by `back`."""
+
+    def __init__(self, where: str, back: Frame | None) -> None:
+        filename, name = where.split(":")
+        if filename.startswith("frayed/"):
+            package = Path(collector.__file__).parent
+            filename = str(package / filename.removeprefix("frayed/"))
+        module = compile(f"def {name}(): pass", filename, "exec")
+        self.f_code = next(c for c in module.co_consts if isinstance(c, CodeType))
+        if name == "cast":
+            self.f_code = typing.cast.__code__
+        self.f_back = back
+
+
+# The frames from the one that waits outwards, and the one to name
+STACKS = {
+    "a finalizer in the core": (
+        ["frayed/collector.py:acquire", "frayed/sync/locks.py:acquire", "app:__del__"]
+        + ["frayed/core/python.py:on_read", "app:work"],
+        "__del__",
+    ),
+    "a finalizer in the collector": (
+        ["frayed/collector.py:acquire", "app:__del__", "frayed/collector.py:taken"]
+        + ["app:work"],
+        "__del__",
+    ),
+    "a finalizer in a tracked lock": (
+        ["frayed/collector.py:acquire", "app:__del__", "frayed/sync/locks.py:_learn"]
+        + ["app:work"],
+        "__del__",
+    ),
+    "a finalizer in typing.cast": (
+        ["app:__del__", "typing:cast", "frayed/core/python.py:_thread", "app:work"],
+        "__del__",
+    ),
+    "a lock that the program takes": (
+        ["frayed/collector.py:acquire", "frayed/sync/locks.py:acquire", "app:work"],
+        None,
+    ),
+    "a lock of the program's, which frayed lets go of": (
+        ["frayed/collector.py:acquire", "app:__exit__"]
+        + ["frayed/sync/locks.py:tracked_exit", "app:work"],
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", STACKS)
+def test_a_finalizer_that_interrupted_frayed_is_told_from_the_program(
+    name: str,
+) -> None:
+    places, named = STACKS[name]
+    frame = None
+    for place in reversed(places):
+        frame = Frame(place, frame)
+    found = collector._finalizer_inside_frayed(cast(FrameType, frame))
+    assert (None if found is None else found.f_code.co_name) == named
+
+
 @pytest.fixture
 def unfrozen() -> Iterator[None]:
     """`on_fork` freezes the collector, which is meant for a child. Thaw it again."""
@@ -1175,16 +1656,13 @@ def test_in_the_child_of_a_fork_only_what_is_in_use_is_finalized() -> None:
         return (runtime._by_value(thing),)  # as rewritten code makes it
 
     with another_thread():
-        # Dropped, and kept with what a test left that had a lock held.
+        # Dropped, and put aside because a test left a lock held, which stays held.
         core.on_acquire(lock)
         core.on_write(Named(freed, "left by a test"), "n", 2)
         core.end_test()
-        core.on_release(lock)
-        # Dropped, and taken off the objects by a cleanup.
-        core.on_write(Named(freed, "cleaned up"), "n", 2)
-        for shard in core._shards:
-            shard.cleanup_size = 0
-            core._clean_up(shard)
+        # Dropped, and put aside by a look at what the thread keeps.
+        core.on_write(Named(freed, "looked at"), "n", 2)
+        core._sweep(core._thread(core._test))
         # Dropped, as an owner, as an owner and as a key, and only as a key.
         core.on_write(Named(freed, "owner"), "n", 2)
         twice = Named(freed, "owner and key")
@@ -1204,6 +1682,100 @@ def test_in_the_child_of_a_fork_only_what_is_in_use_is_finalized() -> None:
     del core
     gc.collect()
     assert freed == ["owner in use"]
+
+
+@pytest.mark.usefixtures("unfrozen")
+def test_in_the_child_of_a_fork_what_is_in_use_and_threads_keep_is_let_go() -> None:
+    core = PythonCore()
+    freed = list[str]()
+    living = Named(freed, "kept by a thread that lives on")
+    ended = Named(freed, "kept by a thread that ended")
+    kept, go, leave = threading.Barrier(3), threading.Event(), threading.Event()
+
+    def keep(things: list[object], until: threading.Event) -> None:
+        core.on_write(things.pop(), "n", 2)  # this thread then has no reference
+        kept.wait()
+        until.wait()
+
+    with another_thread():
+        threads = [
+            threading.Thread(target=keep, args=([living], go)),
+            threading.Thread(target=keep, args=([ended], leave)),
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            kept.wait()
+            core.end_test()  # the tables of the test go, the lists of the threads stay
+            leave.set()
+            threads[1].join()
+            core.on_fork()
+            del living, ended
+            assert sorted(freed) == [
+                "kept by a thread that ended",
+                "kept by a thread that lives on",
+            ]
+        finally:
+            go.set()
+            leave.set()
+            for thread in threads:
+                thread.join()
+
+
+class Stored(PythonCore):
+    """Records the attributes that are stored on it."""
+
+    stored: list[str]
+
+    def __setattr__(self, name: str, value: object) -> None:
+        self.__dict__.setdefault("stored", []).append(name)
+        super().__setattr__(name, value)
+
+
+def test_a_limit_that_leaves_objects_out_is_noted_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(python, "MAX_WAITING", 0)  # so that nothing is kept
+    core = Stored()
+    core.stored.clear()
+    for _ in range(3):
+        core.on_read(Noisy([]), "n", 1)
+    assert core.reached_a_limit()
+    # Not for each object: `on_fork` stores on the core too, in a child that may find
+    # its lock taken for good if many threads went on storing there.
+    assert core.stored.count("_limited") == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_the_child_of_a_fork_keeps_what_the_threads_that_it_lost_had() -> None:
+    core = PythonCore()
+    dropped, in_use = list[int](), list[int]()
+    thing = Noisy(in_use)
+    met, leave = threading.Event(), threading.Event()
+
+    def use() -> None:
+        core.on_write(Noisy(dropped), "n", 1)
+        core.on_write(thing, "n", 2)  # it is the first to use it, so it keeps it
+        met.set()
+        leave.wait()
+
+    other = threading.Thread(target=use)
+    other.start()
+    try:
+        assert met.wait(60)
+        with warnings.catch_warnings(action="ignore", category=DeprecationWarning):
+            child = os.fork()
+        if not child:
+            # What the thread had was finalized in `os.fork`. Nothing of it is moved to
+            # where all threads move theirs, under a lock that a lost thread may have.
+            moved = bool(core._ended)
+            core.on_fork()  # which still finds the thread
+            del thing
+            os._exit(0 if not moved and in_use and not dropped else 1)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+    finally:
+        leave.set()
+        other.join()
 
 
 class Listening:
@@ -1233,24 +1805,32 @@ def test_no_collection_after_a_fork_reaches_a_cycle_that_was_there() -> None:
     assert not freed
 
 
-class Held(dict[int, python._Strong]):
-    """A dict whose lock a thread holds that a child didn't inherit."""
+def held(container: Any) -> Any:
+    """A copy of `container` that fails where it would be read under its lock, which a
+    thread holds that the child of a fork didn't inherit.
+    """
 
-    def taken(self, *args: object) -> Never:
-        raise AssertionError("took the lock of the dict")
+    def taken(*args: object) -> Never:
+        raise AssertionError("took the lock of a container")
 
-    # What reads a whole dict under its lock
-    copy = values = items = __iter__ = taken
+    # What reads a whole container under its lock
+    methods = dict.fromkeys(["copy", "values", "items", "__iter__"], taken)
+    return type("Held", (type(container),), methods)(container)
 
 
 @pytest.mark.usefixtures("unfrozen")
-def test_after_a_fork_no_dict_of_the_core_is_locked() -> None:
+def test_after_a_fork_no_container_of_the_core_is_locked() -> None:
     core = PythonCore()
     freed = list[int]()
     thing = Noisy(freed)
     core.on_read(thing, "n", 1)
+    for thread in core._living_threads():
+        for name in ("looking", "mine", "aged", "dead", "stale"):
+            setattr(thread, name, held(getattr(thread, name)))
     for shard in core._shards:
-        shard.strong = Held(shard.strong)
+        shard.owners, shard.strong = held(shard.owners), held(shard.strong)
+    core._ended, core._threads = held(core._ended), held(core._threads)
     core.on_fork()
     del thing
     assert freed  # it was in use, so the core has let go of it
+    core.close()  # which, in a child, looks for the threads again

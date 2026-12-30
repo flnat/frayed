@@ -16,7 +16,7 @@ import sys
 import threading
 from typing import Any, ClassVar, NoReturn
 
-from frayed import runtime
+from frayed import collector, runtime
 from frayed.core.events import Channel
 from frayed.sync import (
     HELD_ONLY_BY_THREADING,
@@ -27,6 +27,7 @@ from frayed.sync import (
     getframemodulename,
     made_by_library,
     made_for_a_future,
+    made_in_a_forked_child,
     set_clock,
 )
 
@@ -51,7 +52,7 @@ class _LockType(type):
         if maker and any(maker.f_code is code for code in HELD_ONLY_BY_THREADING):
             if for_itself_alone(maker.f_locals.get("self")):
                 return cls.original(*args, **kwargs)
-        elif made_for_a_future(maker):
+        elif made_for_a_future(maker) or made_in_a_forked_child(maker):
             return cls.original(*args, **kwargs)
         return super().__call__(*args, **kwargs)
 
@@ -80,6 +81,7 @@ class _Tracked:
     __slots__ = (
         "__weakref__",
         "_channel",
+        "_frayed_key",
         "_lock",
         "_notified",
         "_plain",
@@ -87,6 +89,7 @@ class _Tracked:
         "_told",
     )
     original: ClassVar[Any]
+    _key_class: ClassVar[type[collector.Key]] = collector.Key
     _frayed_tracking: ClassVar[bool] = False  # on while frayed runs
     # From 3.15 on, the real `__exit__` wants exactly three arguments.
     _exits_with_three: ClassVar[bool] = sys.version_info >= (3, 15)
@@ -94,6 +97,8 @@ class _Tracked:
     # The arguments are for the original to judge.
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._lock = self.original(*args, **kwargs)
+        # For the record of the locks that are taken
+        self._frayed_key = self._key_class(self)
         self._channel: Channel | None = None
         if self._frayed_tracking:
             # A lock of the standard library keeps others out, but must not order
@@ -119,18 +124,25 @@ class _Tracked:
         return original
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        acquired: bool = self._lock.acquire(blocking, timeout)
-        if acquired and self._frayed_tracking:
+        if not self._frayed_tracking:
+            untracked: bool = self._lock.acquire(blocking, timeout)
+            return untracked
+        acquired = collector.acquire(self, blocking, timeout)
+        if acquired:
             try:
                 if self._told and self._learn(2) and self._plain:
                     # Nothing to record, and a finalizer may need this lock next.
                     self._skipped = True
                 else:
+                    collector.taken(self)
                     runtime.acquired(self._channel)
             except BaseException:
                 # A signal handler raised, or the stack ran out. The lock goes back, as
                 # if that had happened before it was taken.
-                self._lock.release()
+                try:
+                    collector.releasing(self)
+                finally:
+                    self._lock.release()
                 raise
         return acquired
 
@@ -151,6 +163,8 @@ class _Tracked:
             # a one can be, the frame tells.
             if self._plain or getframe(depth).f_globals.get("__name__") == "queue":
                 return True
+        # Before the events, which take memory: see `collector.acquire`.
+        collector.pause(self._plain is True)
         for channel in self._told:
             runtime.received(channel)
         if condition:
@@ -160,19 +174,30 @@ class _Tracked:
         return False
 
     def release(self) -> None:
+        recorded = False
         try:
             if self._skipped:
                 self._skipped = False
             elif self._frayed_tracking:
-                if self._notified:
-                    self._send_notified()
-                runtime.releasing(self._channel)
+                recorded = True
+                try:
+                    if self._notified:
+                        self._send_notified()
+                    runtime.releasing(self._channel)
+                finally:
+                    collector.releasing(self)
         except RecursionError:
             # frayed's own frames ran out of stack, which the program must not see.
             runtime.lost_event(runtime.LOST)
         finally:
             # Also if a signal handler raised in the event.
             self._lock.release()
+        if recorded:
+            # Also after that: what piled up while locks were taken is collected here.
+            try:
+                collector.released()
+            except RecursionError:
+                pass  # the lock is released, which the program must be able to rely on
 
     def _send_notified(self) -> None:
         """Send again for every `notify`, before the lock is let go of."""
@@ -201,17 +226,27 @@ class _Tracked:
             # The original raises for any other number, and keeps the lock.
             self._lock.__exit__(*[each for each in (a, b, c) if each is not ...], *more)
         # Not through `release`: without stack for that call, the lock would stay shut.
+        recorded = False
         try:
             if self._skipped:
                 self._skipped = False
             elif self._frayed_tracking:
-                if self._notified:
-                    self._send_notified()
-                runtime.releasing(self._channel)
+                recorded = True
+                try:
+                    if self._notified:
+                        self._send_notified()
+                    runtime.releasing(self._channel)
+                finally:
+                    collector.releasing(self)
         except RecursionError:
             runtime.lost_event(runtime.LOST)
         finally:
             self._lock.release()
+        if recorded:
+            try:
+                collector.released()
+            except RecursionError:
+                pass
 
     def _at_fork_reinit(self) -> None:
         self._lock._at_fork_reinit()
@@ -243,7 +278,9 @@ class RLock(_Tracked, metaclass=_LockType):
     original = _thread.RLock
 
     def _lets_go(self) -> bool:
-        return self._recursion_count() <= 1  # only the outermost release does
+        # Only the outermost release does. A release of another thread's lock, for which
+        # the count is 0, raises and lets go of nothing.
+        return self._recursion_count() == 1
 
     # `threading.Condition` uses these to let go of the lock while it waits.
 
@@ -255,12 +292,21 @@ class RLock(_Tracked, metaclass=_LockType):
             self._notified = ()
             for _ in range(depth):
                 runtime.releasing(self._channel)
+            # No valve here: the thread is about to wait.
+            collector.releasing(self, everything=True)
         return depth, self._lock._release_save()
 
     def _acquire_restore(self, saved: tuple[int, object]) -> None:
         depth, state = saved
+        if self._frayed_tracking:
+            collector.pause()
         self._lock._acquire_restore(state)
         if self._frayed_tracking:
+            # The caller relies on holding the lock afterwards, also if this fails.
+            try:
+                collector.taken(self)
+            except RecursionError:
+                runtime.lost_event(runtime.LOST)
             for _ in range(depth):
                 runtime.acquired(self._channel)
 
@@ -347,10 +393,17 @@ def install(patches: Patches) -> None:
             return
         # `Condition.wait` takes a `Lock` back with this. Its caller relies on holding
         # it afterwards, also if frayed's event fails.
+        if lock._frayed_tracking and not lock._plain:
+            collector.pause()
         lock._lock.acquire()
         if lock._told and lock._learn(2) and lock._plain:
             lock._skipped = True
         else:
+            if lock._frayed_tracking:
+                try:
+                    collector.taken(lock)
+                except RecursionError:
+                    runtime.lost_event(runtime.LOST)
             runtime.acquired(lock._channel)
 
     save = condition._release_save
@@ -371,6 +424,9 @@ def install(patches: Patches) -> None:
                 runtime.releasing(lock._channel)
             except RecursionError:
                 runtime.lost_event(runtime.LOST)
+            # Not before, and no valve: a signal handler that raises in the events
+            # leaves the lock taken, and after them the thread is about to wait.
+            collector.releasing(lock)
         lock._lock.release()
         return None
 

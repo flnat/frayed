@@ -27,11 +27,16 @@ looks into may be in the middle of a change, which here happens only while modul
 imported.
 
 Some objects stay alive only because frayed refers to them. Their finalizers are user
-code, so they are freed in one place, `_free`, and only when a test ends or the core is
-closed. Freeing them sooner, even in a thread that holds no lock, can hang a correct
-program, because another thread may hold a lock and wait for this one. What a test drops
-while it leaves its thread holding a lock waits until that thread holds none, and is
-never freed if that does not happen.
+code, which may need anything: a lock, a pooled connection, a set that is being looped
+over. So while a test runs, only plain data is let go of, which runs no code. Everything
+else waits for the end of its test, and longer if a lock that was taken during it still
+is. What has to wait is bounded in number and in size. Above that no more objects are
+kept for that test, and races on further ones are missed.
+
+Without the GIL, only the thread that keeps an object lets go of it: CPython hands an
+object that another thread drops back to the thread that made it, which then finalizes
+it wherever it happens to be. A thread that waits keeps what it used in an ended test
+until it runs again.
 
 In the child of a fork the core frees none of them, because the parent does. It only
 lets go of those that the child still uses, right at the fork. The garbage collector
@@ -42,16 +47,19 @@ garbage.
 import gc
 import os
 import sys
+import sysconfig
 import weakref
 from _thread import _count, _local, get_ident
 from collections import deque
-from collections.abc import Callable, Hashable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
+from enum import Enum, EnumType, Flag
 from functools import partial
-from itertools import count
+from itertools import chain, count, islice
 from types import CellType, FrameType, ModuleType
 from typing import cast
 
+from frayed import collector
 from frayed.core import events
 from frayed.core.events import (
     ALL_ITEMS,
@@ -66,9 +74,14 @@ from frayed.core.events import (
 # test can replace any of these, and its stand-in would then be called from here.
 _getframe = sys._getframe
 _refcount = sys.getrefcount
+_sizeof = sys.getsizeof
 _weak = weakref.ref
+_weak_count = weakref.getweakrefcount
 _freeze = gc.freeze
+_getpid = os.getpid
 _referents = gc.get_referents
+
+_FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 # Neither is changed once shared, so taking a snapshot is just keeping a reference.
 type Clock = dict[object, int]
@@ -79,20 +92,59 @@ type Held = dict[_Channel, int]
 type Started = tuple[object, int, Started] | tuple[()]
 
 SHARDS = 64
-# Leftovers of dead objects are removed when a collection has grown to this size, or to
-# twice of what the last cleanup left.
+# Leftovers of dead objects are looked for when a collection has grown to this size, or
+# by this much since the last look.
 CLEANUP_SIZE = 64
-# While this many objects wait for their test to end, no more are kept alive. Missing a
-# race is better than keeping ever more of a long test in memory.
+# The thread that keeps objects alive looks at those that the program still referred to
+# the last time only once there are this many, or twice as many as then.
+AGED = 4 * CLEANUP_SIZE
+# While this many things wait for their test to end, no more objects are kept alive.
+# Missing a race is better than keeping ever more of a long test in memory.
 MAX_WAITING = 10_000
+# Nor for the rest of a test that has dropped this many objects that are more than plain
+# data, and have to wait for its end,
+MAX_DEAD = 500
+# or ones that take about this much memory.
+MAX_DEAD_BYTES = 256 * 2**20
+# How many values of one of them are looked at to tell its size
+_LOOKED_AT = 32
+
+
+def _addresses(*types: type) -> frozenset[int]:
+    """Stand for `types`, which others are compared with by address: a metaclass of the
+    program can define `__eq__` and `__hash__`.
+    """
+    return frozenset(map(id, types))
+
+
 # What `runtime` puts into a key as it is. Anything else in a key refers to an object.
-_VALUES = frozenset({str, bytes, int, float, bool, type(None)})
+_VALUES = _addresses(str, bytes, int, float, bool, type(None))
 # Code in files below this is frayed's own.
 _PACKAGE = os.path.dirname(os.path.dirname(__file__)) + os.sep
 # Numbers the tests of all cores of this process: a lock or a queue can be used in a run
 # and in one inside it, and each of the two has to tell what the other one left there
 # from its own. Made in C, so that no two tests get the same.
 _numbers = count(1)
+# Types whose size takes no code of the program to tell, and whose end runs none if
+# what is in them is of these too
+_SIZED = _addresses(
+    str, bytes, bytearray, int, float, dict, list, tuple, set, frozenset
+)
+# Those of them that hold other objects, and a cell, which holds one
+_HOLDING = _addresses(dict, list, tuple, set, frozenset, CellType)
+# Those of these that are iterated over as they are
+_ITERATED = _addresses(list, tuple, set, frozenset)
+# Those of these that nobody can change
+_UNCHANGING = _addresses(tuple, frozenset)
+# Those of these that can have weak references, whose callbacks run as they go
+_WEAKLY = _addresses(set, frozenset)
+# What makes no new member for a value that a `Flag` or another enum doesn't have, or
+# keeps the one that it makes
+_MISSING = (Enum.__dict__["_missing_"], Flag.__dict__["_missing_"])
+
+
+# Those of the threads that the child of a fork didn't inherit. See `_Thread.__del__`.
+_lost: list[_Thread] = []
 
 
 class _Thread:
@@ -102,14 +154,23 @@ class _Thread:
         "busy",
         "cleanup_size",
         "depths",
+        "ended",
         "full",
         "generation",
         "handed",
         "held",
         "id",
         "latest",
+        "looking",
+        "age_at",
+        "aged",
+        "dead",
+        "mine",
         "order",
+        "process",
         "reads",
+        "stale",
+        "stale_bytes",
         "step",
         "test_began",
         "threads",
@@ -121,11 +182,13 @@ class _Thread:
         generation: int,
         threads: dict[object, weakref.ref[_Thread]],
         waiting: deque[object],
+        ended: deque[_Strong],
     ) -> None:
         # Unique for as long as a clock mentions it, without a counter to share.
         self.id = object()
         self.threads = threads
         self.waiting = waiting
+        self.ended = ended
         self.generation = generation
         self.step = 1
         # Numbers the reads and acquisitions of this thread.
@@ -144,6 +207,20 @@ class _Thread:
         # (call, site) -> the one of these that the call read last at that site
         self.latest: dict[tuple[Hashable, int], _Reads] = {}
         self.cleanup_size = CLEANUP_SIZE
+        # The objects that this thread keeps alive for frayed. Of this test: those kept
+        # since the last look, those that the program referred to then, and those that
+        # it has dropped. Of ended tests: what it had dropped and, without the GIL, has
+        # not let go of yet, and about how much memory that takes.
+        self.mine: list[_Strong] = []
+        self.aged: list[_Strong] = []
+        self.dead: list[_Strong] = []
+        self.stale: deque[_Strong] = deque()
+        self.stale_bytes = 0
+        # Those of the above that are being looked at, for `on_fork`
+        self.looking: list[_Strong] = []
+        self.age_at = AGED
+        # The process that the thread runs in
+        self.process = _getpid()
         # True while this thread is inside the core. A finalizer or a signal handler
         # can run there and send events of its own: its accesses are ignored, while
         # acquisitions, releases and hand-offs still count.
@@ -152,9 +229,39 @@ class _Thread:
     def __del__(self) -> None:
         if not hasattr(self, "busy"):
             return  # an exception cut `__init__` short
+        if _getpid() != self.process:
+            # The child of a fork does this for the threads that it didn't inherit,
+            # before it runs any handler. One of them may have been handed a lock that
+            # is taken below: the child would wait for good. So it is kept as it is,
+            # where `on_fork` and `close` find it.
+            _lost.append(self)
+            return
         # The thread has ended. Its reads can hold the last reference to a key.
         _keep_back(self.waiting, [key for _, key in self.reads.copy()])
+        # Another thread looks after what it kept alive.
+        self.ended.extend([*self.mine, *self.aged, *self.dead, *self.stale])
         self.threads.pop(self.id, None)
+
+    def hand_over(self, generation: int) -> list[_Strong]:
+        """What this thread keeps alive of the tests before `generation`, which it then
+        no longer does.
+        """
+        kept = list[_Strong]()
+        # Emptied, not replaced: with the GIL, the thread can be in `_start_over`. What
+        # it still adds would go with a deque that nobody has any more, in the middle of
+        # its event.
+        while self.stale:
+            try:
+                kept.append(self.stale.popleft())
+            except IndexError:  # the thread got here too
+                break
+        self.stale_bytes = 0
+        if self.generation != generation:
+            # It has not gone on to the new test, so all of it is of earlier ones.
+            kept += [*self.mine, *self.aged, *self.dead]
+            self.mine, self.aged, self.dead = [], [], []
+            self.age_at = AGED
+        return kept
 
 
 class _Read:
@@ -304,30 +411,41 @@ class _Strong:
 
     There is only one per object, so the object is garbage once this is its last
     reference.
+
+    Only the thread that keeps it looks at `target`, except to find that it is what the
+    thread is using itself. A look is a reference for a moment. If the keeper lets go
+    just then, the other thread is left with the object, and finalizes it wherever it
+    is. What concerns other threads is in `gone`.
     """
 
-    __slots__ = ("target",)
+    __slots__ = ("dropped", "gone", "target")
 
     def __init__(self, target: object) -> None:
         self.target: object = target
+        self.gone = False
+        # Whether the program is known to refer to it no longer, so that it waits.
+        self.dropped = False
 
     def __call__(self) -> object:
         return self.target
 
+    def let_go(self) -> None:
+        self.gone = True
+        self.target = None  # if it was the last reference, finalizers run here
+
 
 class _Shard:
-    __slots__ = ("cleanup_size", "owners", "strong")
+    __slots__ = ("owners", "strong")
 
     def __init__(self) -> None:
         self.owners: dict[int, _Owner] = {}
         self.strong: dict[int, _Strong] = {}
-        self.cleanup_size = CLEANUP_SIZE
 
 
 class _Test:
     """What belongs to one test. An event looks it up once, and stays with it."""
 
-    __slots__ = ("number", "races", "shards")
+    __slots__ = ("dropped", "dropped_bytes", "number", "races", "shards")
 
     def __init__(self, number: int) -> None:
         # Each test of each core has its own, and a later one is higher. Clocks of
@@ -337,6 +455,10 @@ class _Test:
         self.shards = [_Shard() for _ in range(SHARDS)]
         # Its own, so that what is found once it has ended is not told to the next one.
         self.races: deque[Race] = deque()
+        # How many objects that wait for this test to end the program has dropped in it,
+        # and about how much memory they take. Roughly, as threads add at once.
+        self.dropped = 0
+        self.dropped_bytes = 0
 
     def shard(self, address: int) -> _Shard:
         return self.shards[(address >> 4) % SHARDS]
@@ -388,6 +510,14 @@ class PythonCore:
         self._postponed_old: deque[dict[int, _Owner]] = deque()
         # Whether this is the child of a fork.
         self._forked = False
+        # What threads that have ended kept alive, and how much of it there may be
+        # before it is looked at.
+        self._ended: deque[_Strong] = deque()
+        self._look_at_ended = CLEANUP_SIZE
+        # Whether a limit ever left an object out.
+        self._limited = False
+        # Whether this core is being closed.
+        self._closing = False
 
     def register(self, sequences: Mapping[int, Starts]) -> None:
         for end, starts in sequences.items():
@@ -605,6 +735,11 @@ class PythonCore:
             except IndexError:
                 return races
 
+    def begin_test(self) -> None:
+        thread = self._thread(self._test)
+        thread.test_began = thread.order
+        collector.test_began()
+
     def end_test(self) -> None:
         old = self._test
         # One store: a thread sees the old test or the new one, never parts of both.
@@ -628,22 +763,44 @@ class PythonCore:
                 _keep_back(self._waiting, [key for _, key in idle.reads.copy()])
                 idle.reads = {}
                 idle.latest = {}
+        # What the test kept alive. Without the GIL, only the thread that kept an object
+        # lets go of it, so those of other threads that live on stay with them.
+        ending: _Thread | None = self._local.__dict__.get("thread")
+        ended: list[_Strong] = []
+        for thread in self._living_threads():
+            if thread is ending or not _FREE_THREADED:
+                ended += thread.hand_over(new.number)
+        # And what threads that have ended did.
+        while self._ended:
+            try:
+                ended.append(self._ended.popleft())
+            except IndexError:  # another thread took it
+                break
+        self._look_at_ended = CLEANUP_SIZE
         thread = self._thread(new)
         # A lock acquired since the last test ended is one that this test left held.
         since, thread.test_began = thread.test_began, thread.order
+        # So is one that any other thread took during it, and still has.
+        left = collector.test_ended()
+        if self._closing:
+            left = not collector.idle()  # any lock that is taken counts now
         if thread.busy:
+            _set_aside(ended, self._postponed)
             return
         try:
             thread.busy = True
             self._tidy()
-            if _holds_a_lock(thread, since):
+            if left or _holds_a_lock(thread, since):
                 _move(self._waiting, self._postponed)
                 _move(self._old, self._postponed_old)
+                _set_aside(ended, self._postponed)
             else:
-                if not _holds_a_lock(thread, 0):
+                if collector.idle() and not _holds_a_lock(thread, 0):
                     _move(self._postponed, self._waiting)
                     _move(self._postponed_old, self._old)
                 self._free()
+                for strong in ended:
+                    strong.let_go()
         finally:
             thread.busy = False
 
@@ -654,32 +811,63 @@ class PythonCore:
         # one. So what exists now is not collected here. Frozen first, because a
         # collection can run at any point from here on.
         _freeze()
-        # What this test is using is let go of. A key that keeps an object alive, and
-        # what an earlier test left, stay: to tell those apart takes going through all
-        # that the core holds, which after a long test costs each child seconds.
-        # The dicts are read as the collector reads them, without their locks. To copy
-        # or loop over one takes its lock, and a thread that the child didn't inherit
-        # may have been handed that: the child would wait for good.
-        for each in _referents(*[shard.strong for shard in self._test.shards]):
-            # One reference is in `each`, one is the argument of `getrefcount`.
-            if type(each) is _Strong and _refcount(each.target) > 2:
-                each.target = None
+        # What the child still uses is let go of, so that the child finalizes it as it
+        # drops it. A key that keeps an object alive, and what an earlier test left in
+        # its tables, stay: to tell those apart takes going through all that the core
+        # holds, which after a long test costs each child seconds.
+        #
+        # Threads keep them, also those of earlier tests, which the tables of this one
+        # don't have. Those of a thread that the child didn't inherit are with the
+        # thread, or what it left behind as it went.
+        for thread in self._living_threads():
+            _let_go_of_what_is_in_use(
+                thread.looking, thread.mine, thread.aged, thread.dead, thread.stale
+            )
+        _let_go_of_what_is_in_use(self._ended)
 
     def close(self) -> None:
         if self._forked:
             # Shutting Python down would free what is still held here. Finalizers that
             # the parent runs would run again then, or wait for a lock that a thread
             # held that the child didn't inherit. Not done at the fork, where the import
-            # that this needs can wait for one too.
-            _never_free(self)
+            # that this needs can wait for one too. A thread's lists are its own, so it
+            # is kept as well.
+            _never_free(self, *self._living_threads())
             return
         thread = self._thread(self._test)
         thread.test_began = 0  # any lock that is still held counts now
+        self._closing = True
         self.end_test()
         if self._postponed or self._postponed_old:
             # Shutting Python down would free these, and their finalizers would wait
             # for the lock then.
             _never_free(self._postponed, self._postponed_old)
+        # Other threads, which have not let go of what they kept alive. Without the GIL,
+        # one that still runs would finalize it wherever it is just then, also under a
+        # lock that the finalizer needs. So nobody does.
+        for other in self._living_threads():
+            ours = other is thread or not _FREE_THREADED
+            if ours and collector.idle() and not _holds_a_lock(thread, 0):
+                for strong in [*other.mine, *other.aged, *other.dead, *other.stale]:
+                    strong.let_go()
+            else:
+                _never_free(other.mine, other.aged, other.dead, other.stale)
+
+    def _living_threads(self) -> list[_Thread]:
+        """The `_Thread`s that there still are, those of threads that ended too."""
+        # The child of a fork reads the dict without its lock, as in
+        # `_let_go_of_what_is_in_use`. Elsewhere others change it meanwhile.
+        references = (
+            _referents(self._threads) if self._forked else self._threads.copy().values()
+        )
+        found = []
+        for reference in references:
+            # `gc` lists the keys too.
+            if type(reference) is _weak:
+                thread = reference()
+                if thread is not None:
+                    found.append(thread)
+        return found
 
     def _thread(self, test: _Test) -> _Thread:
         """Return the current thread, ready for `test`."""
@@ -690,7 +878,7 @@ class PythonCore:
             if ident == get_ident():
                 thread = ending
         if thread is None:
-            new = _Thread(test.number, self._threads, self._waiting)
+            new = _Thread(test.number, self._threads, self._waiting, self._ended)
             # A finalizer can run just before this and make one first.
             thread = cast(_Thread, self._local.__dict__.setdefault("thread", new))
             self._threads[thread.id] = _weak(thread)
@@ -698,19 +886,35 @@ class PythonCore:
             self._start_over(thread, test.number)
         return thread
 
+    def on_given_back(self) -> None:
+        # Not at any event: a finalizer that runs right after the thread has taken
+        # something can wait for good for another one of it.
+        thread = self._thread(self._test)
+        if thread.stale and not thread.busy and collector.idle(new_only=True):
+            try:
+                thread.busy = True
+                self._drop_stale(thread)
+            finally:
+                thread.busy = False
+
     def _start_over(self, thread: _Thread, generation: int) -> None:
         # No call until the new generation is stored, so that a finalizer's event finds
         # this thread either untouched or ready. It may have run just before this.
         if thread.generation == generation:
             return
-        reads = thread.reads
+        reads, mine, aged, dead = thread.reads, thread.mine, thread.aged, thread.dead
         thread.reads, thread.latest = {}, {}
+        thread.mine, thread.aged, thread.dead = [], [], []
         thread.full, thread.handed = {}, {}
         thread.cleanup_size = CLEANUP_SIZE
         # It was there when the test began. This also keeps the chain of starts short.
         thread.born = ()
         # Last, so that all of this is done again if an exception cuts it short.
         thread.generation = generation
+        thread.age_at = AGED
+        # Without the GIL, the end of the test left these to this thread.
+        kept = _set_aside([*mine, *aged, *dead], thread.stale)
+        thread.stale_bytes += kept  # read now, as the end of a test can have reset it
         # `end_test` has emptied these, unless the thread was in an event just then.
         if reads:
             self._waiting.append(reads)
@@ -743,9 +947,11 @@ class PythonCore:
         # than it is emptied, above all while finalizers run.
         for _ in range(len(self._waiting)):
             try:
-                self._waiting.popleft()
+                waited = self._waiting.popleft()
             except IndexError:
                 return
+            if type(waited) is _Strong:
+                waited.let_go()  # also if the history of a thread still refers to it
 
     def _read(
         self,
@@ -794,36 +1000,124 @@ class PythonCore:
         try:
             return _weak(owner)
         except TypeError:
-            return self._keep_alive(test.shard(id(owner)), owner)
+            return self._keep_alive(test, owner)
 
-    def _keep_alive(self, shard: _Shard, owner: object) -> _Strong | None:
+    def _keep_alive(self, test: _Test, owner: object) -> _Strong | None:
+        shard = test.shard(id(owner))
         strong = shard.strong.get(id(owner))
         if strong is None:
+            thread = self._local.__dict__.get("thread")
             # Others change the deque, so its length is only rough. That will do.
-            if len(self._waiting) >= MAX_WAITING:
+            if (
+                test.dropped >= MAX_DEAD
+                or test.dropped_bytes >= MAX_DEAD_BYTES
+                or len(self._waiting) >= MAX_WAITING
+                # Also for a thread that still keeps as much of ended tests: one that
+                # never gives anything back would keep more with each test.
+                or thread is not None
+                and (
+                    len(thread.stale) >= MAX_DEAD
+                    or thread.stale_bytes >= MAX_DEAD_BYTES
+                )
+            ):
+                # Stored once: a store takes the lock of the core, where `on_fork`
+                # stores too, in a child that didn't inherit all threads.
+                if not self._limited:
+                    self._limited = True
                 return None
-            self._clean_up(shard)
-            strong = shard.strong.setdefault(id(owner), _Strong(owner))
+            new = _Strong(owner)
+            strong = shard.strong.setdefault(id(owner), new)
+            if strong is new and thread is not None:
+                thread.mine.append(new)
+                if len(thread.mine) >= CLEANUP_SIZE:
+                    self._sweep(thread)
+                if len(self._ended) >= self._look_at_ended:
+                    self._take_over(thread)
         return strong
 
-    def _clean_up(self, shard: _Shard) -> None:
-        """Forget objects that only frayed still refers to, and let them wait."""
-        if len(shard.strong) < shard.cleanup_size:
-            return
-        for address, strong in shard.strong.copy().items():
+    def _take_over(self, thread: _Thread) -> None:
+        """Look after what threads that have ended kept alive. Threads that live for a
+        moment, and there can be many, never get to look for themselves.
+        """
+        kept = []
+        while self._ended:
+            try:
+                kept.append(self._ended.popleft())
+            except IndexError:  # another thread took it
+                break
+        thread.looking = kept
+        self._look_at(thread, kept)
+        thread.looking = []
+        self._look_at_ended = len(self._ended) + CLEANUP_SIZE
+
+    def _sweep(self, thread: _Thread) -> None:
+        """Look for objects that only frayed refers to among those that this thread
+        keeps alive: among the new ones each time, and now and then among the others.
+        """
+        thread.looking, thread.mine = thread.mine, []
+        self._look_at(thread, thread.looking)
+        if len(thread.aged) >= thread.age_at:
+            thread.looking, thread.aged = thread.aged, []
+            self._look_at(thread, thread.looking)
+            thread.age_at = max(AGED, 2 * len(thread.aged))
+        thread.looking = []
+
+    def _look_at(self, thread: _Thread, strongs: list[_Strong]) -> None:
+        """Forget those that only frayed refers to. Plain data is let go of at once. The
+        end of anything else can run code of the program, so it waits for the end of
+        the test.
+        """
+        test = self._test
+        for strong in strongs:
+            if strong.target is None:
+                continue
+            if strong.dropped:  # found before, by a thread that has ended
+                thread.dead.append(strong)
+                continue
             # One reference is in `strong`, one is the argument of `getrefcount`. If the
-            # count is off because other threads are using the object, the worst
-            # outcome is that some accesses are forgotten.
-            if _refcount(strong.target) <= 2:
-                self._waiting.append(strong.target)
+            # count is off because other threads are using the object, the worst outcome
+            # is that some accesses are forgotten.
+            if _refcount(strong.target) > 2:
+                thread.aged.append(strong)
+                continue
+            address = id(strong.target)
+            shard = test.shard(address)
+            if shard.strong.get(address) is strong:
                 self._drop(shard.owners, address)
                 shard.strong.pop(address, None)
-                strong.target = None
-        shard.cleanup_size = max(CLEANUP_SIZE, 2 * len(shard.strong))
+            size, plain = _size(strong.target)
+            if plain:
+                strong.let_go()
+            else:
+                strong.dropped = True
+                thread.dead.append(strong)
+                test.dropped += 1
+                test.dropped_bytes += size
 
-    def _new_entry(self, shard: _Shard, owner: object) -> _Owner | None:
+    def _drop_stale(self, thread: _Thread) -> None:
+        """Let go of what `thread` kept of ended tests. Finalizers of the program run
+        here, so no lock may be taken.
+        """
+        # A lock that was taken before the last test ended and still is, such as one
+        # that a service holds as long as it runs, is not waited for.
+        while (
+            thread.stale
+            and collector.idle(new_only=True)
+            and not _holds_a_lock(thread, 0)
+        ):
+            try:
+                thread.stale.popleft().let_go()
+            except IndexError:  # a finalizer got here too
+                break
+        if not thread.stale:
+            thread.stale_bytes = 0
+
+    def reached_a_limit(self) -> bool:
+        return self._limited
+
+    def _new_entry(self, test: _Test, owner: object) -> _Owner | None:
         address = id(owner)
-        owners = shard.owners
+        owners = test.shard(address).owners
         get: Callable[[], object] | None
         try:
             # Takes the entry out when the object dies, before its address can be used
@@ -831,14 +1125,14 @@ class PythonCore:
             popped = map(owners.pop, (address,), (None,), strict=True)
             get = _weak(owner, partial(next, map(self._dead.append, popped)))
         except TypeError:
-            get = self._keep_alive(shard, owner)
+            get = self._keep_alive(test, owner)
             if get is None:
                 return None
         entry = owners.setdefault(address, _Owner(get))
         while entry.get() is not owner:
-            # Another thread can clean up just now and take the object for one that
-            # nobody uses, if the count of its references is off for a moment. No entry
-            # would match any more, and the search for one would never end.
+            # The thread that keeps an object lets go of it once the test has ended,
+            # which can be while this event of that test still runs. No entry would
+            # match any more, and the search for one would never end.
             if get() is not owner:
                 return None
             # Left over: forgetting an object was cut short, or the collector cleared
@@ -857,7 +1151,7 @@ class PythonCore:
             return
         alive, dead = {}, []
         for slot, reads in thread.reads.copy().items():
-            if reads.owner() is None:
+            if _is_gone(reads.owner):
                 dead.append(slot[1])
             else:
                 alive[slot] = reads
@@ -866,7 +1160,7 @@ class PythonCore:
         thread.latest = {
             at: reads
             for at, reads in thread.latest.copy().items()
-            if reads.owner() is not None
+            if not _is_gone(reads.owner)
         }
         thread.cleanup_size = max(CLEANUP_SIZE, 2 * len(alive))
 
@@ -926,7 +1220,7 @@ class PythonCore:
         if entry is None or entry.get() is not owner:
             if alone:
                 return
-            entry = self._new_entry(shard, owner)
+            entry = self._new_entry(test, owner)
             if entry is None:
                 return
         if not alone:
@@ -1080,6 +1374,144 @@ def _was_helper(
     return False
 
 
+def _is_gone(reference: Callable[[], object]) -> bool:
+    """Whether what a `weakref.ref` or a `_Strong` stands for is no longer there."""
+    if type(reference) is _Strong:
+        return reference.gone
+    return reference() is None
+
+
+def _let_go_of_what_is_in_use(*containers: list[_Strong] | deque[_Strong]) -> None:
+    """Let go of those in `containers` that something else refers to too, which runs no
+    code. For the child of a fork.
+
+    The containers are read as the collector reads them, without their locks. To copy or
+    loop over one takes its lock, and a thread that the child didn't inherit may have
+    been handed that: the child would wait for good.
+    """
+    for strong in _referents(*containers):
+        # `gc` lists the type of a deque too. One reference is in `strong`, one is the
+        # argument of `getrefcount`.
+        if (
+            type(strong) is _Strong
+            and strong.target is not None
+            and _refcount(strong.target) > 2
+        ):
+            strong.let_go()
+
+
+def _set_aside(strongs: list[_Strong], aside: deque[_Strong] | deque[object]) -> int:
+    """Let go of those that the program still refers to, and of plain data: neither runs
+    code of the program. The rest goes to `aside`. Returns about how much memory that
+    takes.
+    """
+    kept = 0
+    for strong in strongs:
+        if strong.target is None:
+            continue
+        if _refcount(strong.target) > 2:
+            strong.let_go()
+            continue
+        size, plain = _size(strong.target)
+        if plain:
+            strong.let_go()
+        else:
+            strong.dropped = True
+            aside.append(strong)
+            kept += size
+    return kept
+
+
+def _size(target: object) -> tuple[int, bool]:
+    """About how much memory `target` takes, and whether it is plain data all through,
+    so that freeing it runs no code of the program. Both by looking at a few of its
+    values: the size takes the others for more of the same.
+
+    Only values that nothing else refers to count. They go with it, and no thread can
+    change them or drop them meanwhile. What something else refers to as well can only
+    be plain if nobody can change it. Calls no code of the program, which could define
+    its own `__sizeof__` or `__len__`.
+    """
+    # A dict and a list have their table in a block of its own, which `object` doesn't
+    # count.
+    if issubclass(type(target), dict):
+        size = dict.__sizeof__(cast("dict[object, object]", target))
+    elif issubclass(type(target), list):
+        size = list.__sizeof__(cast("list[object]", target))
+    else:
+        size = object.__sizeof__(target)
+    plain = True
+    # And whether something else can reach the value, through what it is in
+    values: list[tuple[object, bool]] = [(target, False)]
+    left = _LOOKED_AT
+    while values:
+        value, reached = values.pop()
+        items: Iterable[object]
+        # References to an item of `value`: from `value` and `item`. The argument of
+        # `_refcount` borrows that of `item`, since 3.14.
+        held = 2
+        if issubclass(type(value), dict):
+            table = cast("dict[object, object]", value)
+            # A key that is more than a value, such as a tuple, is looked at like one.
+            keys = [
+                key
+                for key in islice(dict.keys(table), left)
+                if id(type(key)) not in _VALUES
+            ]
+            items, count = chain(keys, dict.values(table)), dict.__len__(table)
+            count += len(keys)
+        elif id(type(value)) in _ITERATED:
+            items = cast("list[object]", value)
+            count = len(items)
+        elif type(value) is CellType:
+            try:
+                items, count = (value.cell_contents,), 1
+            except ValueError:  # an empty one
+                continue
+            held = 3  # and the tuple
+        else:
+            return size, False  # only `target` can be anything else
+        # What is not looked at could be anything.
+        plain = plain and count <= left and id(type(value)) in _HOLDING
+        before, looked = size, max(min(count, left), 1)
+        for item in islice(items, max(left, 0)):
+            left -= 1
+            kind = id(type(item))
+            if kind in _SIZED:
+                own = not reached and _refcount(item) <= held  # only `value` has it
+                if own:
+                    size += _sizeof(item)
+                if kind in _WEAKLY and _weak_count(item):
+                    plain = False
+                elif kind in _HOLDING:
+                    if own or kind in _UNCHANGING:
+                        values.append((item, not own))
+                    else:
+                        plain = False  # others can still put anything into it
+            elif kind not in _VALUES:
+                # Only what something else refers to as well can outlast `value`.
+                plain = plain and _refcount(item) > held and _lasts(item)
+        size += (size - before) * (count - looked) // looked  # the rest are like these
+    return size, plain
+
+
+def _lasts(item: object) -> bool:
+    """Whether letting go of a reference never ends `item`: a class is always part of a
+    cycle, and a member of an enum is held by its class. Calls nothing of the program.
+    """
+    kind = type(item)
+    if issubclass(kind, type):
+        return True
+    if not issubclass(type(kind), EnumType):
+        return False
+    # The program's own `_missing_` can make a member that its class doesn't hold.
+    for base in type.__dict__["__mro__"].__get__(kind):
+        found = type.__dict__["__dict__"].__get__(base).get("_missing_")
+        if found is not None:
+            return any(found is each for each in _MISSING)
+    return False
+
+
 def _without(held: Held, lock: _Channel) -> Held:
     # Not written out where it is used: 3.14 leaves the loop of a comprehension inside
     # `try` outside the handler, so what a signal raises there skips the `finally`.
@@ -1118,7 +1550,7 @@ def _holds_objects(key: Key) -> bool:
     """Whether freeing `key` can free an object of the program."""
     if type(key) is tuple:
         return any(map(_holds_objects, key))
-    return type(key) not in _VALUES and not issubclass(type(key), events.Weak)
+    return id(type(key)) not in _VALUES and not issubclass(type(key), events.Weak)
 
 
 def _never_free(*kept: object) -> None:

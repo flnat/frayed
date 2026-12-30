@@ -228,6 +228,18 @@ def passing(channel: Channel | None, prepared: Prepared) -> None:
             record_fault()
 
 
+def given_back() -> None:
+    """Call where the program has just given something back, or takes up new work."""
+    core = _core
+    if core is not None:
+        try:
+            core.on_given_back()
+        except RecursionError:
+            pass  # nothing is lost: what waits goes at a later one
+        except Exception:
+            record_fault()
+
+
 def received(channel: Channel | None, start: bool = False) -> None:
     core = _core
     if core is not None and channel is not None:

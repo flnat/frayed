@@ -15,7 +15,7 @@ Where frayed's event comes before the real call, or after what can't be undone, 
 import _queue
 import queue
 import threading
-from _thread import _local
+from _thread import get_ident
 from collections import deque
 from concurrent.futures import process
 from functools import wraps
@@ -50,8 +50,11 @@ SHUTDOWN = "shutdown"
 
 _ORIGINAL: Final = _queue.SimpleQueue
 
-# For each thread, the queue whose `put` it is in
-_putting = _local()
+# For each thread that is in a `put`, by its identifier: the queue for whose
+# `not_empty.notify` something is left to do, and what has been prepared for that.
+# Not in a `threading.local`, which takes memory at a thread's first look: `notify`
+# is also called under the lock of a plain queue, as by `get`.
+_putting: dict[int, list[Any]] = {}
 
 
 class SimpleQueue(_queue.SimpleQueue[Any]):
@@ -102,8 +105,16 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
         finally:
             super().put_nowait(item)
 
+    # A finalizer may call `put`, so neither that nor `put_nowait` runs one. What waits
+    # for this thread goes before it takes its next item.
+
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
         __tracebackhide__ = True
+        if self._frayed_tracking:
+            try:
+                runtime.given_back()
+            except RecursionError:
+                pass  # what waits goes at a later one
         item = super().get(block, timeout)
         # The item is taken and cannot go back to the front, so it has to arrive,
         # even without stack left for frayed.
@@ -116,6 +127,11 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
 
     def get_nowait(self) -> Any:
         __tracebackhide__ = True
+        if self._frayed_tracking:
+            try:
+                runtime.given_back()
+            except RecursionError:
+                pass
         item = super().get_nowait()
         # The item is taken and cannot go back to the front, so it has to arrive,
         # even without stack left for frayed.
@@ -223,20 +239,28 @@ def _install_put(patches: Patches) -> None:
         if not live[0]:
             put(self, item, block, timeout)
             return
-        # A `put` can be part of another.
-        outer = getattr(_putting, "queue", None), getattr(_putting, "prepared", None)
+        ident = get_ident()
+        outer = _putting.get(ident)  # a `put` can be part of another
+        entry: list[Any] = [None, None]
         try:
-            _putting.queue, _putting.prepared = before_put(self)
+            entry[:] = before_put(self)
         except RecursionError:
             runtime.lost_event(runtime.LOST)
-            _putting.queue = None
         try:
+            _putting[ident] = entry
             put(self, item, block, timeout)
         except queue.ShutDown:
             _receive_shutdown(self)
             raise
         finally:
-            _putting.queue, _putting.prepared = outer
+            if outer is None:
+                _putting.pop(ident, None)
+            else:
+                _putting[ident] = outer
+        try:
+            runtime.given_back()
+        except RecursionError:
+            pass  # what waits goes at a later one
 
     @wraps(notify)
     def tracked_notify(self: Any, n: int = 1) -> None:
@@ -246,15 +270,15 @@ def _install_put(patches: Patches) -> None:
             return
         # `put` calls this once it has the item in, still holding the queue's lock. So
         # this is early enough for every `get`.
-        current = getattr(_putting, "queue", None)
-        if current is not None and self is current.not_empty:
+        entry = _putting.get(get_ident())
+        if entry is not None and entry[0] is not None and self is entry[0].not_empty:
             try:
-                prepared = _putting.prepared
+                prepared = entry[1]
                 if prepared is None:
                     send(self, ITEMS)
                 else:
                     # Once only. If the program's `_put` notifies too, the next is sent.
-                    _putting.prepared = None
+                    entry[1] = None
                     runtime.passing(channel_of(self, ITEMS), prepared)
             except RecursionError:
                 runtime.lost_event(runtime.LOST)
@@ -303,6 +327,10 @@ def _install_queue(patches: Patches) -> None:
         __tracebackhide__ = True
         if not live[0]:
             return get(self, block, timeout)
+        try:
+            runtime.given_back()  # done with what it took before
+        except RecursionError:
+            pass  # what waits goes at a later one
         try:
             item = get(self, block, timeout)
         except queue.ShutDown:

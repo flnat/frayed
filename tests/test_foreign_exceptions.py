@@ -120,6 +120,7 @@ ENTRIES: dict[str, Callable[[], object]] = {
     "release": lambda: runtime.releasing(cast(Any, object())),
     "send": lambda: runtime.sending(cast(Any, object())),
     "receive": lambda: runtime.received(cast(Any, object())),
+    "given back": runtime.given_back,
 }
 
 
@@ -130,6 +131,7 @@ class FakeCore:
         for name in (
             "new_channel",
             "on_acquire",
+            "on_given_back",
             "on_read",
             "on_receive",
             "on_release",
@@ -226,6 +228,18 @@ def test_an_exception_that_frayed_does_not_define_is_passed_on() -> None:
     try:
         with pytest.raises(CustomError):
             runtime.written(None, "x", 0)
+    finally:
+        runtime.deactivate()
+
+
+def test_a_give_back_without_stack_left_is_no_fault() -> None:
+    def too_deep(*args: object) -> None:
+        raise RecursionError
+
+    runtime.activate(cast(Core, FakeCore(too_deep)))
+    try:
+        runtime.given_back()
+        assert not runtime.faults()
     finally:
         runtime.deactivate()
 
