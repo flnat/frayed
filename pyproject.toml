@@ -1,6 +1,6 @@
 [project]
 name = "frayed"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "Find thread-safety bugs in Python with the tests you already have"
 readme = "README.md"
 authors = [
