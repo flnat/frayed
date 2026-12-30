@@ -7,3 +7,58 @@
 # cause = "blind spot"          # gap, noise or blind spot
 # verdict = "silent on both"    # what score.py showed; if that changes, so does this
 # reason = "One sentence."
+
+[lightning-21618]
+cause = "gap"
+verdict = "silent on both"
+reason = "The threads patch and restore the methods of one class with setattr, getattr and delattr, and frayed does not see what these functions read and write."
+
+[openfeature-329]
+cause = "gap"
+verdict = "silent on both"
+reason = "frayed sees neither the key that a lookup in a defaultdict inserts nor the loop over that dict; given a stand-in for both, it reports the bug and stays silent on the fix."
+
+[threadpoolctl-285]
+cause = "noise"
+verdict = "reported on both"
+reason = "The cache is checked again under the lock, but frayed goes by the first check without the lock and reports correct code on both sides, while it misses the real bug."
+
+[nab-1413]
+cause = "blind spot"
+verdict = "silent on both"
+reason = "One thread checks that the URL is not empty and reads it again while another empties it, and frayed has no rule for an attribute that is reset between a check and its use."
+
+[scylla-1087]
+cause = "gap"
+verdict = "silent on both"
+reason = "A reader without the lock looks into a list that others change in place, and frayed does not see what is read from a list or changed in it."
+
+[urwid-1338]
+cause = "blind spot"
+verdict = "silent on both"
+reason = "frayed has no rule for two attributes that have to match; following the call to where they are written makes it report the lazy fill instead, on the fix as well."
+
+[tableau-1871]
+cause = "blind spot"
+verdict = "silent on both"
+reason = "One thread checks that the token is not None and reads it again while another sets it to None, and frayed has no rule for an attribute that is reset between a check and its use."
+
+[otel-5437]
+cause = "blind spot"
+verdict = "silent on both"
+reason = "The exemplar's fields are stored one by one and no store depends on a read, so there is no sequence to report; what frayed does report, on _measurements_seen, is a real race under the same missing lock but in functions the fix did not change."
+
+[plum-281]
+cause = "gap"
+verdict = "silent on both"
+reason = "frayed does not connect the loop over _pending with the line that clears it, because the link runs through a flag; with that link it reports the missing lock and stays silent on the fix."
+
+[pymongo-2848]
+cause = "blind spot"
+verdict = "silent on both"
+reason = "The pool changes its state under its lock but tells its listeners only after the lock is free, so they hear of it too late, and no single value is read and written wrongly."
+
+[networkx-8659]
+cause = "blind spot"
+verdict = "silent on both"
+reason = "The new code is published before the globals it needs, which is no sequence frayed looks for; it does report the other cause of the failure, the unlocked counter in argmap._count, but the fix did not change that function."
