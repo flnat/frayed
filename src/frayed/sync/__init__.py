@@ -2,14 +2,17 @@
 
 import sys
 import threading
+import weakref
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import _base, thread
-from types import FrameType
+from functools import partial
+from types import FrameType, ModuleType
 from typing import Any, Final
 
 from frayed import runtime
 from frayed.core.events import Channel
+from frayed.modules import names_of
 
 # As they were when frayed was imported: a test can replace them, and its stand-ins
 # would then be called whenever the program makes or takes a lock or a queue, or a
@@ -259,11 +262,34 @@ class Patches:
         self._undo: list[Callable[[], None]] = []
         # A list, so that the closures that hold it see the change
         self.live = [True]
+        # What was replaced in a module of the standard library, by the original's `id`
+        self.in_modules: dict[int, tuple[object, object]] = {}
+        # The modules that were imported before, with locks or queues that are not seen
+        self.unseen: list[str] = []
 
     def set(self, owner: Any, name: str, value: object) -> None:
         original = getattr(owner, name)
         self._undo.append(lambda: setattr(owner, name, original))
         setattr(owner, name, value)
+        if isinstance(owner, ModuleType):
+            self.in_modules[id(original)] = original, value
+
+    def set_item(
+        self,
+        module: weakref.ref[ModuleType],
+        name: str,
+        original: object,
+        value: object,
+    ) -> None:
+        """Put `value` where `module` has `original` under `name`. That is undone only
+        for a name that still has `value` then, not for one that the program has used
+        for something else. The program can drop the module, so frayed doesn't keep it.
+        """
+        names = names_of(module()) or {}
+        # As `dict` does it, so that no code of the program runs.
+        if dict.get(names, name) is original:
+            self._undo.append(partial(_put_back, module, name, value, original))
+            dict.__setitem__(names, name, value)
 
     def on_undo(self, action: Callable[[], None]) -> None:
         self._undo.append(action)
@@ -274,14 +300,24 @@ class Patches:
             self._undo.pop()()
 
 
+def _put_back(
+    module: weakref.ref[ModuleType], name: str, ours: object, original: object
+) -> None:
+    names = names_of(module()) or {}
+    if dict.get(names, name) is ours:
+        dict.__setitem__(names, name, original)
+
+
 def install() -> Patches:
     from frayed import collector
-    from frayed.sync import futures, handoffs, locks, queues, threads
+    from frayed.sync import earlier, futures, handoffs, locks, queues, threads
 
     patches = Patches()
     try:
-        # The collector first, so that it is put back last.
-        for module in (collector, locks, threads, queues, handoffs, futures):
+        # The collector first, so that it is put back last. `earlier` last: it needs
+        # to know what the others have replaced.
+        modules = (collector, locks, threads, queues, handoffs, futures, earlier)
+        for module in modules:
             module.install(patches)
     except BaseException:
         patches.undo()

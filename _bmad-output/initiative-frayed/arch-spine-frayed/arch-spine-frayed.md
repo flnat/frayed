@@ -93,7 +93,7 @@ flowchart LR
 
 - **Binds:** E01, E03
 - **Prevents:** `from threading import Lock` picking up the untracked class.
-- **Rule:** Patches go in during `pytest_load_initial_conftests` and come out when the session ends. First-party modules imported before that point are listed in the summary as not analysed. Replacement classes pass the same `isinstance` checks as the originals.
+- **Rule:** Patches go in during `pytest_load_initial_conftests` and come out when the session ends. First-party modules imported before that point are listed in the summary as not analysed. Modules imported before that point, other than the standard library's, get the replacements under the names by which they hold the originals, except for an original that the module has derived a class from. Replacement classes pass the same `isinstance` checks as the originals.
 
 ### AD-8 — Standard-library internals stay invisible (tested)
 
@@ -184,7 +184,8 @@ docs/site/        # the published documentation
 src/frayed/
   plugin.py  session.py  report.py  runtime.py  collector.py
   rewrite/        # import hook, transformer, sequence finder
-  sync/           # one file per patched module
+  sync/           # one file per patched module, and earlier.py for modules imported before
+  modules.py      # the imported modules, for rewrite/ and sync/
   core/           # events.py (the interface), python.py
   rules/          # E05
 tests/

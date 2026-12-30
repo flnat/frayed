@@ -2,7 +2,7 @@
 
 import os
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import Any
 
 import pytest
@@ -46,7 +46,13 @@ class Session:
         self.too_early = self.finder.imported_too_early()
         self.left_out: list[str] = []
         self.patches = sync.install()
-        self.restore = runtime.activate(self.core)
+        try:
+            self.unseen = sorted(self.patches.unseen)
+            self.restore = runtime.activate(self.core)
+        except BaseException:
+            # Nothing else would put back what was replaced, also in the program.
+            self.patches.undo()
+            raise
         sys.meta_path.insert(0, self.finder)
         # Whether this is the child of a fork, where frayed does nothing more.
         self.forked = False
@@ -158,6 +164,7 @@ class Session:
                 "skipped": sorted(self.finder.skipped),
                 "too_early": self.too_early,
                 "left_out": self.left_out,
+                "unseen": self.unseen,
                 "limited": self.core.reached_a_limit(),
                 "faults": runtime.faults(),
             }
@@ -174,8 +181,23 @@ class Session:
         self.finder.skipped.update(output["skipped"])
         self.too_early = sorted({*self.too_early, *output["too_early"]})
         self.left_out = sorted({*self.left_out, *output["left_out"]})
+        self.unseen = sorted({*self.unseen, *output["unseen"]})
         self.faults += output["faults"]
         self.limited = self.limited or output["limited"]
+
+    def _write_doubts(self, write: Callable[[str], None]) -> None:
+        """Say which reports may be wrong."""
+        more = 'See "Modules that are imported early" in frayed\'s guide.'
+        if self.too_early:
+            write(
+                "Reports about code that uses them may be wrong, as frayed may not see"
+                f" their locks. {more}"
+            )
+        if others := sorted({*self.unseen} - {*self.too_early}):
+            write(
+                "Reports about code that uses these may be wrong, as frayed can't see"
+                f" every lock and queue that they have: {', '.join(others)}. {more}"
+            )
 
     def pytest_terminal_summary(
         self, terminalreporter: pytest.TerminalReporter
@@ -197,6 +219,9 @@ class Session:
             )
         if self.too_early:
             write(f"Not analysed, imported too early: {', '.join(self.too_early)}")
+        # Only a report can be wrong, so without one there is nothing to doubt.
+        if seen:
+            self._write_doubts(write)
         if self.left_out:
             write(f"Not analysed, loaded by another loader: {', '.join(self.left_out)}")
         if self.limited or self.core.reached_a_limit():

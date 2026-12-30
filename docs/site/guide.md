@@ -132,6 +132,7 @@ If frayed fails to analyse something, such as a single `assert` that it can't fi
 - **Races behind a look into a `queue.Queue`.** A thread that takes the queue's lock to see how it stands counts as coming after every earlier `put`, like one that takes the items out, and with `q.all_tasks_done` also after every `task_done`. A race with what happened before those calls is then missed in the runs in which the thread looks after them. A queue class that takes its own lock in `put`, as to drop duplicates, orders its producers this way.
 - **Races between threads that share a thread pool.** A worker thread passes on what it has heard from everyone who gave it a task. So two threads that use the same `ThreadPoolExecutor` or `multiprocessing.pool.ThreadPool` can count as ordered.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
+- **Races that a pytest plugin's lock hides.** If a plugin takes the same lock in all threads, such as to count calls, that lock puts them in order, and frayed can miss races. Leave the plugin out with `-p no:NAME`.
 - **Properties, thread-local objects and classes with their own `__setattr__`.** Their data can live somewhere else, so frayed leaves them out. It leaves out what is read through `super()` as well.
 - **A `__getattr__` or descriptor written in compiled code**, such as the `cached_property` of propcache. frayed takes the read to come before it runs. A race can then be missed if it stores the value itself, and correct code can be reported if it waits for another thread.
 - **A split-lock race after a run of pytest inside a test.** If a thread took a lock before that run and releases it during it, frayed takes the thread to hold it for the rest of the outer run.
@@ -143,6 +144,26 @@ If frayed fails to analyse something, such as a single `assert` that it can't fi
 ## False alarms
 
 frayed knows the locks, threads, queues, futures, executors, events, conditions, semaphores and barriers of the standard library. It does not know `asyncio`, `multiprocessing`, or synchronization that a library builds in C. If your code relies on one of these, frayed can report a race that isn't one.
+
+**Modules that are imported early.** pytest imports plugins before it starts frayed: those that you give with `-p` or name in the variable `PYTEST_PLUGINS`, and those that installed packages register. What they import is not analysed, and the end of the run names your own modules among them as imported too early. Except in the standard library, frayed puts its lock classes into such modules, under the names that they have imported them by, so it sees a lock that they make later. It still does not see:
+
+- a lock or a `queue.SimpleQueue` that was made before frayed started, such as a global `LOCK = threading.Lock()`, or the lock of an object that was made during the import,
+- a lock class or `SimpleQueue` that is kept somewhere else than in a global of the module, such as in a class attribute, a default argument, a closure, an alias such as `Mail = SimpleQueue[int]`, or the `default_factory` of a dataclass field,
+- the locks or queues of a module that has a class derived from `queue.SimpleQueue` or `_thread.RLock`. Such a class can call its base by name, so there the names of that base stay as they are,
+- the first thing that is handed to a thread that such a module started while it was imported, if the thread waits in `get`, `wait`, `acquire` or `result` as frayed starts. Later ones are seen,
+- a lock from `_thread.allocate_lock`, which frayed sees in no module. Nor does it see one from `_thread.RLock` in a module that is imported normally, as after `from _thread import RLock`.
+
+frayed can then report correct code that relies on one of these. If a finalizer needs such a lock, the run can also hang, because frayed can't keep the finalizer away from it. The end of a run with reports names the modules where frayed noticed one. It does not look into lists, dicts or objects, so a module that it does not name can have one too.
+
+What helps is to have the module imported after frayed has started:
+
+- If an installed package registers the plugin and your tests don't use it, leave it out with `-p no:NAME`. `pytest --trace-config` lists the names under `active plugins`.
+- If you give the plugin with `-p` or in `PYTEST_PLUGINS`, name it in `pytest_plugins` in the `conftest.py` of your root directory instead. pytest imports it from there after frayed has started.
+- The two together work for an installed plugin that your tests use, if its name is not the name of its module: `-p no:NAME` also blocks a module of that name.
+
+A plugin in `PYTEST_PLUGINS` is blocked by the name of its module only, not by the name that its package registers.
+
+Where none of this works, mark the line with `# frayed: ignore`.
 
 A `Condition` hands over when `wait` or `wait_for` returns. In `while not ready: condition.wait()`, a thread that finds `ready` true at once never calls `wait`, so only the lock orders it. If it then updates something in two locked steps, frayed can report a split lock. `condition.wait_for(lambda: ready)` does not have this gap: what the notifier did before `notify` counts as ordered, however late you wait.
 
@@ -182,7 +203,7 @@ The details follow.
 
 **What waits is limited.** Once about 500 such objects, about 256 MB of them, or many thousands of things have piled up in one test, frayed stops keeping new ones until the test ends, and your code frees them as without frayed. The same holds for a thread that still keeps that much of ended tests. Races on instances, globals, and dicts or `__slots__` objects already in use are still found. Races on dicts, `__slots__` objects and `nonlocal` variables made from then on are missed, and the summary says so. frayed estimates the memory from a few values of each dict or list and can't look into objects of your classes, so it can grow well past 256 MB.
 
-**The garbage collector runs later once your code takes a lock.** A collection can start wherever memory is taken, also in frayed's code while your thread holds a lock, and a finalizer that needs that lock would then wait for its own thread. So from the first lock that a test takes, frayed raises the collector's threshold, and a thread that lets go of its last lock collects instead. Cyclic garbage is freed later, weak references to it die later, and `gc.get_count` grows further. A test with a lock that stays taken while it makes much garbage takes more memory, about three times as much in our measurement. Code that waits, while it holds a lock, for something that only a collection gives back can wait much longer. `gc.get_threshold`, `gc.set_threshold` and `gc.disable` work as without frayed.
+**The garbage collector runs later once a test takes a lock,** also one that `logging`, a library or a plugin takes. In an xdist worker that is every test. A collection can start wherever memory is taken, also in frayed's code while your thread holds a lock, and a finalizer that needs that lock would then wait for its own thread. So from the first lock that a test takes, frayed raises the collector's threshold, and a thread that lets go of its last lock collects instead. Cyclic garbage is freed later, weak references to it die later, and `gc.get_count` grows further. A test with a lock that stays taken while it makes much garbage takes more memory, about three times as much in our measurement. Code that waits, while it holds a lock, for something that only a collection gives back can wait much longer. `gc.get_threshold`, `gc.set_threshold` and `gc.disable` work as without frayed.
 
 **A test that leaves one of its locks taken keeps what it dropped,** because a finalizer could need that lock. It is freed once a test ends with no lock taken, and never if the lock stays taken to the end of the run. A lock that no longer exists doesn't count. One that has been held since an earlier test, such as by a module fixture, doesn't hold up what later tests drop, and neither does one that a plugin holds around each test. A finalizer that needs such a lock waits for it. Under such a plugin no test ends with no lock taken, so what is kept for a lock that a test left stays until the run ends.
 
@@ -202,10 +223,13 @@ The details follow.
 
 **A function that frayed has rewritten can't be written with `marshal`.** A subinterpreter takes a function that no module defines as its code, so a nested function or a `lambda` that frayed has rewritten can't go to one. Functions that a module defines go there as before.
 
-**A `queue.SimpleQueue` made before frayed started,** by a module that a pytest plugin imports, is not an instance of `queue.SimpleQueue` under frayed.
+**A `queue.SimpleQueue` made before frayed started,** by a module that a pytest plugin imports, is not an instance of `queue.SimpleQueue` in a module that is imported after frayed has started.
+
+**frayed puts its classes into a module that was imported early,** under the names that the module had imported them by. A class that was kept elsewhere is then no longer the one that the global names. `==` and a table keyed by the class still find it, but `is` does not, as in `kind is Lock` for a default argument `kind=Lock`. A table keyed by the functions `wait` or `as_completed` raises `KeyError`. A method that was taken from the class, such as `acquire = Lock.acquire`, does not work on a lock that is made later. `pickle` refuses a `SimpleQueue` class that was kept elsewhere.
 
 **frayed's locks pass for the real ones:** their classes are named `_thread.lock` and `_thread.RLock`, and `isinstance` accepts them. Some differences remain:
 
-- `type(lock)` is not the class that `lock.__class__` gives. So code that compares a type with `is`, such as `type(lock) is _thread.LockType` or `lock.__class__ is threading.Lock`, gets another answer, and `{threading.Lock: 1}[lock.__class__]` raises `KeyError`. `lock.__class__()` makes a lock that frayed doesn't track, so correct code under it can be reported.
-- A class of your own that subclasses `type(threading.RLock())` has to call `super().__init__()` and must not keep an attribute `_lock`, or it fails or hangs. `isinstance(x, _thread.RLock)` is false for it, and its `repr` shows another name. On 3.15, its `__new__` can't take arguments.
+- `type(lock)` is not the class that `lock.__class__` gives. So code that compares a type with `is`, such as `type(lock) is _thread.LockType` or `lock.__class__ is threading.Lock`, gets another answer. `lock.__class__()` makes a lock that frayed doesn't track, so correct code under it can be reported.
+- For a class of your own that subclasses `type(threading.RLock())`, `isinstance(x, _thread.RLock)` is false, and its `repr` shows another name.
+- A class can't be derived from both `type(threading.RLock())` and a class with a metaclass of its own, such as `abc.ABC`: that raises `TypeError`. Once frayed runs, the same holds for the `SimpleQueue` of a module that was imported before it.
 - If a signal handler raises an exception just as a lock is taken or released, the lock can stay held. With `with lock:`, Python 3.15 never does that by itself. Under frayed, it happened in about 10 of 100 interruptions of a loop that did nothing but take a lock, and in 2 to 4 of 100 of one that did nothing but call `q.shutdown()`, which takes the queue's lock. After `lock.acquire()` followed by `try`, and before 3.15, Python does it too.

@@ -1190,7 +1190,7 @@ def test_a_lock_that_is_taken_again_as_a_test_ends_is_not_old(
     class Held:
         _frayed_key: collector.Key
 
-        def _lets_go(self) -> bool:
+        def _frayed_lets_go(self) -> bool:
             return True
 
     lock = Held()
@@ -1564,7 +1564,7 @@ def test_a_lock_is_new_when_taken_also_if_its_release_was_not_recorded(
     class Held:
         _frayed_key: collector.Key
 
-        def _lets_go(self) -> bool:
+        def _frayed_lets_go(self) -> bool:
             return True
 
     lock = Held()
@@ -1608,7 +1608,11 @@ STACKS = {
         "__del__",
     ),
     "a finalizer in a tracked lock": (
-        ["frayed/collector.py:acquire", "app:__del__", "frayed/sync/locks.py:_learn"]
+        [
+            "frayed/collector.py:acquire",
+            "app:__del__",
+            "frayed/sync/locks.py:_frayed_learn",
+        ]
         + ["app:work"],
         "__del__",
     ),

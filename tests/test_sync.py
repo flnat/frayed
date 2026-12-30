@@ -1,10 +1,18 @@
 """The patched classes behave like the originals, also when frayed itself fails."""
 
+import _queue
+import _thread
 import signal
+from annotationlib import Format, get_annotations
+from collections import deque
+from importlib.machinery import SourceFileLoader
 from textwrap import dedent
 
 import pytest
 
+from frayed import sync
+from frayed.rewrite import hook
+from frayed.sync import locks, queues
 from tests.conftest import LOST, Run
 
 # Each function returns what a program can see. `log` collects side effects.
@@ -444,7 +452,7 @@ PATCHES = {
     "SimpleQueue.put_nowait",
     "_Tracked.__exit__",
     "_Tracked.release",
-    "_Tracked._send_notified",
+    "_Tracked._frayed_send_notified",
     "_install_barrier.<locals>.tracked_release",
     "_install_barrier.<locals>.tracked_wait",
     "_install_callbacks.<locals>.callback",
@@ -967,6 +975,186 @@ def test_a_simple_queue_takes_a_metaclass_along(run: Run) -> None:
         assert app.Bus() is app.Bus()
     """
     run(MIXED, test).assert_outcomes(passed=1)
+
+
+# A class of the program's with every name that frayed once had on its classes, as
+# attributes of its objects, as attributes of the class, and as methods.
+OWN_NAMES = """
+import importlib.util, pathlib, queue, threading
+
+NAMES = (
+    "_lock", "_channel", "_notified", "_told", "_plain", "_skipped", "_key_class",
+    "_exits_with_three", "_lets_go", "_learn", "_send_notified", "core", "asked",
+    "compiled", "rewritten", "compiles", "pytest_loader", "config",
+)
+
+
+def classes(base):
+    def init(self, *args):
+        if args:  # of a loader
+            base.__init__(self, *args)
+        for name in NAMES:
+            setattr(self, name, name)
+
+    def method(name):
+        return lambda self: name
+
+    return [
+        (type("OfTheObject", (base,), {"__init__": init}), getattr),
+        (type("OfTheClass", (base,), dict.fromkeys(NAMES, 0)), getattr),
+        (
+            type("Methods", (base,), {name: method(name) for name in NAMES}),
+            lambda thing, name: getattr(thing, name)(),
+        ),
+    ]
+
+
+class Jobs(queue.Queue):
+    '''A queue with a lock of the program's in the place of its own.'''
+
+    def __init__(self, lock):
+        self.own = lock
+        super().__init__()
+
+    mutex = property(lambda self: self.own, lambda self, value: None)
+
+
+def outcome(call):
+    try:
+        return repr(call())
+    except BaseException as error:
+        return f"raised {type(error).__name__}: {error}"
+
+
+def use_lock(lock):
+    changed, told = threading.Condition(lock), []
+
+    def tell():
+        with changed:
+            told.append(lock._is_owned())
+            changed.notify()
+
+    with lock:
+        with changed:
+            thread = threading.Thread(target=tell)
+            thread.start()
+            changed.wait_for(lambda: told)
+    thread.join()
+    did = [told, lock.acquire(False), lock.locked(), lock._recursion_count()]
+    did.append(lock.__exit__(None, None, None))
+    lock.acquire()
+    did.append(outcome(lambda: lock.__exit__(None)))  # 3.15 wants three arguments
+    if lock.locked():
+        lock.release()
+    did.append(outcome(lock.release))
+    jobs = Jobs(lock)
+    jobs.put(1)
+    with jobs.mutex:
+        did.append(len(jobs.queue))
+    return did + [jobs.qsize(), jobs.get(), jobs.empty(), lock.locked()]
+
+
+def use_queue(mail):
+    mail.put(1)
+    mail.put_nowait(2)
+    return [mail.qsize(), mail.get(), mail.get_nowait(), mail.empty()]
+
+
+def use_loader(loader):
+    spec = importlib.util.spec_from_loader("plugin", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module.VALUE
+
+
+def lock_classes():
+    did = []
+    for cls, read in classes(type(threading.RLock())):
+        lock = cls()
+        did.append((use_lock(lock), [read(lock, name) for name in NAMES]))
+    return did
+
+
+def real_names():
+    '''How often a method that the real lock has too is called, if it is overridden.'''
+    calls = []
+
+    class Counted(type(threading.RLock())):
+        def _recursion_count(self):
+            calls.append(1)
+            return super()._recursion_count()
+
+    use_lock(Counted())
+    return len(calls)
+
+
+def queue_classes():
+    did = []
+    for cls, read in classes(queue.SimpleQueue):
+        mail = cls()
+        did.append((use_queue(mail), [read(mail, name) for name in NAMES]))
+    return did
+
+
+def loader_classes():
+    file = pathlib.Path(__file__).with_name("plugin.py")
+    file.write_text("VALUE = 1")
+    did = []
+    for cls, read in classes(type(__loader__)):
+        loader = cls("plugin", str(file))
+        did.append((use_loader(loader), [read(loader, name) for name in NAMES]))
+    return did
+"""
+
+
+def test_a_class_of_the_programs_can_use_any_name(
+    run: Run, pytester: pytest.Pytester
+) -> None:
+    test = """
+    def test_record():
+        with open("outcomes", "w") as file:
+            for name in ("lock_classes", "real_names", "queue_classes",
+                         "loader_classes"):
+                print(name, app.outcome(getattr(app, name)), file=file)
+    """
+    run(OWN_NAMES, test, frayed=False).assert_outcomes(passed=1)
+    expected = (pytester.path / "outcomes").read_text()
+    # None of the programs may end early, or there is little left to compare.
+    assert not [
+        line for line in expected.splitlines() if line.split()[1] == "raised"
+    ], expected
+    result = run(OWN_NAMES, test)
+    result.assert_outcomes(passed=1)
+    assert (pytester.path / "outcomes").read_text() == expected
+
+
+# Also a name that nothing uses yet, such as one that is added later
+@pytest.mark.parametrize(
+    ("ours", "original"),
+    [
+        (locks.Lock, _thread.LockType),
+        (locks.RLock, _thread.RLock),
+        (queues.SimpleQueue, _queue.SimpleQueue),
+        (queues.EarlierSimpleQueue, _queue.SimpleQueue),
+        (hook.Loader, SourceFileLoader),
+        (hook.TestFileLoader, SourceFileLoader),
+        (sync.Waiters, deque),
+        (sync.Clocks, dict),
+    ],
+)
+def test_frayeds_classes_add_no_name_that_a_program_would_use(
+    ours: type, original: type
+) -> None:
+    names = set(dir(ours)) - set(dir(original))
+    # Attributes of the objects that are in no slot
+    for cls in set(ours.__mro__) - set(original.__mro__):
+        names |= set(get_annotations(cls, format=Format.STRING))
+    assert not sorted(
+        name
+        for name in names
+        if not name.startswith("_frayed_")
+        and not (name.startswith("__") and name.endswith("__"))
+    )
 
 
 def test_a_simple_queue_works_while_the_interpreter_shuts_down(
@@ -2044,7 +2232,11 @@ def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
         ]
         before = [dict(vars(target)) for target in targets]
         patches = sync.install()
-        changed = [dict(vars(t)) != b for t, b in zip(targets, before)]
+        # By identity: frayed's classes are equal to the ones that they stand for.
+        changed = [
+            len(vars(t)) > len(b) or any(vars(t).get(n) is not b[n] for n in b)
+            for t, b in zip(targets, before)
+        ]
         assert all(changed), changed
         patches.undo()
         for target, old in zip(targets, before):
