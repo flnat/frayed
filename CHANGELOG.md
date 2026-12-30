@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.0-alpha.2](https://github.com/flnat/frayed/compare/v0.1.0-alpha.1...v0.1.0-alpha.2) (2026-12-30)
+
+
+### Features
+
+* recognise futures, events, conditions, semaphores, barriers and simple queues ([#11](https://github.com/flnat/frayed/issues/11)) ([887f788](https://github.com/flnat/frayed/commit/887f78884c472bb3781cfacfab24dcb2a9e94688728464b0dc9f2a8fced491ef))
+* report races in test files and on global and nonlocal variables ([#10](https://github.com/flnat/frayed/issues/10)) ([e89de4f](https://github.com/flnat/frayed/commit/e89de4f7be42273af7ae356d6e88f3185d5901cd0ce66773f76849b05487907b))
+
+
+### Bug Fixes
+
+* keep a program behaving under frayed as it does without it ([#13](https://github.com/flnat/frayed/issues/13)) ([958388b](https://github.com/flnat/frayed/commit/958388be76aeb503eaa35d230d67436d30f758cf44070f683c5f3c70bac0652f))
+* stop hangs and false alarms of the detector ([#7](https://github.com/flnat/frayed/issues/7)) ([f68cc75](https://github.com/flnat/frayed/commit/f68cc75cc7d5c020d444e99f6259d5b8bae16fa1103cf0d6d06d5d572217a0bf))
+* stop hangs through finalizers that take a lock, and limit what a test keeps ([#16](https://github.com/flnat/frayed/issues/16)) ([22c1bf3](https://github.com/flnat/frayed/commit/22c1bf3b9abdbbef93f24525543dc3e9822d573b96d49440df20b2d9f5551f77))
+* **sync:** make tracked locks and queues behave like the real ones ([#15](https://github.com/flnat/frayed/issues/15)) ([e4afc12](https://github.com/flnat/frayed/commit/e4afc12e38fca7253fb03e2778ac9fd0ab997b36d736a9c26037b5f83f95396a))
+
 ## [0.1.0-alpha.1](https://github.com/flnat/frayed/compare/v0.1.0-alpha.0...v0.1.0-alpha.1) (2026-12-28)
 
 
