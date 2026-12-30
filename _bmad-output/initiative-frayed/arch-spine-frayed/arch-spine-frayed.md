@@ -54,11 +54,11 @@ flowchart LR
 - **Rule:** For Python objects, a report needs a *sequence* (a check or read, then a dependent write or use of the same location in the same thread) and a *write* to that location in another thread. The write is reported unless it is ordered before the read or after the end of the sequence, or unless the reading thread started that thread after the read, itself or through threads that it started, and it handed back before the end, as a helper that is started and joined does. Three kinds exist: read-modify-write, check-then-act and check-then-use. For check-then-use, the other write must be able to undo the check, for example by deleting the key. For check-then-act, another thread making the same check counts as a write: it may have found a value already, but with other timing it would have written.
 - **Why:** single dict and list operations are already safe in free-threaded CPython. The sequence is the bug.
 
-### AD-2 — Two clocks per thread (tested)
+### AD-2 — Two clocks per thread and per task (tested)
 
 - **Binds:** E01, E03, E04
 - **Prevents:** missing sequences whose steps are each locked, but separately.
-- **Rule:** Each thread keeps two vector clocks. The *full* clock advances on locks and hand-offs, the *hand-off* clock on hand-offs only: start/join, queue, future, event, condition, semaphore, barrier.
+- **Rule:** Each thread, and each task of a pool (AD-10), keeps two vector clocks. The *full* clock advances on locks and hand-offs, the *hand-off* clock on hand-offs only: start/join, queue, future, event, condition, semaphore, barrier.
   - **Unsynchronized:** the full clock does not order the write and the sequence.
   - **Split lock:** the full clock does order them, but the hand-off clock does not; both ends of the sequence hold the same lock from *different* acquisitions, and the other write holds that lock too.
 - **Why:** one clock with locks included misses split locks whenever the threads happen not to overlap. One without locks raises false alarms on objects passed through a locked list.
@@ -123,7 +123,7 @@ flowchart LR
 
 - **Binds:** E01, E03, E04, E05
 - **Prevents:** the Rust core behaving differently from the Python one.
-- **Rule:** Everything reaches the core through the interface in the Contract index. A write of the very object that was just read, as `+=` on a list makes it, is sent as `Effect.SAME`: it ends its sequence like any other write, but two such writes don't break each other. The Python core stays as the reference and the fallback. One shared set of event traces, with expected verdicts, must pass on both. No other module may import a specific core.
+- **Rule:** Everything reaches the core through the interface in the Contract index. A write of the very object that was just read, as `+=` on a list makes it, is sent as `Effect.SAME`: it ends its sequence like any other write, but two such writes don't break each other. The Python core stays as the reference and the fallback. One shared set of event traces, with expected verdicts, must pass on both. No other module may import a specific core. A task of a pool is a thread of its own to the core. It takes over from whoever submitted it, not from the tasks before it. Locks and lifetimes stay with the thread.
 
 ### AD-11 — The core takes no lock, and chooses when user code can run
 
@@ -223,6 +223,11 @@ class Core(Protocol):
     def on_exit(self, channel: Channel) -> None: ...     # as a thread ends, for join
     def on_receive(self, channel: Channel, start: bool = False) -> None: ...  # after join, get; `start` in a new thread
     def on_given_back(self) -> None: ...                 # where a thread is likely to hold nothing that others wait for (AD-11)
+    def on_worker_starts(self, serial: bool) -> None: ...  # in a new worker of a pool, before its initializer
+    def on_worker_ready(self) -> None: ...                 # after it: tasks start from here
+    def on_begin_task(self, submitted: Channel, work: int | None) -> None: ...  # receives the submission, then picks the identity
+    def on_end_task(self) -> None: ...                     # the thread takes in what the task knows
+    def on_reach_own(self) -> None: ...                    # the task reaches what belongs to its thread
     def take_races(self) -> list[Race]: ...              # after each phase of a test
     def reached_a_limit(self) -> bool: ...               # whether some accesses went unrecorded (AD-9)
     def begin_test(self) -> None: ...                    # as a test begins, in its thread: what that holds now, the test doesn't leave taken (AD-9)
@@ -231,7 +236,7 @@ class Core(Protocol):
     def close(self) -> None: ...                         # the last call, frees what still waits
 ```
 
-This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. `on_given_back` orders nothing. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The end of a thread is `on_exit`, because the finalizers of its thread-local data run after its last event: what it hands over covers them, and the core keeps the thread's state until they have run. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. A channel made with `orders=False` stands for a lock that only keeps others out (AD-8). A hand-off can come in two parts, `on_prepare` and `on_pass`, for a `put` that only hands over once the item is in: a garbage collection that started then, under the queue's lock, could run a finalizer that needs that lock. So `on_pass` takes no memory that could start one, unless the thread has received something since `on_prepare`. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets, removes, or stores the very object that it read (`SAME`), and the key `ALL_ITEMS` stands for a whole container.
+This keeps the brief's four calls. `on_send` and `on_receive` cover thread start/join and every other hand-off. `on_given_back` orders nothing. The workers of `ThreadPoolExecutor` and `InterpreterPoolExecutor` and their tasks have events of their own. A worker keeps two identities for each function that its tasks run, up to eight functions, and gives a task one whose last access it comes after where it can, so that runs that the program orders use up nothing. A task takes over the identity of a worker that has ended, if it comes after what was done with it, so that clocks don't grow with every pool. `on_given_back` comes before `on_begin_task`: what a finalizer of an old object does there is the worker's, not the task's. A new thread takes over from its starter with `on_receive(channel, start=True)`, and only that event tells who started a thread, whatever the new thread did before it. The end of a thread is `on_exit`, because the finalizers of its thread-local data run after its last event: what it hands over covers them, and the core keeps the thread's state until they have run. The core gets the lock that a channel is for, so that it can tell whether it still exists, and keeps no lock alive. A channel made with `orders=False` stands for a lock that only keeps others out (AD-8). A hand-off can come in two parts, `on_prepare` and `on_pass`, for a `put` that only hands over once the item is in: a garbage collection that started then, under the queue's lock, could run a finalizer that needs that lock. So `on_pass` takes no memory that could start one, unless the thread has received something since `on_prepare`. `call` names the call of the program's code that an access belongs to (AD-3); a core that gets none finds it out itself. `register` passes in the sequences the rewriter found. The core makes a `Channel` for each lock or hand-off and is the only one to look inside it. `effect` says whether a write sets, removes, or stores the very object that it read (`SAME`), and the key `ALL_ITEMS` stands for a whole container.
 
 ## Capability map
 

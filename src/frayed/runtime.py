@@ -11,6 +11,7 @@ import sys
 import traceback
 import weakref
 from _thread import _local
+from collections import deque
 from collections.abc import Callable
 from importlib.machinery import ModuleSpec
 from types import (
@@ -245,6 +246,61 @@ def received(channel: Channel | None, start: bool = False) -> None:
     if core is not None and channel is not None:
         try:
             core.on_receive(channel, start)
+        except Exception:
+            record_fault()
+
+
+# The workers of a pool and their tasks, see `events.Core`.
+
+
+# Whether a pool has started a worker, so that a task can take something
+_pools = False
+
+
+def worker_starts(serial: bool) -> None:
+    global _pools
+    _pools = True
+    core = _core
+    if core is not None:
+        try:
+            core.on_worker_starts(serial)
+        except Exception:
+            record_fault()
+
+
+def worker_ready() -> None:
+    core = _core
+    if core is not None:
+        try:
+            core.on_worker_ready()
+        except Exception:
+            record_fault()
+
+
+def task_begins(submitted: Channel | None, work: int | None) -> None:
+    core = _core
+    if core is not None and submitted is not None:
+        try:
+            core.on_begin_task(submitted, work)
+        except Exception:
+            record_fault()
+
+
+def task_ends() -> None:
+    core = _core
+    if core is not None:
+        try:
+            core.on_end_task()
+        except Exception:
+            record_fault()
+
+
+def own_state() -> None:
+    """Call as the program reaches what belongs to the thread that runs it."""
+    core = _core
+    if core is not None:
+        try:
+            core.on_reach_own()
         except Exception:
             record_fault()
 
@@ -603,6 +659,13 @@ def method(owner: Any, name: str, site: int) -> Any:
     __tracebackhide__ = True
     if _core is None:
         return owner
+    if name in ("pop", "popleft"):
+        # A task that takes an object, say from a pool of resources, may get one that
+        # an earlier task of its worker used.
+        if _pools and issubclass(type(owner), (list, deque, set)):
+            own_state()
+        if name == "popleft":
+            return owner
     try:
         tracked = issubclass(type(owner), dict) and _is_builtin(owner, name)
     except Exception:

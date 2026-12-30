@@ -162,6 +162,46 @@ class Core(Protocol):
         objects for it.
         """
 
+    # A task of a pool is a thread of its own to the core. It takes over from whoever
+    # submitted it, not from the tasks before it on the same worker. Locks and what
+    # keeps objects alive stay with the thread.
+
+    def on_worker_starts(self, serial: bool) -> None:
+        """Call in a new worker of a pool, before its initializer. With `serial` True,
+        the pool never has more than this one worker, so that its tasks run in order
+        and each comes after all those before it.
+        """
+
+    def on_worker_ready(self) -> None:
+        """Call in the worker after its initializer. What the initializer learned comes
+        before every task of the worker, what the starter of the worker knew does not.
+        """
+
+    def on_begin_task(self, submitted: Channel, work: int | None) -> None:
+        """Call as a worker takes up a task, instead of `on_receive` of what it was
+        submitted with. The task takes over from its submitter like a new thread.
+
+        `work` tells what the task does apart from what others do, such as the code of
+        its function. None if that can't be told.
+
+        On a thread that was not announced with `on_worker_starts`, this is no more than
+        `on_receive`.
+        """
+
+    def on_end_task(self) -> None:
+        """Call after the task, in any case. The worker takes in all that it knew, for
+        whoever joins the worker and for what it does between tasks.
+        """
+
+    def on_reach_own(self) -> None:
+        """Call as the running task reaches what belongs to its worker, such as a
+        thread-local or the identifier of its thread, or takes an object out of a list,
+        a deque or a set that an earlier task may have put there. It comes after all
+        that its worker ran.
+
+        Outside a task, this does nothing.
+        """
+
     def take_races(self) -> list[Race]:
         """Return the races found since the last call."""
 

@@ -45,6 +45,8 @@ class Session:
         self.finder = Finder(scope, self.core, config)
         self.too_early = self.finder.imported_too_early()
         self.left_out: list[str] = []
+        # Set at the end of a run whose pools started workers
+        self.unseen_data: list[str] = []
         self.patches = sync.install()
         try:
             self.unseen = sorted(self.patches.unseen)
@@ -155,6 +157,9 @@ class Session:
             self.left_out = sorted({*self.left_out, *left_out})
         except Exception:
             runtime.record_fault()
+        if self.patches.used_a_pool:
+            found = self.patches.unseen_data
+            self.unseen_data = sorted({*self.unseen_data, *found})
         # Only pytest-xdist workers have this. The main process prints the summary.
         output = getattr(session.config, "workeroutput", None)
         if output is not None:
@@ -165,6 +170,7 @@ class Session:
                 "too_early": self.too_early,
                 "left_out": self.left_out,
                 "unseen": self.unseen,
+                "unseen_data": self.unseen_data,
                 "limited": self.core.reached_a_limit(),
                 "faults": runtime.faults(),
             }
@@ -182,6 +188,7 @@ class Session:
         self.too_early = sorted({*self.too_early, *output["too_early"]})
         self.left_out = sorted({*self.left_out, *output["left_out"]})
         self.unseen = sorted({*self.unseen, *output["unseen"]})
+        self.unseen_data = sorted({*self.unseen_data, *output["unseen_data"]})
         self.faults += output["faults"]
         self.limited = self.limited or output["limited"]
 
@@ -197,6 +204,12 @@ class Session:
             write(
                 "Reports about code that uses these may be wrong, as frayed can't see"
                 f" every lock and queue that they have: {', '.join(others)}. {more}"
+            )
+        if self.unseen_data:
+            write(
+                "Reports about tasks of pools that use these may be wrong, as frayed"
+                " can't see all that they keep for each thread:"
+                f" {', '.join(self.unseen_data)}. {more}"
             )
 
     def pytest_terminal_summary(

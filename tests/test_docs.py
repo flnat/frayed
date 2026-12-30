@@ -61,3 +61,25 @@ def test_guide_shows_the_report_for_separate_lines(pytester: pytest.Pytester) ->
 def test_licenses_are_the_ones_named() -> None:
     assert "MIT License" in (ROOT / "LICENSE-MIT").read_text()
     assert "Apache License" in (ROOT / "LICENSE-APACHE").read_text()
+
+
+def test_guide_says_what_holds_for_the_tasks_of_pools() -> None:
+    text = (ROOT / "docs/site/guide.md").read_text()
+    assert "sees threads, not tasks" not in text
+    assert "Races between threads that share a thread pool" not in text
+    # What is missed, and what is reported though it is correct
+    for said in (
+        "`add(x)`, `add(y)` and `add(x)`",
+        "8 functions",
+        "Tasks that have reached what belongs to their worker",
+        "`multiprocessing.pool.ThreadPool`",
+        "looking at a plain variable",
+        "extension module",
+        "made before frayed started",
+        "in a later task of an executor",
+        "Threads that share such a pool",
+        "`dict.pop`",
+        "comes from a log record",
+        "a `threading.local()` object that was made before frayed started",
+    ):
+        assert said in text, said

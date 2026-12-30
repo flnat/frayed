@@ -1,0 +1,17 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["main", "send", "a"],
+    ["w", "worker"],
+    ["w", "ready"],
+    ["w", "begin", "a", 1],
+    ["w", "read", "c.k", 1],
+    ["w", "write", "c.k", 2],
+    ["w", "end"],
+    ["w", "exit", "ended"],
+    ["main", "receive", "ended"],
+    ["main", "read", "c.k", 1],
+    ["main", "write", "c.k", 2]
+  ],
+  "races": []
+}

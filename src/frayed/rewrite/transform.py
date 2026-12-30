@@ -41,6 +41,9 @@ UNUSED = -1
 
 # The dict methods that write.
 WRITING = frozenset({"clear", "pop", "popitem", "setdefault", "update"})
+# A method of a deque that takes an object out of it, which matters to a task of a pool.
+# `pop`, which does too, is in `WRITING`.
+TAKING = frozenset({"popleft"})
 
 # Decorators that compile a function or class from its bytecode, which then can't call
 # frayed's helpers. These are numba's, and other libraries use some of the names.
@@ -672,10 +675,12 @@ class _Transformer(ast.NodeTransformer):
         if (
             site is None
             and isinstance(function, ast.Attribute)
-            and function.attr in WRITING
             and function not in self.read_sites
         ):
-            site = self.end(node, self.site(node))
+            if function.attr in WRITING:
+                site = self.end(node, self.site(node))
+            elif function.attr in TAKING:
+                site = UNUSED
         self.generic_visit(node)
         if site is not None and isinstance(function, ast.Attribute):
             self.on_the_line_of(node, function)

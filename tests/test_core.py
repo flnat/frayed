@@ -16,6 +16,11 @@ only one to tell who started it.
 `given_back` names nothing: a thread tells of it where it is likely to hold nothing
 that others wait for, and it orders nothing.
 
+`worker` makes the thread a worker of a pool, with `"serial"` one that has no others,
+`ready` follows its initializer. `begin` takes up a task, with the channel that it was
+submitted through and a number for its work, and `end` ends it. `own` is the task
+reaching what belongs to its worker.
+
 `prepare` and `pass` are a hand-off in two parts. What a thread prepares for a channel
 is what its next `pass` to that channel hands over.
 
@@ -125,6 +130,14 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
             core.on_untracked_read(*details)
         elif action == "given_back":
             core.on_given_back()
+        elif action == "worker":
+            core.on_worker_starts("serial" in details)
+        elif action == "ready":
+            core.on_worker_ready()
+        elif action == "end":
+            core.on_end_task()
+        elif action == "own":
+            core.on_reach_own()
         elif action in ("read", "write", "remove", "same", "clear"):
             place, site, *call = details
             name, key = location(place)
@@ -143,6 +156,8 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
                 channels[name] = core.new_channel(orders=name not in unordered)
             if action == "start":
                 core.on_receive(channels[name], start=True)
+            elif action == "begin":
+                core.on_begin_task(channels[name], details[1])
             elif action == "prepare":
                 made = core.on_prepare(channels[name])
                 prepared[threading.get_ident(), name] = made
@@ -1304,6 +1319,128 @@ def test_a_thread_that_ends_frees_nothing() -> None:
         assert not freed
         core.end_test()
     assert freed
+
+
+def start_worker(core: PythonCore) -> None:
+    core.on_worker_starts(False)
+    core.on_worker_ready()
+
+
+def submission(core: Core) -> Any:
+    """What a task is submitted through, sent by this thread."""
+    channel = core.new_channel()
+    core.on_send(channel)
+    return channel
+
+
+def run_task(
+    core: Core, channel: Any, work: int, *actions: Callable[[], object]
+) -> None:
+    core.on_begin_task(channel, work)
+    for action in actions:
+        action()
+    core.on_end_task()
+
+
+def test_a_worker_takes_no_more_identities_than_its_functions_need() -> None:
+    core = PythonCore()
+    thing, slots = Thing(), list[Any]()
+    with another_thread():
+        # Sent by this thread, which learns of no task, so no task comes after another.
+        channels = [submission(core) for _ in range(100)]
+
+        def work_on_them() -> None:
+            start_worker(core)
+            for number, channel in enumerate(channels):
+                work = partial(increment, core, thing)
+                run_task(core, channel, number % 20, work)
+            slots.extend(core._thread(core._test).slots)
+
+        in_thread(work_on_them)
+    # Two for each of eight functions, and two for all further ones
+    assert len(slots) == 18
+    assert len({slot[3] for slot in slots}) == 9
+
+
+def test_workers_that_come_one_after_another_take_over_identities() -> None:
+    core = PythonCore()
+    thing, found = Thing(), set[object]()
+    with another_thread():
+        for _ in range(20):
+            channel, ended = submission(core), core.new_channel()
+
+            def work_on_it(channel: Any = channel, ended: Any = ended) -> None:
+                start_worker(core)
+                run_task(core, channel, 1, partial(increment, core, thing))
+                found.update(slot[0] for slot in core._thread(core._test).slots)
+                core.on_exit(ended)
+
+            in_thread(work_on_it)
+            core.on_receive(ended)  # joined, so the next task comes after it
+    assert len(found) == 1
+
+
+def test_tasks_that_submit_tasks_make_no_long_chain_of_starts() -> None:
+    core = PythonCore()
+    lengths = list[int]()
+
+    def resubmit() -> None:
+        start_worker(core)
+        channel = submission(core)
+        for _ in range(1_000):
+            core.on_begin_task(channel, 1)
+            channel = submission(core)
+            born, length = core._thread(core._test).born, 0
+            while born:
+                born, length = born[2], length + 1
+            lengths.append(length)
+            core.on_end_task()
+
+    in_thread(resubmit)
+    assert len(lengths) == 1_000 and max(lengths) <= 3
+
+
+def test_a_worker_of_an_earlier_test_starts_its_next_task_from_nothing() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing, threads = Thing(), Threads()
+    work = partial(increment, core, thing)
+    try:
+        with another_thread():
+            threads.run("w", partial(start_worker, core))
+            first = submission(core)
+            threads.run("w", partial(run_task, core, first, 1, work))
+            core.end_test()
+            # Of the new test only: two tasks of one worker race.
+            for channel in [submission(core), submission(core)]:
+                threads.run("w", partial(run_task, core, channel, 1, work))
+    finally:
+        threads.stop()
+    assert core.take_races()
+
+
+def test_a_task_that_outlives_its_test_goes_on() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing, threads = Thing(), Threads()
+    work = partial(increment, core, thing)
+    try:
+        with another_thread():
+            channel = submission(core)
+            threads.run("w", partial(start_worker, core))
+            threads.run("w", partial(core.on_begin_task, channel, 1))
+            threads.run("w", work)
+            core.end_test()
+            threads.run("w", work)
+            threads.run("w", core.on_reach_own)
+            threads.run("w", core.on_end_task)
+            # What the task did in the new test is its worker's, as before.
+            threads.run("w", work)
+            assert core.take_races() == []
+            threads.run("main", work)
+    finally:
+        threads.stop()
+    assert core.take_races()
 
 
 def meet_at_every_location(rounds: int = 9_000) -> None:
