@@ -1,0 +1,1317 @@
+{
+ "caught": 7,
+ "bugs": 18,
+ "complete": true,
+ "frayed": {
+  "version": "0.1.0a1",
+  "commit": "22c1bf3b9abdbbef93f24525543dc3e9822d573b96d49440df20b2d9f5551f77",
+  "uncommitted_changes": false
+ },
+ "benchmark": {
+  "commit": "22c1bf3b9abdbbef93f24525543dc3e9822d573b96d49440df20b2d9f5551f77",
+  "uncommitted_changes": false
+ },
+ "runs_per_commit": 5,
+ "seconds_per_run_at_most": 600,
+ "entries": [
+  {
+   "id": "psycopg-1513",
+   "caught": true,
+   "verdict": "caught",
+   "cause": null,
+   "reason": "",
+   "notes": [],
+   "by_the_runs": {
+    "cause": null,
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     3,
+     3,
+     3,
+     3,
+     3
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "psycopg_pool/psycopg_pool/pool.py:633 in ConnectionPool._connect",
+       "psycopg_pool/psycopg_pool/pool.py:633 in ConnectionPool._connect",
+       "psycopg_pool/psycopg_pool/pool.py:633 in ConnectionPool._connect"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "psycopg_pool/psycopg_pool/pool.py:647 in ConnectionPool._connect",
+       "psycopg_pool/psycopg_pool/pool.py:647 in ConnectionPool._connect",
+       "psycopg_pool/psycopg_pool/pool.py:647 in ConnectionPool._connect"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "psycopg_pool/psycopg_pool/pool.py:209 in ConnectionPool.getconn",
+       "psycopg_pool/psycopg_pool/pool.py:209 in ConnectionPool.getconn",
+       "psycopg_pool/psycopg_pool/pool.py:209 in ConnectionPool.getconn"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "lightning-21618",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "gap",
+   "reason": "The threads patch and restore the methods of one class with setattr, getattr and delattr, and frayed does not see what these functions read and write.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "3 threads ended with an exception",
+     "3 threads ended with an exception",
+     "3 threads ended with an exception",
+     "3 threads ended with an exception",
+     "3 threads ended with an exception"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "openfeature-329",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "gap",
+   "reason": "frayed sees neither the key that a lookup in a defaultdict inserts nor the loop over that dict; given a stand-in for both, it reports the bug and stays silent on the fix.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "cuid2-73",
+   "caught": true,
+   "verdict": "caught",
+   "cause": null,
+   "reason": "",
+   "notes": [],
+   "by_the_runs": {
+    "cause": null,
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     3,
+     3,
+     3,
+     3,
+     3
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "local/tests/test_cuid.py:248 in TestCuid.test_generate_thread_safety_custom_random._NonReentrantRandom.random",
+       "local/tests/test_cuid.py:251 in TestCuid.test_generate_thread_safety_custom_random._NonReentrantRandom.random",
+       "local/tests/test_cuid.py:251 in TestCuid.test_generate_thread_safety_custom_random._NonReentrantRandom.random"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "local/tests/test_cuid.py:248 in TestCuid.test_generate_thread_safety_custom_random._NonReentrantRandom.random",
+       "local/tests/test_cuid.py:251 in TestCuid.test_generate_thread_safety_custom_random._NonReentrantRandom.random",
+       "local/tests/test_cuid.py:256 in TestCuid.test_generate_thread_safety_custom_random._NonReentrantRandom.random"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": false,
+      "places": [
+       "src/cuid2/utils.py:49 in create_counter.counter",
+       "src/cuid2/utils.py:49 in create_counter.counter",
+       "src/cuid2/utils.py:49 in create_counter.counter"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "threadpoolctl-285",
+   "caught": false,
+   "verdict": "reported on both",
+   "cause": "noise",
+   "reason": "frayed reports both versions",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "noise",
+    "reason": "frayed reports both versions"
+   },
+   "before": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     2,
+     2,
+     2,
+     2,
+     2
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "threadpoolctl.py:2033 in get_cached_controller",
+       "threadpoolctl.py:2041 in get_cached_controller",
+       "threadpoolctl.py:2050 in reset_cached_controller"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "threadpoolctl.py:2033 in get_cached_controller",
+       "threadpoolctl.py:2041 in get_cached_controller",
+       "threadpoolctl.py:2041 in get_cached_controller"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     2,
+     2,
+     2,
+     2,
+     2
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "threadpoolctl.py:2037 in get_cached_controller",
+       "threadpoolctl.py:2045 in get_cached_controller",
+       "threadpoolctl.py:2054 in reset_cached_controller"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "threadpoolctl.py:2037 in get_cached_controller",
+       "threadpoolctl.py:2045 in get_cached_controller",
+       "threadpoolctl.py:2045 in get_cached_controller"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "nab-1413",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "blind spot",
+   "reason": "One thread checks that the URL is not empty and reads it again while another empties it, and frayed has no rule for an attribute that is reset between a check and its use.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "scylla-1087",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "gap",
+   "reason": "A reader without the lock looks into a list that others change in place, and frayed does not see what is read from a list or changed in it.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "urwid-1338",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "blind spot",
+   "reason": "frayed has no rule for two attributes that have to match; following the call to where they are written makes it report the lazy fill instead, on the fix as well.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "filelock-745",
+   "caught": true,
+   "verdict": "caught",
+   "cause": null,
+   "reason": "",
+   "notes": [],
+   "by_the_runs": {
+    "cause": null,
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     10,
+     10,
+     10,
+     10,
+     8
+    ],
+    "problems_per_run": [
+     "a test failed, 15 threads ended with an exception",
+     "a test failed, 22 threads ended with an exception",
+     "a test failed, 22 threads ended with an exception",
+     "a test failed, 22 threads ended with an exception",
+     "a test failed, 15 threads ended with an exception"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "src/filelock/_api.py:1069 in BaseFileLock.acquire",
+       "src/filelock/_api.py:1069 in BaseFileLock.acquire",
+       "src/filelock/_api.py:1069 in BaseFileLock.acquire"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "src/filelock/_api.py:1379 in BaseFileLock._undo_acquire",
+       "src/filelock/_api.py:1379 in BaseFileLock._undo_acquire",
+       "src/filelock/_api.py:1379 in BaseFileLock._undo_acquire"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "src/filelock/_api.py:1130 in BaseFileLock.release",
+       "src/filelock/_api.py:1130 in BaseFileLock.release",
+       "src/filelock/_api.py:1069 in BaseFileLock.acquire"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "src/filelock/_api.py:1130 in BaseFileLock.release",
+       "src/filelock/_api.py:1130 in BaseFileLock.release",
+       "src/filelock/_api.py:1130 in BaseFileLock.release"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "src/filelock/_api.py:1359 in BaseFileLock._register_context_descriptor",
+       "src/filelock/_api.py:1360 in BaseFileLock._register_context_descriptor",
+       "src/filelock/_api.py:1360 in BaseFileLock._register_context_descriptor"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "src/filelock/_api.py:1069 in BaseFileLock.acquire",
+       "src/filelock/_api.py:1069 in BaseFileLock.acquire",
+       "src/filelock/_api.py:1400 in BaseFileLock._commit_release"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "src/filelock/_api.py:1130 in BaseFileLock.release",
+       "src/filelock/_api.py:1130 in BaseFileLock.release",
+       "src/filelock/_api.py:1400 in BaseFileLock._commit_release"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "src/filelock/_api.py:1359 in BaseFileLock._register_context_descriptor",
+       "src/filelock/_api.py:1360 in BaseFileLock._register_context_descriptor",
+       "src/filelock/_api.py:1374 in BaseFileLock._unregister_released_descriptor"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "src/filelock/_lease.py:270 in SoftFileLease._stop_heartbeat",
+       "src/filelock/_lease.py:273 in SoftFileLease._stop_heartbeat",
+       "src/filelock/_lease.py:265 in SoftFileLease._start_heartbeat"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "src/filelock/_lease.py:270 in SoftFileLease._stop_heartbeat",
+       "src/filelock/_lease.py:273 in SoftFileLease._stop_heartbeat",
+       "src/filelock/_lease.py:273 in SoftFileLease._stop_heartbeat"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "plum-316",
+   "caught": true,
+   "verdict": "caught",
+   "cause": null,
+   "reason": "",
+   "notes": [],
+   "by_the_runs": {
+    "cause": null,
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "src/plum/_function.py:542 in Function._resolve_method_with_cache",
+       "src/plum/_function.py:554 in Function._resolve_method_with_cache",
+       "src/plum/_function.py:349 in Function.clear_cache"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "tableau-1871",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "blind spot",
+   "reason": "One thread checks that the token is not None and reads it again while another sets it to None, and frayed has no rule for an attribute that is reset between a check and its use.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "unsloth-7698",
+   "caught": true,
+   "verdict": "caught",
+   "cause": null,
+   "reason": "",
+   "notes": [],
+   "by_the_runs": {
+    "cause": null,
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 4,
+    "reports_per_run": [
+     3,
+     0,
+     3,
+     3,
+     3
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "unsloth/trainer.py:76 in UnslothVisionDataCollator.__call__",
+       "unsloth/trainer.py:90 in UnslothVisionDataCollator.__call__",
+       "unsloth/trainer.py:94 in UnslothVisionDataCollator.__call__"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "unsloth/trainer.py:76 in UnslothVisionDataCollator.__call__",
+       "unsloth/trainer.py:90 in UnslothVisionDataCollator.__call__",
+       "unsloth/trainer.py:90 in UnslothVisionDataCollator.__call__"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "unsloth/trainer.py:76 in UnslothVisionDataCollator.__call__",
+       "unsloth/trainer.py:94 in UnslothVisionDataCollator.__call__",
+       "unsloth/trainer.py:94 in UnslothVisionDataCollator.__call__"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "kedro-5695",
+   "caught": true,
+   "verdict": "caught",
+   "cause": null,
+   "reason": "",
+   "notes": [],
+   "by_the_runs": {
+    "cause": null,
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "kedro/framework/project/__init__.py:222 in _ProjectPipelines._load_data",
+       "kedro/framework/project/__init__.py:231 in _ProjectPipelines._load_data",
+       "kedro/framework/project/__init__.py:231 in _ProjectPipelines._load_data"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "otel-5437",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "blind spot",
+   "reason": "The exemplar's fields are stored one by one and no store depends on a read, so there is no sequence to report; what frayed does report, on _measurements_seen, is a real race under the same missing lock but in functions the fix did not change.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     2,
+     2,
+     2,
+     2,
+     2
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed, a thread ended with an exception",
+     "a test failed, a thread ended with an exception"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py:258 in SimpleFixedSizeExemplarReservoir._find_bucket_index",
+       "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py:258 in SimpleFixedSizeExemplarReservoir._find_bucket_index",
+       "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py:249 in SimpleFixedSizeExemplarReservoir._reset"
+      ]
+     },
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py:258 in SimpleFixedSizeExemplarReservoir._find_bucket_index",
+       "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py:258 in SimpleFixedSizeExemplarReservoir._find_bucket_index",
+       "opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/exemplar/exemplar_reservoir.py:258 in SimpleFixedSizeExemplarReservoir._find_bucket_index"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "plum-281",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "gap",
+   "reason": "frayed does not connect the loop over _pending with the line that clears it, because the link runs through a flag; with that link it reports the missing lock and stays silent on the fix.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "openfeature-614",
+   "caught": true,
+   "verdict": "caught",
+   "cause": null,
+   "reason": "",
+   "notes": [],
+   "by_the_runs": {
+    "cause": null,
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 5,
+    "reports_per_run": [
+     2,
+     2,
+     2,
+     2,
+     2
+    ],
+    "problems_per_run": [
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed",
+     "a test failed"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "openfeature/client.py:101 in OpenFeatureClient.add_hooks",
+       "openfeature/client.py:101 in OpenFeatureClient.add_hooks",
+       "openfeature/client.py:101 in OpenFeatureClient.add_hooks"
+      ]
+     },
+     {
+      "in_changed_function": true,
+      "in_faulty_function": true,
+      "places": [
+       "openfeature/hook/__init__.py:156 in add_hooks",
+       "openfeature/hook/__init__.py:156 in add_hooks",
+       "openfeature/hook/__init__.py:156 in add_hooks"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "pymongo-2848",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "blind spot",
+   "reason": "The pool changes its state under its lock but tells its listeners only after the lock is free, so they hear of it too late, and no single value is read and written wrongly.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "bench_test/test_reset_while_checking_out.py:20 in Events.pool_cleared",
+       "bench_test/test_reset_while_checking_out.py:20 in Events.pool_cleared",
+       "bench_test/test_reset_while_checking_out.py:20 in Events.pool_cleared"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  },
+  {
+   "id": "networkx-8659",
+   "caught": false,
+   "verdict": "silent on both",
+   "cause": "blind spot",
+   "reason": "The new code is published before the globals it needs, which is no sequence frayed looks for; it does report the other cause of the failure, the unlocked counter in argmap._count, but the fix did not change that function.",
+   "notes": [],
+   "by_the_runs": {
+    "cause": "missing",
+    "reason": ""
+   },
+   "before": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    "problems_per_run": [
+     "a test failed, 4 threads ended with an exception",
+     "a test failed, 5 threads ended with an exception",
+     "a test failed, 4 threads ended with an exception",
+     "a test failed, 6 threads ended with an exception",
+     "a test failed, 6 threads ended with an exception"
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": [
+     {
+      "in_changed_function": false,
+      "in_faulty_function": false,
+      "places": [
+       "networkx/utils/decorators.py:843 in argmap._count",
+       "networkx/utils/decorators.py:843 in argmap._count",
+       "networkx/utils/decorators.py:843 in argmap._count"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "reporting_runs": 0,
+    "reports_per_run": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "problems_per_run": [
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    "unfinished": {},
+    "frayed_errors": 0,
+    "faulty_files_not_analysed": [],
+    "imported_too_early": [],
+    "races": []
+   }
+  }
+ ]
+}
