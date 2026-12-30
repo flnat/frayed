@@ -1,7 +1,7 @@
 ---
 title: "The detector hangs or accuses correct programs"
 ticket: 4
-status: built
+status: done
 interactive: false
 review: "low"
 baseline_revision: "802ef209c6d28c53418e40b1c5537fa455d9fecf4bc644fa05435413822741fe"

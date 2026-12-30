@@ -1,7 +1,7 @@
 ---
 title: "A finalizer that takes a lock can hang under frayed"
 ticket: 10
-status: built
+status: done
 baseline_revision: "587679a95cb9337069cbdc52bf720d28c67f5a1e1f1049afe899556d7f88e7a0"
 interactive: false
 review: "low"

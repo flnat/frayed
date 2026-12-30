@@ -1,7 +1,7 @@
 ---
 title: "One command scores frayed"
 ticket: 2
-status: built
+status: done
 interactive: false
 review: low
 baseline_revision: "6702ec989962dcec2dbe98aa137242dc5ccf4ac935b7882422076fd2ea375e15"
