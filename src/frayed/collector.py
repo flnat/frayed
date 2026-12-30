@@ -107,13 +107,13 @@ def acquire(lock: Any, blocking: bool, timeout: float) -> bool:
     """
     # Before the lock is taken: a collection that is due runs here at the latest. Under
     # the lock of a plain queue frayed takes no memory, so that one needs no pause.
-    if _on and not _is_raised and not lock._plain:
+    if _on and not _is_raised and not lock._frayed_plain:
         _raise()
     acquired: bool
     if _on and blocking and timeout == -1:
-        acquired = lock._lock.acquire(False) or _wait(lock._lock)
+        acquired = lock._frayed_lock.acquire(False) or _wait(lock._frayed_lock)
     else:
-        acquired = lock._lock.acquire(blocking, timeout)
+        acquired = lock._frayed_lock.acquire(blocking, timeout)
     return acquired
 
 
@@ -138,7 +138,7 @@ def taken(lock: Any) -> None:
         # An `RLock` that the thread has already is not taken anew: it can be one that
         # it has had since an earlier test. The lock says so. The record can't, which
         # still has a lock if a signal handler cut its release short.
-        if lock._lets_go() or key not in _taken:
+        if lock._frayed_lets_go() or key not in _taken:
             _taken[key] = get_ident()
         # A test may have ended meanwhile and put the threshold back.
         if not _is_raised:
@@ -149,7 +149,7 @@ def releasing(lock: Any, everything: bool = False) -> None:
     """Call before the real release, while the lock is still taken. `everything` lets go
     of a lock that was taken more than once.
     """
-    if _on and (everything or lock._lets_go()):
+    if _on and (everything or lock._frayed_lets_go()):
         key = lock._frayed_key
         _taken.pop(key, None)
         if _old:
@@ -376,6 +376,9 @@ def install(patches: Patches) -> None:
     _terminal = os.dup(2)
     patches.on_undo(lambda: os.close(_terminal))
     patches.on_undo(_restore)
+    # A module that was imported before frayed started gets these too, see `earlier`.
+    _get.__wrapped__ = gc.get_threshold  # type: ignore[attr-defined]
+    _set.__wrapped__ = gc.set_threshold  # type: ignore[attr-defined]
     patches.set(gc, "get_threshold", _get)
     patches.set(gc, "set_threshold", _set)
     patches.set(module, "_on", True)

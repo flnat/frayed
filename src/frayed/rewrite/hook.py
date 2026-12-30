@@ -20,7 +20,7 @@ from typing import Any, cast
 
 import pytest
 
-from frayed import runtime
+from frayed import modules, runtime
 from frayed.core.events import Core, Starts
 from frayed.rewrite.transform import compile_rewritten, rewrite
 
@@ -82,16 +82,6 @@ def _is_installed(folder: str) -> bool:
     return bool(parent) and _is_installed(parent)
 
 
-def _names(module: object) -> dict[str, object] | None:
-    """The names that `module` has now. Asking it would load a lazy module."""
-    # Anything can be in `sys.modules`. A class can provide its own `__dict__`, which
-    # loads all of a lazy module, so the one that every module has is read.
-    if not issubclass(type(module), ModuleType):
-        return None
-    names: dict[str, object] = vars(ModuleType)["__dict__"].__get__(module)
-    return names
-
-
 def _origin(names: dict[str, object]) -> object:
     """The file that a module was loaded from. It can change its `__file__` itself."""
     spec = names.get("__spec__")
@@ -109,9 +99,9 @@ def _unreadable(path: str, error: OSError) -> str:
 
 
 class Loader(SourceFileLoader):
-    core: Core
+    _frayed_core: Core
     # The files that frayed was asked to compile.
-    asked: set[str]
+    _frayed_asked: set[str]
 
     # The core can't be pickled or copied, and whoever does that with a spec wants the
     # loader that the module would have without frayed.
@@ -131,8 +121,12 @@ class Loader(SourceFileLoader):
     # leave out, so this is all that is overridden. `runpy` gets the same code.
     def get_code(self, fullname: str) -> CodeType | None:
         __tracebackhide__ = True
+        # A class of the program's that derives from this one stands for one that
+        # derives from `SourceFileLoader`.
+        if type(self) is not Loader and type(self) is not TestFileLoader:
+            return super().get_code(fullname)
         try:
-            return self.compiled(self.get_filename(fullname))
+            return self._frayed_compiled(self.get_filename(fullname))
         except OSError as error:
             # Any other `OSError` than that of reading the source isn't frayed's.
             if error.filename != self.path:
@@ -146,16 +140,16 @@ class Loader(SourceFileLoader):
         runtime.record_fault(fault)
         return code
 
-    def compiled(self, path: str) -> CodeType:
+    def _frayed_compiled(self, path: str) -> CodeType:
         """Compile the file with its accesses rewritten, and register its sequences."""
-        self.asked.add(path)
+        self._frayed_asked.add(path)
         # From source every time, so rewritten code never gets into a cache.
-        tree, sequences = self.rewritten(path)
+        tree, sequences = self._frayed_rewritten(path)
         code = compile_rewritten(tree, path)
-        self.core.register(sequences)
+        self._frayed_core.register(sequences)
         return code
 
-    def rewritten(self, path: str) -> tuple[ast.Module, dict[int, Starts]]:
+    def _frayed_rewritten(self, path: str) -> tuple[ast.Module, dict[int, Starts]]:
         tree = _parse(self.get_data(path), path)
         return tree, rewrite(tree, path)
 
@@ -176,10 +170,10 @@ def can_rewrite_test_files() -> bool:
 class TestFileLoader(Loader):
     """Loads a module that pytest would rewrite. Takes the place of pytest's loader."""
 
-    pytest_loader: Any
-    config: pytest.Config
+    _frayed_pytest_loader: Any
+    _frayed_config: pytest.Config
 
-    def rewritten(self, path: str) -> tuple[ast.Module, dict[int, Starts]]:
+    def _frayed_rewritten(self, path: str) -> tuple[ast.Module, dict[int, Starts]]:
         from _pytest.assertion import rewrite as pytest_rewrite
 
         source = self.get_data(path)
@@ -188,11 +182,13 @@ class TestFileLoader(Loader):
             tree,
             path,
             lambda tree: pytest_rewrite.rewrite_asserts(
-                tree, source, path, self.config
+                tree, source, path, self._frayed_config
             ),
         )
         # pytest warns about modules that were imported without its loader.
-        getattr(self.pytest_loader, "_rewritten_names", {})[self.name] = Path(path)
+        getattr(self._frayed_pytest_loader, "_rewritten_names", {})[self.name] = Path(
+            path
+        )
         return tree, sequences
 
     # pytest's loader runs a module itself, so this one does too. It hands the module
@@ -201,7 +197,7 @@ class TestFileLoader(Loader):
         __tracebackhide__ = True
         path = self.get_filename(module.__name__)
         try:
-            code = self.compiled(path)
+            code = self._frayed_compiled(path)
         except OSError as error:
             if error.filename != path:
                 raise
@@ -210,14 +206,14 @@ class TestFileLoader(Loader):
             fault = runtime.describe_fault()
             # Before the module runs, which may fail or skip itself. A file that Python
             # can't compile either is not a fault of frayed's.
-            if self.compiles(path):
+            if self._frayed_compiles(path):
                 runtime.record_fault(fault)
         else:
             exec(code, module.__dict__)
             return
-        self.pytest_loader.exec_module(module)
+        self._frayed_pytest_loader.exec_module(module)
 
-    def compiles(self, path: str) -> bool:
+    def _frayed_compiles(self, path: str) -> bool:
         try:
             compile(self.get_data(path), path, "exec", dont_inherit=True)
         except Exception:
@@ -280,7 +276,7 @@ class Finder:
     def take_over(self, name: str, spec: ModuleSpec) -> None:
         try:
             if loader := self.loader(name, spec):
-                loader.core, loader.asked = self.core, self.asked
+                loader._frayed_core, loader._frayed_asked = self.core, self.asked
                 spec.loader = loader
                 # By file: every `conftest.py` can be a module called `conftest`.
                 self.analysed.add(spec.origin or name)
@@ -293,7 +289,7 @@ class Finder:
         # The loaders of a run around this one, such as one that calls `pytest.main`,
         # stand for what they replaced.
         if type(found) is TestFileLoader:
-            found = found.pytest_loader
+            found = found._frayed_pytest_loader
         if type(found) is SourceFileLoader or type(found) is Loader:
             if self.scope.includes(name, found.path):
                 return Loader(found.name, found.path)
@@ -305,16 +301,15 @@ class Finder:
                 self.skipped.add(name)
                 return None
             loader = TestFileLoader(name, spec.origin)
-            loader.pytest_loader, loader.config = found, self.config
+            loader._frayed_pytest_loader, loader._frayed_config = found, self.config
             return loader
         return None
 
     def imported(self) -> Iterator[tuple[str, str, dict[str, object]]]:
         """The name, the file and the names of each imported module in scope."""
-        for name, module in list(sys.modules.items()):
+        for name, _, names in modules.imported():
             if (
                 name != "__main__"
-                and (names := _names(module)) is not None
                 and isinstance(file := _origin(names), str)
                 and file.endswith(".py")
                 and self.scope.includes(name, file)

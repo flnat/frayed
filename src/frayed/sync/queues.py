@@ -37,6 +37,7 @@ from frayed.sync import (
 )
 from frayed.sync.handoffs import CONDITION
 from frayed.sync.locks import (
+    _LockType,
     own_lock_of_a_queue,
     receive_when_taken,
     receive_when_taken_with,
@@ -85,8 +86,16 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
                 runtime.record_fault()
         return self
 
+    # A call by name, as `SimpleQueue.put(mail, item)`, can bring a queue here that is
+    # of the original class, or of one that was derived from it before frayed started.
+    # frayed doesn't track those, so they are passed on. `__class__` and its base need
+    # nothing from this module.
+
     # It has no bound, so it can't fail for want of room.
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
+        if not isinstance(self, __class__):  # type: ignore[name-defined]
+            __class__.__base__.put(self, item, block, timeout)  # type: ignore[name-defined]
+            return
         try:
             if self._frayed_tracking:
                 send(self, ITEMS)
@@ -96,6 +105,9 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
             super().put(item, block, timeout)
 
     def put_nowait(self, item: Any) -> None:
+        if not isinstance(self, __class__):  # type: ignore[name-defined]
+            __class__.__base__.put_nowait(self, item)  # type: ignore[name-defined]
+            return
         # Not by way of `put`, which a subclass can override.
         try:
             if self._frayed_tracking:
@@ -110,6 +122,8 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
         __tracebackhide__ = True
+        if not isinstance(self, __class__):  # type: ignore[name-defined]
+            return __class__.__base__.get(self, block, timeout)  # type: ignore[name-defined]
         if self._frayed_tracking:
             try:
                 runtime.given_back()
@@ -127,6 +141,8 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
 
     def get_nowait(self) -> Any:
         __tracebackhide__ = True
+        if not isinstance(self, __class__):  # type: ignore[name-defined]
+            return __class__.__base__.get_nowait(self)  # type: ignore[name-defined]
         if self._frayed_tracking:
             try:
                 runtime.given_back()
@@ -144,9 +160,35 @@ class SimpleQueue(_queue.SimpleQueue[Any]):
 
     # A subclass keeps the usual message.
     def __reduce_ex__(self, protocol: Any) -> Any:
-        if type(self) is SimpleQueue:
+        cls = type(self)
+        if cls is SimpleQueue or cls is EarlierSimpleQueue:
             raise TypeError("cannot pickle '_queue.SimpleQueue' object")
         return super().__reduce_ex__(protocol)
+
+
+def _earlier_class() -> type:
+    """What `pickle` calls to get `EarlierSimpleQueue` back. In a process without
+    frayed, that is the real class.
+    """
+    found: type = queue.SimpleQueue
+    return EarlierSimpleQueue if found is SimpleQueue else found
+
+
+class EarlierSimpleQueue(SimpleQueue, metaclass=_LockType):
+    """What a module calls `SimpleQueue` that was imported before frayed started. Such a
+    module can hold queues of the original, and they have to stay instances of it. That
+    takes a metaclass, which only a class that the module defines while frayed runs can
+    clash with.
+    """
+
+    __module__ = "_queue"
+    __qualname__ = "SimpleQueue"
+    __slots__ = ()
+    _frayed_original = _ORIGINAL
+    _frayed_reduced = _earlier_class, ()
+
+
+EarlierSimpleQueue.__name__ = "SimpleQueue"
 
 
 def _runs_no_code_of_the_programs(cls: type) -> bool:
