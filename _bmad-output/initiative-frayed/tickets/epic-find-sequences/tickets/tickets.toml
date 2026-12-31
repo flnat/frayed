@@ -76,6 +76,7 @@ context = ["_bmad-output/initiative-frayed/tickets/epic-find-sequences/review-re
 after = [4, 6]
 hitl = false
 risk = "medium"
+notes = ["From the reviews of ticket 3 in E03, all rare: a put into a limited PriorityQueue whose __lt__ raises, a job in a PriorityQueue whose __lt__ writes to it during a get while a second consumer changes that job (L5), and a queue whose container is set from outside with items already in it (part of L2). All three are correct code that is reported. The rest of R11 and R12 of the first review comes along.", "From the last review of ticket 6: on free-threaded Python, a fork while a thread is still finalizing can give the child the rest of the parent's finalizers, with frayed more often than without. Nothing to build, the guide names it (L2).", "From the second look at story 2 in E02: if frayed can't rewrite a file, the fault in the summary is only a traceback and doesn't name the file. frayed also counts that file as analysed, because it notes a file before it rewrites it. The fault should name the file, and the file should be listed as skipped."]
 refine = true
 unknown = "Should a race fail an xfail or skipped test, and should a race outside a test make the run fail (D2 to D4 in the review)?"
 
@@ -113,4 +114,41 @@ context = ["_bmad-output/initiative-frayed/arch-spine-frayed/arch-spine-frayed.m
 after = [4]
 hitl = false
 risk = "high"
+refine = true
+
+[[entry]]
+id = 11
+type = "bug"
+title = "Finalizers run by a collection are accused"
+description = "A finalizer that a garbage collection runs in one thread is not reported against what another thread did with the same object before."
+verify = "The program gcown from the review of ticket 4 passes in 12 runs out of 12 on 3.14t and on 3.14 with the GIL, and lost-update is still reported in every run."
+after = [10]
+hitl = false
+risk = "medium"
+notes = ["Decision: 2026-12-29 — Taken out of ticket 10, where it was BUG-07. Skipping the finalized object and what only it refers to is not sound: during a collection on 3.14t a private dict and a dict with one outside reference have the same reference count, and asking for the referrers looks at the whole heap.", "Idea of the orchestrator, not tried: treat the start of a finalizer as a hand-off. Nobody can use an object any more once it is finalized, so the finalizer comes after every earlier access to it. At the start of __del__ the thread takes in the clocks of the recorded accesses to the object, for the time of the finalizer only. An access to self.stats is recorded with the same clock as the dict it leads to, so self.stats['open'] -= 1 would be in order too. A finalizer that changes something shared (self.pool.count += 1) would still be reported, because the updates of other threads are not in those clocks."]
+refine = true
+
+[[entry]]
+id = 12
+type = "bug"
+title = "Rare hangs and slow queues around finalizers are left"
+description = "The rest of what the reviews of ticket 10 found: rare hangs without the GIL, and a queue's lock that is slow to take there."
+verify = "childdrop hangs in none of 10,000 children on 3.14t and on 3.15t, and qlock on 3.15t with three busy threads takes less than 50 µs for each `with q.mutex`."
+after = [10]
+hitl = false
+risk = "low"
+notes = ["Source: the second review of ticket 10, 2026-12-29. None of it has to be fixed before a release.", "Child of a fork: if the child drops an object that frayed knows, the weak-reference callback takes the locks of a table and of the dead objects, which a thread that the child did not inherit can hold. 1 of 4,038 children hung on 3.14t and 1 of 1,719 on 3.15t. Older than ticket 10.", "Slow: each `with q.mutex` or `with q.all_tasks_done` sets the collector's threshold twice, and each time all threads stop. 1,750 to 1,960 µs on 3.15t with three busy threads, 24 µs on 3.14t, 1.3 µs before. With two threads that take it 15,000 times each, 3.14t needs 10 to 11 s instead of 0.45 s. This part comes first. Proposal of the reviewer, not tried: look at the count before the lock is taken, and touch the threshold only if a collection is nearly due.", "INV-5: the tracked locks call collector.py unguarded, so a fault there would reach the program, and nothing would say that the analysis is incomplete. No such fault is known. A guard must let through what a signal handler of the program raises, as runtime does.", "A finalizer that CPython starts on a line of the program and that waits for a lock of its own thread is not named (runson, 2 of 6 hangs on 3.14t).", "Hang without the GIL (leftlock): a lock that a fixture took after an object was dropped counts as old, so a worker frees that object while the fixture waits for it. Idea, not tried: keep the number of its test with each old object, and count a lock as old only if it was taken before that test began.", "Hang without the GIL (exclusive): a plugin or a fixture holds a lock of the program around some tests only, and a finalizer in a pool thread needs that lock: 3 of 3 runs hang. With a plugin this is new since the fix for a lock around each test. The guide names it. Idea, not tried: let go only of what was dropped in a test during which the same locks were taken all along.", "What tests drop still stays to the end of the run if another thread holds a plugin's lock anew for each test, or if the plugin lets go of it in the middle of a test. Idea: let go of what was kept once the locks that held it up have been let go of, not only once a test ends with no lock at all.", "While other threads keep taking locks, a worker rarely finds a moment to free old objects (crowd): 553 alive after 100 tests, and races on its new dicts are missed from then on.", "The size of an uneven dict is estimated far too high: 10 MB in one value among 1,000 small ones count as 313 MB, which alone reaches the limit.", "Accepted in ticket 10 and only described in the guide: a worker without the GIL that gives back an inner thing while it still holds an outer one that a finalizer needs. If users meet it, count what a thread holds.", "Rules that no test notices when they break: a run inside a run ends the outer run's test, a plain Lock counts as taken during Condition.wait, and what an ended thread dropped counts twice.", "sync/queues.py compares the type of a class member with a tuple, which can run the __eq__ of a metaclass. No failure seen.", "A fork under load is slow since gc.freeze: 150 forks take 31 to 48 s instead of 5 in a parent whose threads go on making objects. It belongs to ticket 9 if the parent's growth is the cause.", "Hang without the GIL in the middle of a run, cause unknown (busyend in reviews/1.10-programs, last look at ticket 3.4): 1 of 25 runs on the state of ticket 10, 8 of 61 with 3.4 and 3.5 on top, on 3.14t, and none of 12 without frayed. The counts are too small to say whether it got more frequent. A worker lets go of an old object, its finalizer takes the lock, and there CPython starts the finalizer of another object in the same thread. Nobody knows yet who drops the last reference of that one. It is not a `_Strong` that dies with its object. Look at this one first together with the slow queue lock.", "Since the last look at ticket 3.4, `close` finalizes nothing without the GIL that another thread still keeps, because that hung 5 of 80 runs after their summary. So those finalizers never run."]
+refine = true
+
+[[entry]]
+id = 13
+type = "bug"
+title = "Tests with many threads on one lock take far too long"
+description = "A test in which a hundred threads take turns on one lock ends in a time that is in proportion to the same test without frayed."
+verify = "In the VM, filelock's tests chosen with -k \"thread or concurrent\" end within five times the time that they take without frayed, with the same results."
+invariants = ["INV-1"]
+after = [10]
+hitl = false
+risk = "medium"
+notes = ["Source: the agent that looked for the causes of the first score, 2026-12-30. Those tests take 8 s without frayed and are not done after 200 s with it.", "Not new: with the published 0.1.0-alpha.1, two of these tests alone (test_threaded_shared_lock_obj and test_threaded_lock_different_lock_obj on UnixFileLock) are not done after 75 s, and take 2 s without frayed.", "Not known yet: whether it hangs or is only slow. Each has about a hundred threads that poll a file lock, so clocks that grow with the number of threads are the first suspect.", "filelock is one of the five projects of ticket 3.2, so this comes before it.", "Decision: 2026-12-30 — Built on branch many-threads. It was slow, not stuck: each access was compared with an entry for every thread that had been at the place. The tests together now take 2 times their plain time. One of them stays at 6.5 times, which is the cost of single operations and goes to the epic on speed."]
 refine = true

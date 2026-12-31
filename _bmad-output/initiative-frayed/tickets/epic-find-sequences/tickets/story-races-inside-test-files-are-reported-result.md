@@ -1,7 +1,7 @@
 ---
 title: "Races inside test files are reported"
 ticket: 3
-status: built
+status: done
 baseline_revision: "9ab04c0ad2274e2fdb8f679725aa7d331b78e07f5d0caf338aa517761395aa5f"
 interactive: false
 review: "low"

@@ -1,7 +1,7 @@
 ---
 title: "Projects behave differently under --frayed"
 ticket: 6
-status: built
+status: done
 baseline_revision: "44cc2eff6f9c2eb2613249b75e3711752c1a5c5f3b81db13621c4d79e593dfe7"
 interactive: false
 review: "low"

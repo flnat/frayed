@@ -27,7 +27,7 @@ A maintainer of a real project can act on every frayed report without first aski
 
 | ID | Measure | Baseline | Passable | Good | Excellent | How Measured | Owning Stories |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| OKR-1 | Real, already-fixed bugs caught, out of 18 | set by E02 | 9 | 12 | 15 | Benchmark run on every release | not sliced |
+| OKR-1 | Real, already-fixed bugs caught, out of 18 | 7 (2026-12-30) | 9 | 12 | 15 | Benchmark run on every release | not sliced |
 | OKR-2 | False alarms across the full test suites of 5 real projects | unknown | 5 or fewer | 1 or fewer | 0, across 10 projects | Every report checked by hand, on every release | not sliced |
 | OKR-3 | Median slowdown of those test suites with `--frayed` | unknown | 10x or less | 3x or less | 1.5x or less | Timed with and without the flag | not sliced |
 
@@ -39,7 +39,7 @@ A maintainer of a real project can act on every frayed report without first aski
 
 ## Requirements
 
-Only the synchronization part is settled. The rest is written once the five projects are chosen.
+The synchronization part (01 to 09) and what the first score asked for (10 to 12) are settled. The rest is written once the five projects are chosen.
 
 - **E03-REQ-01 — Futures:** WHEN a task is submitted to an executor, frayed shall order the submission before the task, and the end of the task before any call that returns its result or exception or reports it as done.
 - **E03-REQ-02 — Executor shutdown:** WHEN `Executor.shutdown(wait=True)` or the end of a `with` block returns, frayed shall order every finished task before it.
@@ -50,6 +50,9 @@ Only the synchronization part is settled. The rest is written once the five proj
 - **E03-REQ-07 — Simple queues:** frayed shall treat `queue.SimpleQueue` as it treats `queue.Queue`.
 - **E03-REQ-08 — Nothing handed over:** IF a call times out, fails or reports "not yet", THEN frayed shall not order anything by it.
 - **E03-REQ-09 — Races stay visible:** WHILE a program uses any of these classes, frayed shall still report a race between accesses that they do not order.
+- **E03-REQ-10 — Reset before use:** WHEN a thread finds that an attribute or a shared variable is not `None`, or is true, and then reads it again where that finding should still hold, while an unordered thread can undo it, frayed shall report a check-then-use race with the check, the second read and the reset.
+- **E03-REQ-11 — Only what undoes the finding counts:** frayed shall not report a write that leaves the finding true, nor a second read that only asks again.
+- **E03-REQ-12 — A later look settles an earlier one:** WHEN a thread looks at the same place again in any part of an `and` or `or`, frayed shall go by the later look, also if that part is skipped in some runs.
 
 ## Done when
 
@@ -75,3 +78,5 @@ Only the synchronization part is settled. The rest is written once the five proj
 - Decision: 2026-12-28 — The orchestrator wrote the synchronization requirements under the user's delegation. The user approved them the same day, without changes.
 - Decision: 2026-12-28 — Story 1 starts before the benchmark exists. It needs only the event interface, which E01 settled, and works in other files than the open E01 story. Story 2 still waits for the benchmark, so "quieter does not mean blinder" is checked before any release.
 - Decision: 2026-12-28 — The five projects are urllib3, s3transfer, dogpile.cache, filelock and Pykka. The reserves are prometheus client_python, Loguru and Dramatiq, in that order. The user approved them. Nobody has run their tests under frayed yet.
+- Decision: 2026-12-30 — The first score is 7 of 18, with one of 18 fixed versions reported. Causes of the 11 misses: 4 gaps, 6 blind spots, 1 noise. Stories 9 to 11 answer five of them, which would make 12. Story 9 comes first. `urwid-1338`, `otel-5437`, `networkx-8659` and `pymongo-2848` are left out on purpose: a rule for them would report much correct code.
+- Decision: 2026-12-30 — How the list is scored stays as it is, although frayed reports a real race next to the bug in three misses (`otel-5437`, `networkx-8659`, `pymongo-2848`). Changing the rule after seeing the result would make the score worthless. A report that shows how the code got there would help users all the same, and is an idea for later.

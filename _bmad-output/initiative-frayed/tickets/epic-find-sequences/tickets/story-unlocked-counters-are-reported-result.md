@@ -1,7 +1,7 @@
 ---
 title: "Unlocked counters are reported"
 ticket: 1
-status: built
+status: done
 baseline_revision: "199dab6909996fb1466b872fc99e77baca427c01244f775eb5e15ebf4342f0a8"
 interactive: true
 review: "low"

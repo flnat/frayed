@@ -1,7 +1,7 @@
 ---
 title: "Tracked locks and queues differ from the real ones"
 ticket: 3
-status: built
+status: done
 interactive: false
 review: "low"
 baseline_revision: "276e15fd5a964468a07f667cd1ec7b9462f94386a32a86476d2a7ee7befe1f6b"

@@ -1,7 +1,7 @@
 ---
 title: "Locks of modules imported before frayed are not seen"
 ticket: 5
-status: built
+status: done
 interactive: false
 review: "low"
 baseline_revision: "912cfc67c7053fef9c6dc04f84126c4a907ed06386734a8ad309b5c671726eb9"

@@ -1,7 +1,7 @@
 ---
 title: "Test tools can change a release after it is built"
 ticket: 8
-status: built
+status: done
 baseline_revision: "c8d0dfcf11c943c0935592c875b7765591bd597612466ec7257c053d02659b1b"
 interactive: false
 review: "low"
