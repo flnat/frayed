@@ -1,0 +1,15 @@
+{
+  "sequences": {"2": {"1": "check-then-act"}},
+  "steps": [
+    ["a", "read", "x@n", 1],
+    ["a", "send", "q"],
+    ["b", "receive", "q"],
+    ["b", "acquire", "l"],
+    ["b", "read", "x@n", 1],
+    ["b", "release", "l"],
+    ["b", "acquire", "l"],
+    ["b", "write", "x@n", 2],
+    ["b", "release", "l"]
+  ],
+  "races": []
+}

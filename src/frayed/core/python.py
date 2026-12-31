@@ -55,7 +55,8 @@ from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from enum import Enum, EnumType, Flag
 from functools import partial
-from itertools import chain, count, islice
+from itertools import chain, count, islice, repeat
+from operator import ge
 from types import CellType, FrameType, ModuleType
 from typing import cast
 
@@ -115,6 +116,9 @@ MAX_DEAD = 500
 MAX_DEAD_BYTES = 256 * 2**20
 # How many values of one of them are looked at to tell its size
 _LOOKED_AT = 32
+# Clocks with more threads than this are asked at once, in C, whether one has all that
+# the other has, which is often so. Up to here, merging them one by one costs as little.
+CROWD = 8
 
 
 def _addresses(*types: type) -> frozenset[int]:
@@ -395,8 +399,13 @@ class _Channel:
             self.passed.pop(address, None)
 
 
+# Those that can let a write come between the two uses of a sequence, and those that
+# keep one out, see `_Sequence.find_locks`
+type _Locks = tuple[tuple[_Channel, ...], tuple[_Channel, ...]]
+
+
 class _Sequence:
-    __slots__ = ("end", "end_held", "kind", "same", "start", "step")
+    __slots__ = ("end", "end_held", "kind", "locks", "same", "start", "step")
 
     def __init__(
         self, kind: SequenceKind, start: _Read, end: int, thread: _Thread
@@ -408,34 +417,41 @@ class _Sequence:
         self.end = end
         self.end_held = thread.held
         self.step = thread.step
+        self.locks: _Locks | None = None
 
-    def splits_a_lock(self, other: Held) -> bool:
-        """Whether a write holding `other` fits between two uses of the same lock."""
-        before = self.start.held
-        # A lock that does not order neither splits a sequence nor keeps one whole here.
-        shared = [lock for lock in before.keys() & self.end_held.keys() if lock.orders]
-        return any(lock in other for lock in shared) and all(
-            before[lock] != self.end_held[lock] for lock in shared
-        )
+    def find_locks(self) -> _Locks:
+        """The locks that a write of another thread is asked about, once for the
+        sequence: there can be an entry for every thread to compare it with.
 
-    def keeps_out(self, other: Held) -> bool:
-        """Whether a lock held all along keeps a write holding `other` out.
-
-        Only for a lock that does not order. The clocks tell that of the others.
+        A write fits between the two uses if it holds one of the first. Those are the
+        locks that both uses had and that order, if each of them was taken again in
+        between. A lock that does not order neither splits a sequence nor keeps one
+        whole there. A write is kept out if it holds one of the second, which were held
+        all along and don't order. The clocks tell that of the others.
         """
-        before = self.start.held
-        return any(
-            not lock.orders
-            and lock in before
-            and before[lock] == self.end_held.get(lock)
-            for lock in other
+        before, after = self.start.held, self.end_held
+        both = [lock for lock in before if lock.orders and lock in after]
+        broken = tuple(both)
+        if any(before[lock] == after[lock] for lock in both):
+            broken = ()
+        kept = tuple(
+            lock
+            for lock in before
+            if not lock.orders and before[lock] == after.get(lock)
         )
+        self.locks = broken, kept
+        return self.locks
 
 
 class _Location:
-    __slots__ = ("checks", "sequences", "writes")
+    __slots__ = ("checks", "newest", "sequences", "split", "writes")
 
     def __init__(self) -> None:
+        # The step of each thread as it last added to one of the three below
+        self.newest: Clock = {}
+        # Whether a write can get into one of the sequences here under a lock that both
+        # of its uses took. Else none gets into one that the clocks have ordered.
+        self.split = False
         # Each by (thread id, site), with only the latest one there.
         self.writes: dict[tuple[object, int], tuple[int, Started, Held, Effect]] = {}
         self.sequences: dict[tuple[object, int], _Sequence] = {}
@@ -528,6 +544,12 @@ def _learn(thread: _Thread, full: Clock, handed: Clock) -> None:
 def _merge(a: Clock, b: Clock) -> Clock:
     if not b or a is b:
         return a
+    # Often `b` has all that `a` has: what a thread knows as it lets go of a lock, or
+    # what the lock holds that it takes next. Clocks grow with the threads.
+    if len(a) > CROWD:
+        in_b = map(b.get, a, repeat(0))
+        if all(map(ge, in_b, a.values(), strict=True)):
+            return b
     merged = dict(a)
     for thread, step in b.items():
         if merged.get(thread, 0) < step:
@@ -727,9 +749,9 @@ class PythonCore:
         busy = thread.busy
         try:
             thread.busy = True
-            known = thread.full
-            full = {**known, thread.me: thread.step}
-            handed = {**thread.handed, thread.me: thread.step}
+            known = thread.full, thread.handed
+            full = {**known[0], thread.me: thread.step}
+            handed = {**known[1], thread.me: thread.step}
             target = cast(_Channel, channel)
             if target.passed:  # so that no more wait there than threads `put` at once
                 target.take_in()
@@ -749,9 +771,11 @@ class PythonCore:
         thread = self._thread(self._test)
         target = cast(_Channel, channel)
         seen, new, known, sender = cast(
-            "tuple[_Clocks, _Clocks, Clock, Started]", prepared
+            "tuple[_Clocks, _Clocks, tuple[Clock, Clock], Started]", prepared
         )
-        if thread.full is not known:
+        # Both: a hand-off can tell what the thread knew by a lock already, and `full`
+        # can be the very clock again that the lock holds, see `_merge`.
+        if thread.full is not known[0] or thread.handed is not known[1]:
             self.on_send(channel)  # what the thread has learned since belongs to it
             return
         target.sender = sender
@@ -1386,13 +1410,18 @@ class PythonCore:
                 location = entry.locations.setdefault(key, _Location())
             here = (thread.me, site)
             born = thread.born
-            thread.last = thread.step
-            if sequence is not None:
-                location.sequences[here] = sequence
+            step = thread.last = thread.step
+            # First, so that an exception cannot leave an entry that this doesn't cover.
+            location.newest[thread.me] = step
             if effect is not None:
-                location.writes[here] = (thread.step, born, thread.held, effect)
+                location.writes[here] = (step, born, thread.held, effect)
             elif site in self._checks:
-                location.checks[here] = (thread.step, born, thread.held)
+                location.checks[here] = (step, born, thread.held)
+            # Last, as this makes calls: one that raises must not lose the write too.
+            if sequence is not None:
+                if _splits(sequence):
+                    location.split = True
+                location.sequences[here] = sequence
         found = list(self._races_of(entry, thread, key, site, sequence, effect))
         if found:
             self._report(found, owner, key, test.races)
@@ -1410,25 +1439,36 @@ class PythonCore:
         sequence: _Sequence | None,
         effect: Effect | None,
     ) -> Iterator[tuple[_Sequence, int, bool]]:
+        # Every thread that has been here has entries of its own. Nearly all of them are
+        # ordered before this access, which takes many threads to find one by one. That
+        # is only asked where there is something to go through, or it costs more.
         # This sequence, and what others did before it.
         if sequence is not None:
             start = sequence.start
             for place in (key, ALL_ITEMS) if type(key) is tuple else (key,):
                 location = entry.locations.get(place)
-                if location is None:
+                if location is None or (
+                    len(location.newest) > 1
+                    and (location.writes or location.checks)
+                    and not _splits(sequence)
+                    and _all_before(location.newest, start.full, thread.me)
+                ):
                     continue
                 for (other, other_site), write in location.writes.copy().items():
+                    if other == thread.me:
+                        continue
                     step, born, held, other_effect = write
-                    if other == thread.me or not _can_undo(sequence, other_effect):
-                        continue
-                    if sequence.keeps_out(held):
-                        continue
-                    if _was_helper(thread, start, other, step, born):
-                        continue
-                    split = sequence.splits_a_lock(held)
-                    if start.full.get(other, 0) < step or (
+                    broken, kept = sequence.locks or sequence.find_locks()
+                    split = bool(broken) and not held.keys().isdisjoint(broken)
+                    if start.full.get(other, 0) >= step and not (
                         split and start.handed.get(other, 0) < step
                     ):
+                        continue
+                    if not _can_undo(sequence, other_effect):
+                        continue
+                    if kept and not held.keys().isdisjoint(kept):
+                        continue
+                    if not _was_helper(thread, start, other, step, born):
                         yield sequence, other_site, split
                 if sequence.kind is not SequenceKind.CHECK_THEN_ACT:
                     continue
@@ -1441,16 +1481,20 @@ class PythonCore:
                 ) in location.checks.copy().items():
                     if other == thread.me or check != start.site:
                         continue
-                    if sequence.keeps_out(held):
-                        continue
-                    if _was_helper(thread, start, other, step, born):
-                        continue
-                    split = sequence.splits_a_lock(sequence.end_held)
-                    if start.full.get(other, 0) < step or (
+                    broken, kept = sequence.locks or sequence.find_locks()
+                    # The end holds all of these, so any of them lets the write in.
+                    split = bool(broken)
+                    if start.full.get(other, 0) >= step and not (
                         split and start.handed.get(other, 0) < step
                     ):
+                        continue
+                    if kept and not held.keys().isdisjoint(kept):
+                        continue
+                    if not _was_helper(thread, start, other, step, born):
                         yield sequence, sequence.end, split
         # Sequences of others, and what this thread does after them.
+        if effect is None and site not in self._checks:
+            return  # a read only competes with them as the same check
         if key == ALL_ITEMS:
             # Only the items. `clear` leaves the attributes of a dict subclass alone.
             places = [
@@ -1462,8 +1506,21 @@ class PythonCore:
             location = entry.locations.get(key)
             places = [] if location is None else [location]
         for location in places:
+            if (
+                location.sequences
+                and len(location.newest) > 1
+                and not location.split
+                and _all_before(location.newest, thread.full, thread.me)
+            ):
+                continue
             for (other, end), earlier in location.sequences.copy().items():
                 if other == thread.me:
+                    continue
+                broken, kept = earlier.locks or earlier.find_locks()
+                step = earlier.step
+                if thread.full.get(other, 0) >= step and (
+                    not broken or thread.handed.get(other, 0) >= step
+                ):
                     continue
                 if effect is not None:
                     if not _can_undo(earlier, effect):
@@ -1477,11 +1534,11 @@ class PythonCore:
                 else:
                     continue
                 # What this thread holds now, not what the writes above are taken to.
-                if earlier.keeps_out(thread.held):
+                if kept and not thread.held.keys().isdisjoint(kept):
                     continue
-                split = earlier.splits_a_lock(held)
-                if thread.full.get(other, 0) < earlier.step or (
-                    split and thread.handed.get(other, 0) < earlier.step
+                split = bool(broken) and not held.keys().isdisjoint(broken)
+                if thread.full.get(other, 0) < step or (
+                    split and thread.handed.get(other, 0) < step
                 ):
                     yield earlier, other_site, split
 
@@ -1495,6 +1552,27 @@ class PythonCore:
         name = _owner_name(owner, key)
         for s, other, split in found:
             races.append(Race(s.kind, s.start.site, s.end, other, split, name, key))
+
+
+def _splits(sequence: _Sequence) -> bool:
+    """Whether a write can get into `sequence` under a lock that both of its uses took.
+    No, without asking, if no lock was taken or let go of in between, or if one of them
+    had none.
+    """
+    before, after = sequence.start.held, sequence.end_held
+    if before is after or not before or not after:
+        return False
+    return bool((sequence.locks or sequence.find_locks())[0])
+
+
+def _all_before(newest: Clock, known: Clock, me: object) -> bool:
+    """Whether `known` has reached the step in `newest` of every thread but `me`. Asked
+    in C, as it is for each access to what many threads use.
+    """
+    others = newest.copy()
+    others.pop(me, None)
+    reached = map(known.get, others, repeat(0))
+    return all(map(ge, reached, others.values(), strict=True))
 
 
 def _join(thread: _Thread) -> None:

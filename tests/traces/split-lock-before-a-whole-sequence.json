@@ -1,0 +1,18 @@
+{
+  "sequences": {"2": [1], "4": [3]},
+  "split_lock": true,
+  "steps": [
+    ["a", "acquire", "l"],
+    ["a", "read", "x@n", 1],
+    ["a", "release", "l"],
+    ["a", "acquire", "l"],
+    ["a", "write", "x@n", 2],
+    ["a", "read", "x@n", 3],
+    ["a", "write", "x@n", 4],
+    ["a", "release", "l"],
+    ["b", "acquire", "l"],
+    ["b", "write", "x@n", 9],
+    ["b", "release", "l"]
+  ],
+  "races": [[1, 2, 9, 10]]
+}

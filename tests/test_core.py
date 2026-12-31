@@ -313,6 +313,126 @@ def test_nothing_is_kept_while_there_is_only_one_thread() -> None:
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
+def test_a_turn_runs_no_more_of_the_core_for_each_thread_that_had_one() -> None:
+    # Threads that take turns on one lock each leave entries at what they share there,
+    # and every clock has a step of each. Going through them in Python takes so long
+    # under the program's lock that the others pile up behind it.
+    def instructions(before: int) -> int:
+        core = PythonCore()
+        core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+        lock, thing = core.new_channel(), Thing()
+        run = 0
+
+        def turn() -> None:
+            core.on_acquire(lock)
+            increment(core, thing)
+            core.on_release(lock)
+
+        def count(frame: FrameType, event: str, arg: object) -> Any:
+            nonlocal run
+            if frame.f_code.co_filename != python.__file__:
+                return None
+            frame.f_trace_opcodes = True
+            run += event == "opcode"
+            return count
+
+        def work() -> None:
+            turn()
+            done.release()
+            leave.wait()
+
+        done, leave = threading.Semaphore(0), threading.Event()
+        # They stay, so that none ends while the instructions are counted.
+        workers = [threading.Thread(target=work) for _ in range(before)]
+        try:
+            for worker in workers:
+                worker.start()
+                assert done.acquire(timeout=10)
+            turn()  # what a thread does only the first time is done now
+            # `_Thread.__del__` is code of the core too, and a collection can run it.
+            gc.collect()
+            gc.disable()
+            previous = sys.gettrace()
+            sys.settrace(count)
+            try:
+                turn()
+            finally:
+                sys.settrace(previous)
+                gc.enable()
+        finally:
+            leave.set()
+            for worker in workers:
+                worker.join()
+        assert not core.take_races()
+        return run
+
+    # Above `python.CROWD`, up to which clocks are merged one by one
+    assert instructions(python.CROWD + 32) == instructions(python.CROWD + 2) > 0
+
+
+def test_nothing_is_asked_where_there_is_nothing_to_compare_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    core = PythonCore()
+    core.register(
+        {
+            2: {1: SequenceKind.READ_MODIFY_WRITE},
+            6: {5: SequenceKind.CHECK_THEN_USE},
+        }
+    )
+    shared, settings, lock = Thing(), Thing(), core.new_channel()
+
+    def work() -> None:
+        # Written by all, but no sequence ends there
+        core.on_acquire(lock)
+        for key in ("n", ("a",), ("b",)):
+            core.on_write(shared, key, 3)
+        core.on_write(shared, ALL_ITEMS, 4, Effect.REMOVE)
+        core.on_release(lock)
+        # Checked and used by all, but never written
+        core.on_read(settings, "n", 5)
+        core.on_read(settings, "n", 6)
+        # Only this thread has it, once with a lock for something else in between.
+        own = Thing()
+        increment(core, own)
+        core.on_acquire(lock)
+        increment(core, own)
+        core.on_read(own, "n", 1)
+        core.on_release(lock)
+        core.on_write(own, "n", 2)
+
+    def asked(*args: object) -> Never:
+        raise AssertionError
+
+    monkeypatch.setattr(python, "_all_before", asked)
+    monkeypatch.setattr(python._Sequence, "find_locks", asked)
+    with another_thread():
+        threads = Threads()
+        try:
+            for name in ("a", "b", "c", "a"):
+                threads.run(name, work)
+        finally:
+            threads.stop()
+    assert not core.take_races()
+
+
+def test_large_clocks_merge_to_the_later_step_of_each_thread() -> None:
+    # Above `python.CROWD`, it is asked first whether one clock has all of the other.
+    threads = [object() for _ in range(python.CROWD + 2)]
+    first = dict.fromkeys(threads, 2)
+    later = dict.fromkeys(threads, 3)
+    for second in (
+        later,
+        {**later, object(): 1},
+        {**later, threads[-1]: 1},
+        dict.fromkeys(threads[:-1], 3),
+    ):
+        steps = {**first, **second}
+        expected = {one: max(first.get(one, 0), second.get(one, 0)) for one in steps}
+        assert python._merge(first, second) == expected
+    assert first == dict.fromkeys(threads, 2)
+
+
 def in_time(function: Callable[[], None]) -> None:
     """Call a function of this module in a process of its own, so that a hang fails."""
     name = function.__name__
@@ -458,6 +578,102 @@ def raise_at_every_point() -> None:
 
 def test_an_exception_can_interrupt_the_core_anywhere() -> None:
     in_time(raise_at_every_point)
+
+
+def test_a_write_counts_although_its_event_is_cut_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing = Thing()
+
+    def too_deep(*args: object) -> Never:
+        raise RecursionError
+
+    with another_thread():
+        core.on_read(thing, "n", 1)
+        with monkeypatch.context() as patch:
+            patch.setattr(python, "_splits", too_deep)
+            with pytest.raises(RecursionError):
+                core.on_write(thing, "n", 2)
+        in_thread(partial(increment, core, thing))
+    assert core.take_races()
+
+
+def cut_a_split_lock_short(point: int, compare: str) -> bool:
+    core = PythonCore()
+    core.register(
+        {
+            2: {1: SequenceKind.READ_MODIFY_WRITE},
+            4: {3: SequenceKind.READ_MODIFY_WRITE},
+        }
+    )
+    lock, before, thing = core.new_channel(), core.new_channel(), Thing()
+    left = dict[str, bool]()
+    reached = False
+
+    def stop() -> None:
+        raise Stop
+
+    def turn() -> None:
+        core.on_receive(before)
+        core.on_acquire(lock)
+        increment(core, thing)
+        core.on_release(lock)
+        core.on_send(before)
+
+    def split() -> None:
+        nonlocal reached
+        core.on_receive(before)
+        core.on_acquire(lock)
+        core.on_read(thing, "n", 1)
+        core.on_release(lock)
+        core.on_acquire(lock)
+        write = partial(core.on_write, thing, "n", 2)
+        try:
+            reached = interrupt(write, point, stop, at_checks=True)
+        except Stop:
+            reached = True
+        core.on_release(lock)
+        me = core._thread(core._test).me
+        entry = core._test.shard(id(thing)).owners[id(thing)]
+        location = entry.locations["n"]
+        left["sequence"] = (me, 2) in location.sequences
+        left["write"] = (me, 2) in location.writes
+
+    def write_under_the_lock() -> None:
+        core.on_receive(before)
+        core.on_acquire(lock)
+        core.on_write(thing, "n", 5)
+        core.on_release(lock)
+
+    def update() -> None:
+        core.on_receive(before)
+        core.on_read(thing, "n", 3)
+        core.on_write(thing, "n", 4)
+
+    in_thread(turn)
+    in_thread(turn)
+    in_thread(split)
+    core.take_races()
+    # Only one of these, as what it does would be compared with the other.
+    in_thread(write_under_the_lock if compare == "sequence" else update)
+    race = (2, 5) if compare == "sequence" else (4, 2)
+    found = race in [(race.end, race.other) for race in core.take_races()]
+    assert found == left[compare], point
+    return reached
+
+
+def cut_a_split_lock_short_at_every_point() -> None:
+    with another_thread():
+        for compare in ("sequence", "write"):
+            point = 1
+            while cut_a_split_lock_short(point, compare):
+                point += 1
+
+
+def test_what_an_event_that_was_cut_short_has_left_is_compared() -> None:
+    in_time(cut_a_split_lock_short_at_every_point)
 
 
 def handle_while_a_test_ends(point: int) -> bool:
