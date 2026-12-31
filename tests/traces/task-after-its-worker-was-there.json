@@ -1,0 +1,32 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["a", "acquire", "L"],
+    ["a", "read", "box@n", 1],
+    ["a", "write", "box@n", 2],
+    ["a", "release", "L"],
+    ["w", "worker"],
+    ["w", "ready"],
+    ["m", "send", "t1"],
+    ["w", "begin", "t1", 1],
+    ["w", "read", "box@n", 1],
+    ["w", "write", "box@n", 2],
+    ["w", "end"],
+    ["w", "send", "own"],
+    ["b", "receive", "own"],
+    ["b", "acquire", "L"],
+    ["b", "read", "box@n", 1],
+    ["b", "write", "box@n", 2],
+    ["b", "release", "L"],
+    ["m", "send", "t2"],
+    ["w", "begin", "t2", 2],
+    ["w", "read", "box@n", 1],
+    ["w", "write", "box@n", 2],
+    ["w", "end"],
+    ["b", "acquire", "L"],
+    ["b", "read", "box@n", 1],
+    ["b", "write", "box@n", 2],
+    ["b", "release", "L"]
+  ],
+  "races": [[1, 2, 2, 10], [1, 2, 2, 21], [1, 2, 2, 25]]
+}

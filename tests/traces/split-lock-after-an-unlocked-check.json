@@ -1,0 +1,16 @@
+{
+  "sequences": {"2": {"1": "check-then-act"}},
+  "split_lock": true,
+  "steps": [
+    ["a", "read", "x@n", 1],
+    ["a", "acquire", "l"],
+    ["a", "release", "l"],
+    ["b", "acquire", "l"],
+    ["b", "read", "x@n", 1],
+    ["b", "release", "l"],
+    ["b", "acquire", "l"],
+    ["b", "write", "x@n", 2],
+    ["b", "release", "l"]
+  ],
+  "races": [[1, 2, 2, 8]]
+}

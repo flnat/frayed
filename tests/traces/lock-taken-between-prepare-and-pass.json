@@ -1,0 +1,17 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["t", "prepare", "q"],
+    ["s", "acquire", "L"],
+    ["s", "read", "box@n", 1],
+    ["s", "write", "box@n", 2],
+    ["s", "release", "L"],
+    ["t", "acquire", "L"],
+    ["t", "release", "L"],
+    ["t", "pass", "q"],
+    ["x", "receive", "q"],
+    ["x", "read", "box@n", 1],
+    ["x", "write", "box@n", 2]
+  ],
+  "races": []
+}
