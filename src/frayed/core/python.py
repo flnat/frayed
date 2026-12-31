@@ -58,7 +58,7 @@ from functools import partial
 from itertools import chain, count, islice, repeat
 from operator import ge
 from types import CellType, FrameType, ModuleType
-from typing import cast
+from typing import Any, cast
 
 from frayed import collector
 from frayed.core import events
@@ -88,9 +88,10 @@ _FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 type Clock = dict[object, int]
 # lock -> number of the acquisition
 type Held = dict[_Channel, int]
-# Who started a thread: the id of that thread, its step at the start, and who started
-# it. Empty for a thread that was there already.
-type Started = tuple[object, int, Started] | tuple[()]
+# Who started a thread: the identity of that thread, its step at the start, who started
+# it, and the `_Thread.id` under which it is found. Empty for a thread that was there
+# already.
+type Started = tuple[object, int, Started, object] | tuple[()]
 
 SHARDS = 64
 # Leftovers of dead objects are looked for when a collection has grown to this size, or
@@ -104,8 +105,18 @@ AGED = 4 * CLEANUP_SIZE
 SLOTS = 2
 WORKS = 8
 # How many identities of workers that have ended a task looks at before it gets a new
-# one
-TRIES = 4
+# one, and how many of threads that have ended a new thread looks at
+TRIES = 16
+# A thread that ends hands over its own steps up to this many further, for what
+# finalizers of its thread-local data still send. A thread that is given its identity
+# goes on counting above them.
+AFTER_ITS_END = 1 << 32
+# The keys of a dict are looked through for dead ones once there are this many, or eight
+# times as many as were there after the last time
+SWEEP = 64
+# About this many of them, spread over all, are looked at first. With none of those
+# dead, too few are for a walk through all to pay.
+PROBE = 16
 # While this many things wait for their test to end, no more objects are kept alive.
 # Missing a race is better than keeping ever more of a long test in memory.
 MAX_WAITING = 10_000
@@ -161,6 +172,9 @@ type _Slot = tuple[object, int, int, int | None]
 # What a worker was before the task that it runs: who, its step, its clocks and who
 # started it
 type _Base = tuple[object, int, Clock, Clock, Started]
+# The identity of a thread that has ended, the last step that it handed over, and what
+# had started it
+type _Ended = tuple[object, int, Started]
 
 
 # Those of the threads that the child of a fork didn't inherit. See `_Thread.__del__`.
@@ -193,16 +207,20 @@ class _Thread:
         "me",
         "mine",
         "nested",
+        "offered",
         "order",
         "process",
+        "read_at",
         "reads",
         "serial",
+        "since",
         "slots",
         "stale",
         "stale_bytes",
         "start",
         "step",
         "test_began",
+        "took",
         "threads",
         "waiting",
         "work",
@@ -217,8 +235,9 @@ class _Thread:
     ) -> None:
         # Unique for as long as a clock mentions it, without a counter to share.
         self.id = object()
-        # Who its accesses and hand-offs are: the thread itself, or the task that a
-        # worker of a pool runs. Locks and what keeps objects alive go by `id`.
+        # Who its accesses and hand-offs are: the thread itself, a thread that ended
+        # before it and whose identity it goes on with, or the task that a worker of a
+        # pool runs. Locks and what keeps objects alive go by `id`.
         self.me = self.id
         # A worker of a pool, see `on_worker_starts`: what it was given when it started,
         # until it is ready; then what its tasks start with; the identities that they
@@ -246,6 +265,15 @@ class _Thread:
         self.order = 0
         # `order` when this thread last ended a test.
         self.test_began = 0
+        # The step of its last read that is in `reads`
+        self.read_at = 0
+        # The first step of a thread that took over the identity of one that had ended,
+        # which recorded its accesses below this. 0 for any other thread.
+        self.since = 0
+        # What it took over, as it was in `_Test.finished`
+        self.took: _Ended | None = None
+        # Whether its identity is there for others to take
+        self.offered = False
         self.full: Clock = {}
         self.handed: Clock = {}
         # Who started this thread. Empty if nothing that frayed saw did.
@@ -255,7 +283,8 @@ class _Thread:
         self.depths: dict[_Channel, int] = {}
         # (owner id, key) -> what this thread read there
         self.reads: dict[tuple[int, Key], _Reads] = {}
-        # (call, site) -> the one of these that the call read last at that site
+        # (call, site) -> the one of these that the call read last at that site. Without
+        # a call, any read can start a sequence, so each has an entry of its own.
         self.latest: dict[tuple[Hashable, int], _Reads] = {}
         self.cleanup_size = CLEANUP_SIZE
         # The objects that this thread keeps alive for frayed. Of this test: those kept
@@ -453,18 +482,37 @@ class _Location:
         # of its uses took. Else none gets into one that the clocks have ordered.
         self.split = False
         # Each by (thread id, site), with only the latest one there.
-        self.writes: dict[tuple[object, int], tuple[int, Started, Held, Effect]] = {}
-        self.sequences: dict[tuple[object, int], _Sequence] = {}
+        # But for what `_keep_earlier` keeps, where the second part says more than the
+        # site, which is then its first value
+        self.writes: dict[tuple[object, object], tuple[int, Started, Held, Effect]] = {}
+        # But for `_GONE` and what is kept, where the second part says more
+        self.sequences: dict[tuple[object, Hashable], _Sequence] = {}
         # The reads that can start a check-then-act sequence.
-        self.checks: dict[tuple[object, int], tuple[int, Started, Held]] = {}
+        self.checks: dict[tuple[object, object], tuple[int, Started, Held]] = {}
+
+
+class _Gone(events.Weak):
+    """Stands where a key stands, for the items whose keys are gone. No access names
+    it, so only `clear` compares with what is there.
+    """
+
+    __slots__ = ()
+
+    def gone(self) -> bool:
+        return False
+
+
+_GONE: Key = (_Gone(),)
 
 
 class _Owner:
-    __slots__ = ("get", "later", "locations")
+    __slots__ = ("get", "later", "locations", "sweep_at")
 
     def __init__(self, get: Callable[[], object]) -> None:
         self.get = get
         self.locations: dict[Key, _Location] = {}
+        # The number of locations at which they are looked through for dead keys
+        self.sweep_at = SWEEP
         # What takes over the address, once this entry is found to be left over.
         self.later: dict[int, _Owner] = {}
 
@@ -508,7 +556,15 @@ class _Shard:
 class _Test:
     """What belongs to one test. An event looks it up once, and stays with it."""
 
-    __slots__ = ("dropped", "dropped_bytes", "number", "races", "retired", "shards")
+    __slots__ = (
+        "dropped",
+        "dropped_bytes",
+        "finished",
+        "number",
+        "races",
+        "retired",
+        "shards",
+    )
 
     def __init__(self, number: int) -> None:
         # Each test of each core has its own, and a later one is higher. Clocks of
@@ -517,9 +573,13 @@ class _Test:
         self.number = number
         self.shards = [_Shard() for _ in range(SHARDS)]
         # Its own, so that what is found once it has ended is not told to the next one.
-        self.races: deque[Race] = deque()
+        # Each is here once until it is taken, however often it is found: by the two
+        # sites of its sequence, the other one, whether a lock is split, and the owner.
+        self.races: dict[tuple[int, int, int, bool, str], Race] = {}
         # The identities of workers that have ended, for the tasks of others
         self.retired: deque[_Slot] = deque()
+        # Those of threads that have ended, for threads that are started later
+        self.finished: deque[_Ended] = deque()
         # How many objects that wait for this test to end the program has dropped in it,
         # and about how much memory they take. Roughly, as threads add at once.
         self.dropped = 0
@@ -722,7 +782,8 @@ class PythonCore:
             self._ending.set((get_ident(), thread))
             # Every step, also those still to come: finalizers of the thread's local
             # data run after this, and whoever receives it comes after them too.
-            every = {thread.me: sys.maxsize}
+            last = thread.step + AFTER_ITS_END
+            every = {thread.me: last}
             cast(_Channel, channel).add(
                 thread.generation, {**thread.full, **every}, {**thread.handed, **every}
             )
@@ -730,6 +791,11 @@ class PythonCore:
             slots, thread.slots = thread.slots, []
             for slot in slots:
                 test.retired.append(slot)
+            # Once: a run inside a run tells it twice, and two threads that run at once
+            # must not get the same identity.
+            if thread.base is None and not thread.offered:
+                thread.offered = True
+                test.finished.append((thread.me, last, thread.born))
         finally:
             thread.busy = busy
 
@@ -739,7 +805,7 @@ class PythonCore:
         try:
             thread.busy = True
             target = cast(_Channel, channel)
-            target.sender = (thread.me, thread.step, thread.born)
+            target.sender = (thread.me, thread.step, thread.born, thread.id)
             self._send(thread, target, hand_off=True)
         finally:
             thread.busy = busy
@@ -760,7 +826,7 @@ class PythonCore:
                 full, handed = _merge(seen.full, full), _merge(seen.handed, handed)
             # Made here, as a tuple takes memory. The step is the one of now: no thread
             # takes over from what a `put` hands over, so nothing asks for it.
-            sender = (thread.me, thread.step, thread.born)
+            sender = (thread.me, thread.step, thread.born, thread.id)
             return seen, _Clocks(thread.generation, full, handed), known, sender
         finally:
             thread.busy = busy
@@ -788,7 +854,8 @@ class PythonCore:
             target.passed[id(new)] = new
 
     def on_receive(self, channel: events.Channel, start: bool = False) -> None:
-        thread = self._thread(self._test)
+        test = self._test
+        thread = self._thread(test)
         busy = thread.busy
         try:
             thread.busy = True
@@ -802,6 +869,8 @@ class PythonCore:
             # such as in a finalizer that ran first, does not count against it.
             if start:
                 thread.born = source.sender
+                if test.finished:
+                    self._go_on_as_one_that_ended(thread, test.finished)
         finally:
             thread.busy = busy
 
@@ -809,16 +878,27 @@ class PythonCore:
     # identity, clocks and calls, while its worker waits in `base`.
 
     def on_worker_starts(self, serial: bool) -> None:
-        thread = self._thread(self._test)
-        thread.serial = serial
-        thread.start, thread.slots = None, []
-        thread.before = (thread.full, thread.handed)
+        test = self._test
+        thread = self._thread(test)
+        busy = thread.busy
+        try:
+            thread.busy = True
+            thread.serial = serial
+            thread.start, thread.slots = None, []
+            self._give_back(thread, test.finished)
+            thread.before = (thread.full, thread.handed)
+        finally:
+            thread.busy = busy
 
     def on_worker_ready(self) -> None:
         thread = self._thread(self._test)
         before = thread.before
         if before is not None:
             full, handed = before
+            # An entry can stand for all the threads that had an identity in turn. So
+            # if the worker started out knowing an earlier one, and its initializer
+            # hears of a later one, its tasks come after both: they miss a race with the
+            # earlier one.
             thread.start = (
                 _learned(thread.full, full),
                 _learned(thread.handed, handed),
@@ -897,12 +977,9 @@ class PythonCore:
         _join(self._thread(self._test))
 
     def take_races(self) -> list[Race]:
-        found, races = self._test.races, list[Race]()
-        while True:
-            try:
-                races.append(found.popleft())
-            except IndexError:
-                return races
+        found = self._test.races
+        # One at a time, so that one that is found meanwhile waits for the next call.
+        return [race for spot in found.copy() if (race := found.pop(spot, None))]
 
     def begin_test(self) -> None:
         thread = self._thread(self._test)
@@ -914,8 +991,9 @@ class PythonCore:
         # One store: a thread sees the old test or the new one, never parts of both.
         self._test = new = _Test(next(_numbers))
         # Found, not yet taken. What an event of the ended test finds later is not told.
-        while old.races:
-            new.races.append(old.races.popleft())
+        for spot in old.races.copy():
+            if race := old.races.pop(spot, None):
+                new.races[spot] = race
         for shard in old.shards:
             # Empty tables would count towards how much waits.
             if shard.owners:
@@ -1022,6 +1100,90 @@ class PythonCore:
             else:
                 _never_free(other.mine, other.aged, other.dead, other.stale)
 
+    def _go_on_as_one_that_ended(
+        self, thread: _Thread, finished: deque[_Ended]
+    ) -> None:
+        """Let a thread that has just been started take over the identity of one that
+        has ended, and count on from its last step, if it comes after all of that one.
+        Clocks and locations have an entry for each identity, so they grow with the
+        threads that run at once, not with all that a test starts.
+
+        That loses no race: whoever comes after the new thread comes after the old one.
+        So where an entry of the new one stands for a like one of the old one, see
+        `_keep_earlier`, a later access is ordered with the new one only if it was with
+        the old one. Except that a helper is excused though nothing orders it before,
+        see `_would_excuse`.
+        """
+        # Only one that has left nothing behind under its own identity
+        if (
+            thread.base is not None
+            or thread.me is not thread.id
+            or thread.step > 1
+            or thread.last
+            or thread.reads
+        ):
+            return
+        for _ in range(min(TRIES, len(finished))):
+            try:
+                me, last, born = finished.pop()  # the one that ended last
+            except IndexError:
+                return
+            if thread.handed.get(me, 0) >= last and not self._would_excuse(
+                thread.born, born, me, last
+            ):
+                thread.step = thread.since = last + 1
+                thread.me, thread.took = me, (me, last, born)
+                return
+            finished.appendleft((me, last, born))
+
+    def _give_back(self, thread: _Thread, finished: deque[_Ended]) -> None:
+        """Let a thread that has turned out to be a worker of a pool be itself again. It
+        cannot go on under the identity that it took over: its tasks would come after
+        all that the threads before it recorded under that one. If a finalizer has
+        recorded something in it by now, that is what they do, and miss a race.
+        """
+        took = thread.took
+        if took is None or thread.last:  # what it has recorded stays under it
+            return
+        unused = thread.step == thread.since
+        thread.me, thread.step, thread.since, thread.took = thread.id, 1, 0, None
+        # Else it has handed steps of it to others, which a later thread would repeat
+        if unused:
+            finished.append(took)
+
+    def _would_excuse(
+        self, born: Started, ended_born: Started, me: object, last: int
+    ) -> bool:
+        """Whether a thread that started the new one, or its starter, has read
+        something between the start of the ended one and that of the new one that did
+        not come after `last` of `me`. A write of the new one is excused for that read
+        as a helper's, and it can come to stand for a like write of the ended one, which
+        was none.
+        """
+        earlier = _starts_of(ended_born)
+        # Only the threads that started one in the chain, and only as long as each is
+        # still the one that it then was. Looking at all that there are would cost more
+        # for every thread that stays.
+        for identity, (start, ident) in _starts_of(born).items():
+            reference = self._threads.get(ident)
+            other = None if reference is None else reference()
+            if other is None or other.me is not identity:
+                continue
+            after = earlier.get(identity, (0, None))[0]
+            if other.read_at <= after:
+                continue
+            # Not all that it has read, which can be a lot: only what a call has read
+            # last at a site can still start a sequence.
+            for (_, site), reads in other.latest.copy().items():
+                read = reads.by_site.get(site)
+                if (
+                    read is not None
+                    and after < read.step <= start
+                    and (read.full.get(me, 0) < last or read.handed.get(me, 0) < last)
+                ):
+                    return True
+        return False
+
     def _living_threads(self) -> list[_Thread]:
         """The `_Thread`s that there still are, those of threads that ended too."""
         # The child of a fork reads the dict without its lock, as in
@@ -1073,6 +1235,8 @@ class PythonCore:
             return
         reads, mine, aged, dead = thread.reads, thread.mine, thread.aged, thread.dead
         thread.reads, thread.latest = {}, {}
+        thread.read_at = 0
+        thread.took = None
         thread.mine, thread.aged, thread.dead = [], [], []
         thread.full, thread.handed = {}, {}
         thread.cleanup_size = CLEANUP_SIZE
@@ -1155,9 +1319,9 @@ class PythonCore:
             self._clean_up_reads(thread)
             reads = thread.reads[slot] = _Reads(reference)
         thread.order += 1
+        thread.read_at = thread.step
         reads.by_site[site] = _Read(site, thread)
-        if call is not None:
-            thread.latest[call, site] = reads
+        thread.latest[slot if call is None else call, site] = reads
 
     def _send(self, thread: _Thread, target: _Channel, hand_off: bool) -> None:
         full = {**thread.full, thread.me: thread.step}
@@ -1328,16 +1492,16 @@ class PythonCore:
             return
         alive, dead = {}, []
         for slot, reads in thread.reads.copy().items():
-            if _is_gone(reads.owner):
+            # No access can name a dead key again, so no sequence starts at its reads.
+            if _is_gone(reads.owner) or _is_dead(slot[1]):
                 dead.append(slot[1])
             else:
                 alive[slot] = reads
         _keep_back(self._waiting, dead)
         thread.reads = alive
+        kept = set(map(id, alive.values()))
         thread.latest = {
-            at: reads
-            for at, reads in thread.latest.copy().items()
-            if not _is_gone(reads.owner)
+            at: reads for at, reads in thread.latest.copy().items() if id(reads) in kept
         }
         thread.cleanup_size = max(CLEANUP_SIZE, 2 * len(alive))
 
@@ -1408,11 +1572,17 @@ class PythonCore:
             location = entry.locations.get(key)
             if location is None:
                 location = entry.locations.setdefault(key, _Location())
+                # Here, where only a new key pays for the question. It can come first:
+                # an access that an exception cuts short in here does not happen.
+                if len(entry.locations) >= entry.sweep_at:
+                    self._forget_dead_keys(thread, entry)
             here = (thread.me, site)
             born = thread.born
             step = thread.last = thread.step
             # First, so that an exception cannot leave an entry that this doesn't cover.
             location.newest[thread.me] = step
+            if thread.since and thread.base is None:
+                _keep_earlier(location, here, thread, sequence)
             if effect is not None:
                 location.writes[here] = (step, born, thread.held, effect)
             elif site in self._checks:
@@ -1430,6 +1600,19 @@ class PythonCore:
             # what it refers to.
             self._waiting.append(entry)
 
+    def _forget_dead_keys(self, thread: _Thread, entry: _Owner) -> None:
+        """Call as a dict has gained many items. Forgets what is kept for those whose
+        keys are gone, as no access can name them again.
+        """
+        keys = entry.locations.copy()
+        # An odd step, so that where keys that stay and keys that die take turns, not
+        # only those that stay are sampled
+        if any(map(_is_dead, islice(keys, 0, None, len(keys) // PROBE | 1))):
+            for key in keys:
+                if _is_dead(key):
+                    _bury(entry, key, thread.me)
+        entry.sweep_at = max(SWEEP, 8 * len(entry.locations))
+
     def _races_of(
         self,
         entry: _Owner,
@@ -1439,9 +1622,9 @@ class PythonCore:
         sequence: _Sequence | None,
         effect: Effect | None,
     ) -> Iterator[tuple[_Sequence, int, bool]]:
-        # Every thread that has been here has entries of its own. Nearly all of them are
-        # ordered before this access, which takes many threads to find one by one. That
-        # is only asked where there is something to go through, or it costs more.
+        # Every identity that has been here has entries of its own. Nearly all of them
+        # are ordered before this access, which takes many threads to find one by one.
+        # That is only asked where there is something to go through, or it costs more.
         # This sequence, and what others did before it.
         if sequence is not None:
             start = sequence.start
@@ -1469,7 +1652,7 @@ class PythonCore:
                     if kept and not held.keys().isdisjoint(kept):
                         continue
                     if not _was_helper(thread, start, other, step, born):
-                        yield sequence, other_site, split
+                        yield sequence, _first(other_site), split
                 if sequence.kind is not SequenceKind.CHECK_THEN_ACT:
                     continue
                 # Another thread made the same check. It may not have written, because
@@ -1479,7 +1662,10 @@ class PythonCore:
                     born,
                     held,
                 ) in location.checks.copy().items():
-                    if other == thread.me or check != start.site:
+                    if other == thread.me or (
+                        # Or one that says more than the site, see `_keep_earlier`
+                        check != start.site and _first(check) != start.site
+                    ):
                         continue
                     broken, kept = sequence.locks or sequence.find_locks()
                     # The end holds all of these, so any of them lets the write in.
@@ -1513,7 +1699,7 @@ class PythonCore:
                 and _all_before(location.newest, thread.full, thread.me)
             ):
                 continue
-            for (other, end), earlier in location.sequences.copy().items():
+            for (other, _), earlier in location.sequences.copy().items():
                 if other == thread.me:
                     continue
                 broken, kept = earlier.locks or earlier.find_locks()
@@ -1530,7 +1716,7 @@ class PythonCore:
                     earlier.kind is SequenceKind.CHECK_THEN_ACT
                     and earlier.start.site == site
                 ):
-                    other_site, held = end, earlier.end_held
+                    other_site, held = earlier.end, earlier.end_held
                 else:
                     continue
                 # What this thread holds now, not what the writes above are taken to.
@@ -1547,11 +1733,15 @@ class PythonCore:
         found: list[tuple[_Sequence, int, bool]],
         owner: object,
         key: Key,
-        races: deque[Race],
+        races: dict[tuple[int, int, int, bool, str], Race],
     ) -> None:
         name = _owner_name(owner, key)
         for s, other, split in found:
-            races.append(Race(s.kind, s.start.site, s.end, other, split, name, key))
+            # A report names a pair of places once, whichever key and however often.
+            spot = (s.start.site, s.end, other, split, name)
+            if spot not in races:
+                race = Race(s.kind, s.start.site, s.end, other, split, name, key)
+                races.setdefault(spot, race)
 
 
 def _splits(sequence: _Sequence) -> bool:
@@ -1648,18 +1838,116 @@ def _without_repeats(born: Started) -> Started:
     """
     links, seen, link, repeats = [], set(), born, False
     while link:
-        starter, started_at, link = link
+        starter, started_at, link, ident = link
         if starter in seen:
             repeats = True
         else:
             seen.add(starter)
-            links.append((starter, started_at))
+            links.append((starter, started_at, ident))
     if not repeats:
         return born
     shorter: Started = ()
-    for starter, started_at in reversed(links):
-        shorter = (starter, started_at, shorter)
+    for starter, started_at, ident in reversed(links):
+        shorter = (starter, started_at, shorter, ident)
     return shorter
+
+
+def _keep_earlier(
+    location: _Location,
+    here: tuple[object, int],
+    thread: _Thread,
+    sequence: _Sequence | None,
+) -> None:
+    """Call before `thread` records at `here`, where an earlier thread with its identity
+    may have recorded. What that one left moves to a key that says what it is like:
+    held locks and kinds that differ can tell two of them apart. Of two that are alike,
+    the later one answers for both, as whoever comes after it comes after the earlier.
+    It moves even if what `thread` records is alike, which `thread` can replace in turn.
+    """
+    me, site = here
+    since = thread.since
+    write = location.writes.get(here)
+    if write is not None and write[0] < since:
+        location.writes[me, (site, frozenset(write[2]), write[3])] = write
+    check = location.checks.get(here)
+    if check is not None and check[0] < since:
+        location.checks[me, (site, frozenset(check[2]))] = check
+    if sequence is not None:  # else none is replaced
+        earlier = location.sequences.get(here)
+        if earlier is not None and earlier.step < since:
+            location.sequences[me, _kind(earlier)] = earlier
+
+
+def _first(site: object) -> int:
+    """The site in the second part of a key in `writes` or `checks`, which is it alone
+    but for what `_keep_earlier` keeps.
+    """
+    return cast(int, site[0] if type(site) is tuple else site)
+
+
+def _kind(sequence: _Sequence) -> tuple[Hashable, ...]:
+    """What, with its thread and its step, tells whether an access races with it."""
+    broken, kept = sequence.locks or sequence.find_locks()
+    return (sequence.end, sequence.start.site, sequence.same, broken, kept)
+
+
+def _starts_of(born: Started) -> dict[object, tuple[int, object]]:
+    """For each identity in a chain of starts, its step and its `_Thread.id` at its
+    latest start in it.
+    """
+    starts: dict[object, tuple[int, object]] = {}
+    while born:
+        starter, step, born, ident = born
+        starts.setdefault(starter, (step, ident))
+    return starts
+
+
+def _is_dead(key: Key) -> bool:
+    """Whether an object that `key` refers to is gone. No access can name it then.
+
+    One that also holds an object doesn't count. It would have to wait for the end of
+    the test, and so many can that no more objects are kept, see `MAX_WAITING`.
+    """
+    return _names_what_is_gone(key) and not _holds_objects(key)
+
+
+def _names_what_is_gone(key: Key) -> bool:
+    parts: tuple[Any, ...] = key if type(key) is tuple else (key,)
+    for part in parts:  # nearly always one
+        kind = type(part)
+        if id(kind) not in _VALUES:
+            if kind is tuple:
+                if _names_what_is_gone(part):
+                    return True
+            elif issubclass(kind, events.Weak) and part.gone():
+                return True
+    return False
+
+
+def _bury(entry: _Owner, key: Key, me: object) -> None:
+    """Forget what is kept for `key`, which is dead. Only `clear`, which meets all
+    items, still compares with the sequences there, so those stay: the latest of each
+    kind that it could tell apart. One for each thread, `me`, that does this: of two
+    that do it at once, one could replace the later sequence of the other.
+    """
+    location = entry.locations.get(key)
+    if location is None:
+        return
+    if location.sequences:
+        gone = entry.locations.get(_GONE)
+        if gone is None:
+            gone = entry.locations.setdefault(_GONE, _Location())
+        gone.split = True  # so that the clocks are asked about each
+        for (other, _), sequence in location.sequences.copy().items():
+            spot = (other, (me, _kind(sequence)))
+            latest = gone.sequences.get(spot)
+            if latest is None or latest.step < sequence.step:
+                # First, so that an exception cannot leave an entry that this doesn't
+                # cover.
+                gone.newest[other] = max(gone.newest.get(other, 0), sequence.step)
+                gone.sequences[spot] = sequence
+    # Last, so that an exception cannot lose a sequence.
+    entry.locations.pop(key, None)
 
 
 def _call(sender: FrameType) -> int | None:
@@ -1689,7 +1977,7 @@ def _was_helper(
     if thread.handed.get(other, 0) < step:
         return False
     while born:
-        starter, started_at, born = born
+        starter, started_at, born, _ = born
         if starter is thread.me:
             return started_at >= read.step
     return False
@@ -1699,7 +1987,7 @@ def _is_gone(reference: Callable[[], object]) -> bool:
     """Whether what a `weakref.ref` or a `_Strong` stands for is no longer there."""
     if type(reference) is _Strong:
         return reference.gone
-    return reference() is None
+    return events.is_dead(cast("weakref.ref[object]", reference))
 
 
 def _let_go_of_what_is_in_use(*containers: list[_Strong] | deque[_Strong]) -> None:

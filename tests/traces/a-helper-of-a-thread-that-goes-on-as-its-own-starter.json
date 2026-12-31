@@ -1,0 +1,31 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["main", "send", "a"],
+    ["a", "start", "a"],
+    ["a", "send", "c"],
+    ["c", "start", "c"],
+    ["a", "exit", "a ended"],
+    ["c", "receive", "a ended"],
+    ["c", "send", "b"],
+    ["b", "start", "b"],
+    ["b", "send", "t"],
+    ["t", "start", "t"],
+    ["b", "read", "c.k", 1],
+    ["t", "write", "c.k", 3],
+    ["t", "exit", "t ended"],
+    ["b", "receive", "t ended"],
+    ["b", "send", "u"],
+    ["u", "start", "u"],
+    ["u", "write", "c.k", 3],
+    ["u", "exit", "u ended"],
+    ["b", "receive", "u ended"],
+    ["b", "send", "v"],
+    ["v", "start", "v"],
+    ["v", "write", "c.k", 3],
+    ["v", "exit", "v ended"],
+    ["b", "receive", "v ended"],
+    ["b", "write", "c.k", 2]
+  ],
+  "races": [[1, 2, 3, 25]]
+}

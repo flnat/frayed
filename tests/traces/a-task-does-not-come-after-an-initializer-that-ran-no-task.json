@@ -1,0 +1,23 @@
+{
+  "sequences": {"2": [1]},
+  "steps": [
+    ["main", "send", "s"],
+    ["main", "send", "v"],
+    ["v", "start", "v"],
+    ["v", "worker"],
+    ["v", "read", "c.k", 1],
+    ["v", "write", "c.k", 2],
+    ["v", "ready"],
+    ["v", "exit", "v ended"],
+    ["main", "receive", "v ended"],
+    ["main", "send", "w"],
+    ["w", "start", "w"],
+    ["w", "worker"],
+    ["w", "ready"],
+    ["s", "start", "s"],
+    ["s", "send", "job"],
+    ["w", "begin", "job", 1],
+    ["w", "write", "c.k", 3]
+  ],
+  "races": [[1, 2, 3, 17]]
+}

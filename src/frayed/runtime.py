@@ -35,6 +35,7 @@ from frayed.core.events import (
     Key,
     Prepared,
     Weak,
+    is_dead,
 )
 
 _core: Core | None = None
@@ -508,6 +509,18 @@ class _Identity:
 
 class _WeakIdentity(_Identity, Weak):
     __slots__ = ()
+
+    def __init__(self, key: object, get: Callable[[], object]) -> None:
+        # Hashed and first compared by its reference, not by the address of the object,
+        # which a new one can have once that is gone: a lookup would walk through the
+        # keys of all that had it. `weakref.ref` gives out the same reference for an
+        # object while it is held, as a stored key does.
+        self._address = id(get)
+        self._type = _class_name(type(key))
+        self._get = get
+
+    def gone(self) -> bool:
+        return is_dead(cast("weakref.ref[object]", self._get))
 
 
 def _by_value(key: object) -> Key:

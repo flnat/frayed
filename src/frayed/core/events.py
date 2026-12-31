@@ -1,5 +1,7 @@
 """The interface between the core and everything that sends it events."""
 
+import weakref
+from _weakref import _remove_dead_weakref  # type: ignore[attr-defined]
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -17,6 +19,18 @@ type Key = Hashable
 ALL_ITEMS: Key = ()
 
 
+def is_dead(reference: weakref.ref[object]) -> bool:
+    """Whether the object of `reference` is gone.
+
+    Without calling it: that refers to the object for a moment. If another thread drops
+    the last other reference just then, its finalizer runs in this thread, in the middle
+    of an event, under whatever lock the program holds here.
+    """
+    table = {0: reference}
+    _remove_dead_weakref(table, 0)
+    return not table
+
+
 class Weak:
     """Marks a part of a key that refers to an object without keeping it alive.
 
@@ -25,6 +39,10 @@ class Weak:
     """
 
     __slots__ = ()
+
+    def gone(self) -> bool:
+        """Whether that object no longer exists. No access names this part then."""
+        raise NotImplementedError
 
 
 class SequenceKind(Enum):
@@ -203,7 +221,10 @@ class Core(Protocol):
         """
 
     def take_races(self) -> list[Race]:
-        """Return the races found since the last call."""
+        """Return the races found since the last call, in the order found. Each once, by
+        its three sites, `split_lock` and `owner`, with the key that it was first found
+        with, so that a race that repeats takes no more memory.
+        """
 
     def reached_a_limit(self) -> bool:
         """Whether some accesses were not recorded, to keep what is held bounded."""
