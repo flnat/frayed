@@ -2219,7 +2219,7 @@ def test_own_fault_beside_an_event_does_not_change_results(
 def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
     result = pytester.runpython_c(
         dedent("""
-        import _queue, queue, threading
+        import _queue, _thread, queue, threading
         from concurrent import futures
         from concurrent.futures import _base, process, thread
         from frayed import sync
@@ -2228,7 +2228,7 @@ def test_patches_are_taken_out_again(pytester: pytest.Pytester) -> None:
             _queue, queue, queue.Queue, threading, threading.Thread, threading.Event,
             threading.Condition, threading.Semaphore, threading.BoundedSemaphore,
             threading.Barrier, futures, _base, _base.Future, thread._WorkItem,
-            process._WorkItem, process.ProcessPoolExecutor,
+            process._WorkItem, process.ProcessPoolExecutor, _thread, thread,
         ]
         before = [dict(vars(target)) for target in targets]
         patches = sync.install()

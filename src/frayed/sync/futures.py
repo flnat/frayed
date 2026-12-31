@@ -18,7 +18,7 @@ from functools import partial, wraps
 from typing import Any
 
 from frayed import runtime
-from frayed.sync import Patches, receive, send, set_clock
+from frayed.sync import Patches, channel_of, receive, send, set_clock, tasks
 from frayed.sync.handoffs import CONDITION, PROCESS_TASK
 
 # On the condition of a future, next to the condition's own clock
@@ -217,12 +217,18 @@ def _install_submission(patches: Patches) -> None:
 
     @wraps(run)
     def tracked_run(self: Any, *args: Any, **kwargs: Any) -> None:
-        receive(self.future._condition, SUBMITTED)
-        if live[0]:
-            runtime.given_back()  # done with the task before
+        running = live[0] and runtime.active()
+        told = False
+        if running:
+            # Done with the task before. Finalizers that run here are the worker's,
+            # not the next task's.
+            runtime.given_back()
+            told = tasks.begin(channel_of(self.future._condition, SUBMITTED), self)
         try:
             run(self, *args, **kwargs)
         finally:
+            if running:
+                tasks.end(told)
             # The task's exception can reach this frame, and `run` breaks the same
             # reference cycle.
             self = None

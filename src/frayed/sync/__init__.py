@@ -264,8 +264,12 @@ class Patches:
         self.live = [True]
         # What was replaced in a module of the standard library, by the original's `id`
         self.in_modules: dict[int, tuple[object, object]] = {}
-        # The modules that were imported before, with locks or queues that are not seen
+        # The modules that were imported before, with locks or queues that are not seen,
+        # and those with thread-local data or thread identity that is not
         self.unseen: list[str] = []
+        self.unseen_data: list[str] = []
+        # Whether a pool has started a worker: only its tasks are judged by those
+        self.used_a_pool = False
 
     def set(self, owner: Any, name: str, value: object) -> None:
         original = getattr(owner, name)
@@ -310,13 +314,13 @@ def _put_back(
 
 def install() -> Patches:
     from frayed import collector
-    from frayed.sync import earlier, futures, handoffs, locks, queues, threads
+    from frayed.sync import earlier, futures, handoffs, locks, queues, tasks, threads
 
     patches = Patches()
     try:
         # The collector first, so that it is put back last. `earlier` last: it needs
         # to know what the others have replaced.
-        modules = (collector, locks, threads, queues, handoffs, futures, earlier)
+        modules = (collector, locks, threads, queues, handoffs, futures, tasks, earlier)
         for module in modules:
             module.install(patches)
     except BaseException:

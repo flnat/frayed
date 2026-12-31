@@ -295,6 +295,175 @@ def test_a_run_without_reports_names_no_module_for_them(
     result.stdout.no_fnmatch_line(f"{WRONG}*")
 
 
+# Data of one thread, found by each of the four through a name of the module
+PER_THREAD = """
+from threading import current_thread, get_ident, get_native_id, local
+from types import SimpleNamespace
+
+def by_local():
+    kept = local()
+
+    def mine():
+        if not hasattr(kept, "box"):
+            kept.box = SimpleNamespace(n=0)
+        return kept.box
+
+    return mine
+
+def by_ident():
+    boxes = {}
+    return lambda: boxes.setdefault(get_ident(), SimpleNamespace(n=0))
+
+def by_native_id():
+    boxes = {}
+    return lambda: boxes.setdefault(get_native_id(), SimpleNamespace(n=0))
+
+def by_current_thread():
+    boxes = {}
+    return lambda: boxes.setdefault(current_thread(), SimpleNamespace(n=0))
+"""
+
+
+@pytest.mark.parametrize("by", ["local", "ident", "native_id", "current_thread"])
+def test_thread_data_of_a_module_imported_early_is_seen(run: Run, by: str) -> None:
+    test = f"""
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    def test_correct():
+        mine, gate = app.by_{by}(), threading.Event()
+
+        def add():
+            mine().n += 1
+
+        # Both tasks on the one worker that the gate leaves free
+        with ThreadPoolExecutor(2) as pool:
+            pool.submit(gate.wait, 30)
+            first, second = pool.submit(add), pool.submit(add)
+            first.result(), second.result()
+            gate.set()
+
+    def test_racy():
+        mine, shared = app.by_{by}(), SimpleNamespace(n=0)
+
+        def add():
+            mine().n += 1
+            shared.n += 1
+
+        with ThreadPoolExecutor(1) as pool:
+            task = pool.submit(add)
+            shared.n += 1
+            task.result()
+    """
+    result = run(PER_THREAD, test, "-p", "app")
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "frayed: read-modify-write race on SimpleNamespace.n",
+            "FAILED test_app.py::test_racy - *",
+        ]
+    )
+
+
+def test_the_thread_local_class_in_python_is_seen_if_imported_early(run: Run) -> None:
+    test = """
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    def test_correct():
+        kept, gate = app.local(), threading.Event()
+
+        def add():
+            if not hasattr(kept, "box"):
+                kept.box = SimpleNamespace(n=0)
+            kept.box.n += 1
+
+        with ThreadPoolExecutor(2) as pool:
+            pool.submit(gate.wait, 30)
+            first, second = pool.submit(add), pool.submit(add)
+            first.result(), second.result()
+            gate.set()
+    """
+    app = "from _threading_local import local"
+    run(app, test, "-p", "app").assert_outcomes(passed=1)
+
+
+# Modules that keep something for each thread that frayed can't see, then two that don't
+DATA_UNSEEN = {
+    "plain_local": "import threading\nDATA = threading.local()",
+    "class_data": "import threading\nclass Box:\n    data = threading.local()",
+    "local_default": (
+        "from threading import local\ndef make(kind=local):\n    return kind()"
+    ),
+    "ident_default": (
+        "from threading import get_ident\ndef key(how=get_ident):\n    return how()"
+    ),
+    "native_attribute": (
+        "import threading\nclass Box:\n    key = threading.get_native_id"
+    ),
+    "asking_closure": (
+        "from threading import current_thread\n"
+        "def maker(how):\n    return lambda: how()\n"
+        "who = maker(current_thread)"
+    ),
+    "derived_local": "from threading import local\nclass Mine(local):\n    pass",
+}
+DATA_SEEN = {
+    "data_by_name": "from threading import current_thread, get_ident, local",
+    # The hooks go on a class that was derived from the thread-local class before.
+    "subclass_only": (
+        "import threading\nclass Mine(threading.local):\n    pass\nMINE = Mine()"
+    ),
+}
+DATA_DOUBT = "Reports about tasks of pools that use these may be wrong, as frayed can't"
+
+
+@pytest.mark.parametrize("workers", [0, 1])
+@pytest.mark.parametrize("pool", [False, True], ids=["threads", "pool"])
+def test_modules_with_thread_data_that_frayed_cannot_see_are_named(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    pool: bool,
+    workers: int,
+) -> None:
+    make_library(pytester, monkeypatch, DATA_UNSEEN | DATA_SEEN)
+    # This run can be in a worker itself.
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    pytester.makepyfile(
+        plug=f"import {', '.join(DATA_UNSEEN | DATA_SEEN)}",
+        test_app=f"""
+            import threading, time
+            from concurrent.futures import ThreadPoolExecutor
+            from types import SimpleNamespace
+
+            def test_racy():
+                state = SimpleNamespace(n=0)
+
+                def add():
+                    state.n += 1
+
+                threads = [threading.Thread(target=add) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                if {pool}:
+                    with ThreadPoolExecutor(1) as made:
+                        made.submit(int).result()
+        """,
+    )
+    spread = ["-n", str(workers)] if workers else ["-p", "no:xdist"]
+    result = pytester.runpytest_subprocess("--frayed", "-p", "plug", *spread)
+    result.assert_outcomes(failed=1)
+    text = result.stdout.str()
+    if not pool:
+        assert DATA_DOUBT not in text
+        return
+    pattern = f"^{DATA_DOUBT} see all that they keep for each thread: (.*?)\\. See "
+    [named] = re.findall(pattern, text, re.M)
+    assert set(named.split(", ")) == set(DATA_UNSEEN)
+
+
 def test_modules_that_are_named_as_too_early_are_said_to_be_in_doubt(run: Run) -> None:
     test = """
     from types import SimpleNamespace
@@ -346,6 +515,7 @@ from _thread import RLock
 from concurrent.futures import as_completed
 from queue import SimpleQueue
 from threading import Lock, Lock as Mutex
+from threading import current_thread, get_ident, get_native_id, local
 
 rebound, deleted = Lock, Lock
 """
@@ -360,6 +530,8 @@ def test_every_name_is_put_back(pytester: pytest.Pytester) -> None:
 
             def test_the_names_are_frayeds():
                 assert app.Mutex is threading.Lock and app.Lock is threading.Lock
+                for name in ["current_thread", "get_ident", "get_native_id", "local"]:
+                    assert getattr(app, name) is getattr(threading, name), name
                 app.rebound = "the program's"
                 del app.deleted
 
