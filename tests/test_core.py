@@ -45,10 +45,12 @@ import threading
 import time
 import typing
 import warnings
+import weakref
 from _thread import _count
 from collections import UserDict, deque
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from types import CodeType, FrameType
@@ -822,7 +824,8 @@ def test_a_race_that_is_not_yet_taken_outlives_its_test() -> None:
         in_thread(partial(increment, core, thing))
         core.on_write(thing, "n", 2)
         core.end_test()
-    assert len(core.take_races()) == 2  # either can come between the other's two
+    # Either can come between the other's two, and both say the same, so it is one.
+    assert len(core.take_races()) == 1
     assert core.take_races() == []
 
 
@@ -2191,3 +2194,431 @@ def test_after_a_fork_no_container_of_the_core_is_locked() -> None:
     del thing
     assert freed  # it was in use, so the core has let go of it
     core.close()  # which, in a child, looks for the threads again
+
+
+def test_a_race_that_is_found_again_takes_no_more_memory() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    cache = dict[str, int]()
+
+    with another_thread():
+        for number in range(100):
+            key = (f"k{number}",)
+            core.on_read(cache, key, 1)
+            in_thread(partial(core.on_write, cache, key, 2))
+            core.on_write(cache, key, 2)
+
+    assert len(core._test.races) == 1
+    # The report names a pair of places once, and by what it found first.
+    assert [race.key for race in core.take_races()] == [("k0",)]
+
+
+def check_and_remove(core: Core, cache: object, key: Key) -> None:
+    core.on_read(cache, key, 1)
+    core.on_write(cache, key, 2)
+    core.on_write(cache, key, 3, Effect.REMOVE)
+
+
+def test_keys_that_are_gone_are_forgotten() -> None:
+    def held(number: int) -> list[int]:
+        core = PythonCore()
+        core.register({2: {1: SequenceKind.CHECK_THEN_ACT}})
+        cache = dict[object, int]()
+        with another_thread():
+            for _ in range(number):
+                check_and_remove(core, cache, (runtime._by_value(Thing()),))
+        entry = core._test.shard(id(cache)).owners[id(cache)]
+        thread = core._thread(core._test)
+        return [
+            len(entry.locations),
+            sum(len(location.sequences) for location in entry.locations.values()),
+            len(thread.reads),
+        ]
+
+    # Dead keys wait until a dict has many of them, 64 at first
+    assert max(held(4_000)) <= 128
+
+
+def test_keys_that_die_all_at_once_are_forgotten_as_others_come() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.CHECK_THEN_ACT}})
+    cache = dict[object, int]()
+    things = [Thing() for _ in range(1_000)]
+
+    with another_thread():
+        for thing in things:
+            check_and_remove(core, cache, (runtime._by_value(thing),))
+        del things, thing
+        others = [Thing() for _ in range(5_000)]
+        for other in others:
+            check_and_remove(core, cache, (runtime._by_value(other),))
+
+    entry = core._test.shard(id(cache)).owners[id(cache)]
+    assert len(entry.locations) <= len(others) + 1  # and one for all that are gone
+    assert len(core._thread(core._test).reads) <= len(others)
+
+
+def test_the_key_of_a_new_object_never_hashes_as_that_of_a_dead_one() -> None:
+    thing = Thing()
+    stored = runtime._by_value(thing)
+    # CPython gives out the same weak reference for an object while one is held.
+    again = runtime._by_value(thing)
+    assert again == stored and hash(again) == hash(stored)
+    del thing
+    assert hash(stored) not in {hash(runtime._by_value(Thing())) for _ in range(100)}
+
+
+def test_looking_for_dead_keys_refers_to_none_of_them() -> None:
+    # A reference for a moment could be the last one, and a finalizer would run here.
+    core, cache = PythonCore(), dict[object, int]()
+    things = [Thing() for _ in range(100)]
+    called = list[object]()
+
+    def calls(code: CodeType, offset: int, what: object, first: object) -> None:
+        if type(what) is weakref.ref and code is not test.__code__:
+            called.append(what)
+
+    def test() -> None:
+        for thing in things:
+            core.on_write(cache, (runtime._by_value(thing),), 1)
+            core.on_read(cache, (runtime._by_value(thing),), 1)
+
+    tool = sys.monitoring.DEBUGGER_ID
+    with another_thread():
+        sys.monitoring.use_tool_id(tool, "calls")
+        try:
+            sys.monitoring.register_callback(tool, sys.monitoring.events.CALL, calls)
+            for code in (
+                runtime._WeakIdentity.gone.__code__,
+                python._is_gone.__code__,
+            ):
+                sys.monitoring.set_local_events(tool, code, sys.monitoring.events.CALL)
+            test()
+        finally:
+            sys.monitoring.free_tool_id(tool)
+
+    entry = core._test.shard(id(cache)).owners[id(cache)]
+    assert entry.sweep_at > python.SWEEP  # they were looked through
+    assert not called
+
+
+def test_keys_with_a_part_that_is_held_do_not_use_up_what_can_be_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(python, "MAX_WAITING", 50)
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.CHECK_THEN_ACT}})
+    cache = dict[object, int]()
+
+    with another_thread():
+        for number in range(500):
+            # A `Decimal` can't be weakly referenced, so frayed holds it.
+            key = runtime._by_value((Thing(), Decimal(number)))
+            check_and_remove(core, cache, (key,))
+        assert core._reference(core._test, {}) is not None  # there is room for more
+    assert not core.reached_a_limit()
+
+
+def test_two_that_forget_dead_keys_at_once_keep_the_later_sequence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    cache, told, threads = dict[object, int](), core.new_channel(), Threads()
+    monkeypatch.setattr(python, "SWEEP", 3)
+    things, new = [Thing(), Thing()], [Thing(), Thing()]
+
+    def add(thing: Thing) -> None:
+        core.on_write(cache, (runtime._by_value(thing),), 4)
+
+    def and_another_thread(*steps: int) -> int:
+        """Stands in for `max`: another thread looks through the dict just then."""
+        monkeypatch.undo()
+        in_thread(partial(add, new[1]))
+        return max(*steps)
+
+    try:
+        for thing in things:
+            key = (runtime._by_value(thing),)
+            threads.run("s", partial(increment_item, core, cache, key))
+            if thing is things[0]:
+                threads.run("s", partial(core.on_send, told))
+                threads.run("x", partial(core.on_receive, told))
+        del thing, key
+        things.clear()
+        monkeypatch.setattr(python, "max", and_another_thread, raising=False)
+        threads.run("a", partial(add, new[0]))
+        # It comes after the first of the two sequences, and races with the second.
+        threads.run("x", partial(core.on_write, cache, ALL_ITEMS, 3, Effect.REMOVE))
+    finally:
+        threads.stop()
+
+    assert [(race.start, race.end, race.other) for race in core.take_races()] == [
+        (1, 2, 3)
+    ]
+
+
+def test_clear_still_meets_the_sequences_of_keys_that_are_gone() -> None:
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    cache, things = dict[object, int](), [Thing() for _ in range(200)]
+
+    with another_thread():
+        for thing in things:
+            key = (runtime._by_value(thing),)
+            increment_item(core, cache, key)
+        del things, thing, key
+        # Enough new keys that all of those above are looked at
+        others = [Thing() for _ in range(600)]
+        for other in others:
+            core.on_write(cache, (runtime._by_value(other),), 4)
+        entry = core._test.shard(id(cache)).owners[id(cache)]
+        assert len(entry.locations) == len(others) + 1  # and one for all that are gone
+        in_thread(partial(core.on_write, cache, ALL_ITEMS, 3, Effect.REMOVE))
+
+    assert [(race.start, race.end, race.other) for race in core.take_races()] == [
+        (1, 2, 3)
+    ]
+
+
+@pytest.mark.parametrize("known", ["a", "b", "ab"])
+def test_clear_meets_what_each_thread_left_for_keys_that_are_gone(
+    monkeypatch: pytest.MonkeyPatch, known: str
+) -> None:
+    monkeypatch.setattr(python, "SWEEP", 3)
+    core, threads = PythonCore(), Threads()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    cache, told = dict[object, int](), core.new_channel()
+    try:
+        for name in ("a", "b"):
+            key = (runtime._by_value(Thing()),)
+            threads.run(name, partial(increment_item, core, cache, key))
+        for name in known:
+            threads.run(name, partial(core.on_send, told))
+        forget_dead_keys(core, cache, threads)
+        threads.run("c", partial(core.on_receive, told))
+        clear = partial(core.on_write, cache, ALL_ITEMS, 3, Effect.REMOVE)
+        threads.run("c", clear)
+    finally:
+        threads.stop()
+
+    races = [(race.start, race.end, race.other) for race in core.take_races()]
+    assert races == ([] if known == "ab" else [(1, 2, 3)])
+
+
+def test_clear_meets_a_split_lock_for_keys_that_are_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(python, "SWEEP", 3)
+    core, threads = PythonCore(), Threads()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    cache, lock = dict[object, int](), core.new_channel()
+
+    def under_lock(*access: Any) -> None:
+        core.on_acquire(lock)
+        access[0](cache, *access[1:])
+        core.on_release(lock)
+
+    try:
+        for name in ("a", "b"):
+            key = (runtime._by_value(Thing()),)
+            threads.run(name, partial(under_lock, core.on_read, key, 1))
+            threads.run(name, partial(under_lock, core.on_write, key, 2))
+        del key
+        forget_dead_keys(core, cache, threads)
+        clear = (core.on_write, ALL_ITEMS, 3, Effect.REMOVE)
+        threads.run("c", partial(under_lock, *clear))
+    finally:
+        threads.stop()
+
+    assert [(race.start, race.end, race.other) for race in core.take_races()] == [
+        (1, 2, 3)
+    ]
+
+
+def forget_dead_keys(core: PythonCore, cache: object, threads: Threads) -> None:
+    """Add keys until those that are gone have no entry of their own any more."""
+    kept = [Thing() for _ in range(6)]
+    for thing in kept:
+        key = (runtime._by_value(thing),)
+        threads.run("adds", partial(core.on_write, cache, key, 4))
+    entry = core._test.shard(id(cache)).owners[id(cache)]
+    assert len(entry.locations) == len(kept) + 1  # and one for all that are gone
+
+
+def test_places_are_told_for_each_class_and_for_a_split_lock() -> None:
+    core, threads = PythonCore(), Threads()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    lock, thing, split = core.new_channel(), Thing(), Thing()
+    other = type("Other", (Thing,), {})()
+
+    def under_lock(access: Callable[..., None], *details: Any) -> None:
+        core.on_acquire(lock)
+        access(split, "n", *details)
+        core.on_release(lock)
+
+    try:
+        threads.run("a", partial(under_lock, core.on_read, 1))
+        threads.run("a", partial(under_lock, core.on_write, 2))
+        threads.run("b", partial(under_lock, core.on_write, 3))
+        for owner in (thing, other):
+            threads.run("a", partial(increment, core, owner))
+            threads.run("c", partial(core.on_write, owner, "n", 3))
+    finally:
+        threads.stop()
+
+    races = core.take_races()  # all have the same three places
+    assert sorted((race.owner, race.split_lock) for race in races) == [
+        ("Other", False),
+        ("Thing", False),
+        ("Thing", True),
+    ]
+
+
+def test_a_thread_starts_others_after_its_own_starter_is_gone() -> None:
+    core, threads = PythonCore(), Threads()
+    started = core.new_channel()
+    in_thread(partial(core.on_send, started))  # nothing is left of this thread
+    clocks: list[int] = []
+    try:
+        threads.run("t", partial(core.on_receive, started, start=True))
+        for name in ("a", "b", "c"):
+            started, ended = core.new_channel(), core.new_channel()
+            threads.run("t", partial(core.on_send, started))
+            threads.run(name, partial(core.on_receive, started, start=True))
+            threads.run(name, partial(core.on_exit, ended))
+            threads.run("t", partial(core.on_receive, ended))
+        threads.run("t", lambda: clocks.append(len(core._thread(core._test).full)))
+    finally:
+        threads.stop()
+
+    assert clocks == [3]  # its starter, itself, and one for all that it has started
+
+
+def increment_item(core: Core, owner: object, key: Key) -> None:
+    core.on_read(owner, key, 1)
+    core.on_write(owner, key, 2)
+
+
+def held_after_threads(number: int, looks: bool = False) -> list[int]:
+    """Start and join `number` threads, one after the other, that each add to a counter
+    under a lock, and say what the core then holds. With `looks`, this thread reads a
+    place that it has not read before while each of them runs.
+    """
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    lock, thing, jobs = core.new_channel(), Thing(), dict[int, int]()
+
+    def work(started: Any, ended: Any) -> None:
+        core.on_receive(started, start=True)
+        core.on_acquire(lock)
+        increment(core, thing)
+        core.on_release(lock)
+        core.on_exit(ended)
+
+    for i in range(number):
+        started, ended = core.new_channel(), core.new_channel()
+        core.on_send(started)
+        in_thread(partial(work, started, ended))
+        if looks:
+            core.on_read(jobs, (i,), 1, call=1)
+        core.on_receive(ended)
+    assert not core.take_races()
+    thread = core._thread(core._test)
+    [location] = core._test.shard(id(thing)).owners[id(thing)].locations.values()
+    newest = lock.newest()
+    return [
+        len(thread.full),
+        len(thread.handed),
+        len(newest.full),
+        len(newest.handed),
+        len(location.newest),
+        len(location.writes),
+        len(location.sequences),
+        len(getattr(core._test, "finished", ())),
+    ]
+
+
+@pytest.mark.parametrize("looks", [False, True])
+def test_threads_that_come_one_after_another_hold_nothing_more(looks: bool) -> None:
+    assert held_after_threads(200, looks) == held_after_threads(400, looks)
+
+
+def test_a_thread_start_does_not_go_through_all_that_its_starter_has_read() -> None:
+    def instructions(reads: int) -> int:
+        core, table, run = PythonCore(), dict[int, int](), 0
+        for i in range(reads):
+            core.on_read(table, (i,), 1, call=1)
+        started, ended = core.new_channel(), core.new_channel()
+        core.on_send(started)
+
+        def live() -> None:
+            core.on_receive(started, start=True)
+            core.on_exit(ended)
+
+        in_thread(live)
+        core.on_receive(ended)
+        core.on_read(table, (0,), 1, call=1)
+        begins = core.new_channel()
+        core.on_send(begins)
+
+        def count(frame: FrameType, event: str, arg: object) -> Any:
+            nonlocal run
+            frame.f_trace_opcodes = True
+            run += event == "opcode"
+            return count
+
+        def begin() -> None:
+            sys.settrace(count)
+            core.on_receive(begins, start=True)
+            sys.settrace(None)
+
+        in_thread(begin)
+        return run
+
+    assert instructions(10) == instructions(1_000)
+
+
+def test_an_end_that_is_told_twice_frees_one_identity() -> None:
+    # As in a run inside a run, where `Thread._bootstrap_inner` is wrapped twice
+    core = PythonCore()
+    core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+    thing, threads = Thing(), Threads()
+
+    def begin(name: str) -> None:
+        started = core.new_channel()
+        core.on_send(started)
+        threads.run(name, partial(core.on_receive, started, start=True))
+
+    try:
+        begin("first")
+        ended = core.new_channel()
+        for _ in range(2):
+            threads.run("first", partial(core.on_exit, ended))
+        core.on_receive(ended)
+        begin("a")
+        begin("b")
+        threads.run("a", partial(increment, core, thing))
+        threads.run("b", partial(core.on_write, thing, "n", 3))
+    finally:
+        threads.stop()
+
+    assert [(race.start, race.end, race.other) for race in core.take_races()] == [
+        (1, 2, 3)
+    ]
+
+
+def test_reading_while_there_is_only_one_thread_keeps_few_dicts_alive() -> None:
+    # In a process of its own, because pytest-xdist has threads.
+    code = """if True:
+        from frayed.core.events import SequenceKind
+        from frayed.core.python import CLEANUP_SIZE, PythonCore
+        core = PythonCore()
+        core.register({2: {1: SequenceKind.READ_MODIFY_WRITE}})
+        for _ in range(1_000):
+            page = {"views": 0, "body": bytes(1_000)}
+            core.on_read(page, ("views",), 1)
+            core.on_write(page, ("views",), 2)
+        assert sum(len(shard.strong) for shard in core._shards) <= 2 * CLEANUP_SIZE
+    """
+    subprocess.run([sys.executable, "-c", code], check=True)
