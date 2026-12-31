@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.0-alpha.3](https://github.com/flnat/frayed/compare/v0.1.0-alpha.2...v0.1.0-alpha.3) (2026-12-31)
+
+
+### Features
+
+* compare the tasks of a thread pool with each other ([#20](https://github.com/flnat/frayed/issues/20)) ([a9570db](https://github.com/flnat/frayed/commit/a9570db0317cebc4461e680905d14d0954f465bb8642b94b70db57f2a87fda3f))
+
+
+### Bug Fixes
+
+* **core:** make tests with many threads finish in reasonable time ([2611699](https://github.com/flnat/frayed/commit/2611699b8834dcc651f9eb2f3e5680b4fd95c29020abecabbf38a87f42338dec))
+* **core:** stop memory from growing with every thread and key of a test ([6b62de3](https://github.com/flnat/frayed/commit/6b62de3ff9914af5c8fbdcbd160b40547b9a1acad92b337e2600af6f23c39e0e))
+* **sync:** see the locks of modules that were imported before frayed ([#17](https://github.com/flnat/frayed/issues/17)) ([2339797](https://github.com/flnat/frayed/commit/2339797d07e49e948517bab93e42d0baea92a75df9799bf6029972e60f4a90d3))
+
 ## [0.1.0-alpha.2](https://github.com/flnat/frayed/compare/v0.1.0-alpha.1...v0.1.0-alpha.2) (2026-12-30)
 
 
