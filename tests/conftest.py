@@ -1,4 +1,9 @@
+import os
+import shutil
+import subprocess
+import sys
 from collections.abc import Callable
+from pathlib import Path
 from textwrap import dedent
 from typing import Any
 
@@ -9,6 +14,42 @@ from frayed import runtime
 pytest_plugins = ["pytester"]
 
 type Run = Callable[..., pytest.RunResult]
+
+# A fault in frayed can make a program hang, or take memory without end. On a laptop, no
+# test needs more than 15 s and 500 MB.
+MOST_SECONDS = 120
+MOST_MEMORY = 2 * 2**30
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if hasattr(config, "workerinput") or shutil.which("ps") is None:
+        return  # the first process looks after its workers as well
+    script = str(Path(__file__).with_name("memory_limit.py"))
+    command = [sys.executable, "-I", script, str(os.getpid()), str(MOST_MEMORY)]
+    watcher = subprocess.Popen(command)
+
+    def stop() -> None:
+        watcher.kill()
+        watcher.wait()
+
+    config.add_cleanup(stop)
+
+
+@pytest.fixture
+def pytester(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> pytest.Pytester:
+    """A program that hangs fails its test, and doesn't stop the session."""
+    start = pytester.run
+
+    def run(
+        *command: Any, timeout: float | None = None, **options: Any
+    ) -> pytest.RunResult:
+        return start(*command, timeout=timeout or MOST_SECONDS, **options)
+
+    monkeypatch.setattr(pytester, "run", run)
+    return pytester
+
 
 # The `consecutive` lines of a run whose first fault inside frayed is an event that was
 # lost for want of stack
