@@ -1,0 +1,13 @@
+{
+  "sequences": {"2": {"1": "not-none-then-use"}},
+  "steps": [
+    ["a", "acquire", "l"],
+    ["a", "read", "c@x", 1],
+    ["a", "read", "c@x", 2],
+    ["a", "release", "l"],
+    ["b", "acquire", "l"],
+    ["b", "none", "c@x", 3],
+    ["b", "release", "l"]
+  ],
+  "races": []
+}

@@ -4,10 +4,14 @@ The programs of one kind share a file and a run. A verdict doesn't depend on whe
 threads overlap: two that nothing puts in order can race.
 """
 
+import ast
+import time
 from textwrap import dedent
 
 import pytest
 
+from frayed.core.events import CHECKED_VALUE
+from frayed.rewrite.transform import rewrite
 from tests.conftest import THREADS
 
 # A lambda or a comprehension in every place that has a scope of its own to get wrong.
@@ -1382,7 +1386,7 @@ def test_a_delete_of_an_attribute_that_fails_writes_nothing():
                 pass
 
     client = Client()
-    together(client.close, client.connect, pause=0.01)
+    together(client.close, client.connect, pause=5)
 
 
 def test_a_delete_of_an_item_that_fails_writes_nothing():
@@ -1398,7 +1402,7 @@ def test_a_delete_of_an_item_that_fails_writes_nothing():
         except KeyError:
             pass
 
-    together(drop, fill, pause=0.01)
+    together(drop, fill, pause=5)
 
 
 def test_a_write_of_an_item_that_fails_writes_nothing():
@@ -1424,7 +1428,7 @@ def test_a_write_of_an_item_that_fails_writes_nothing():
             pass
         key.closed = False
 
-    together(put, fill, pause=0.01)
+    together(put, fill, pause=5)
 
 
 # Like an array, whose comparison has no truth.
@@ -1657,3 +1661,42 @@ def test_what_is_correct_is_quiet(pytester: pytest.Pytester) -> None:
     result.assert_outcomes(passed=55)
     result.stdout.fnmatch_lines(["0 race(s) found, 1 module(s) analysed"])
     result.stdout.no_fnmatch_line("*incomplete*")
+
+
+def test_nested_conditions_are_analysed_once() -> None:
+    # Walked again for every look that can be skipped, this takes hours.
+    expression = "self.x"
+    for _ in range(14):
+        expression = f"(self.a if self.b or {expression} else self.c)"
+    source = f"class Box:\n    def use(self):\n        return {expression}\n"
+    started = time.monotonic()
+    rewrite(ast.parse(source), "program.py")
+    assert time.monotonic() - started < 5
+
+
+# What a write leaves of what a test found before it
+@pytest.mark.parametrize(
+    "write",
+    [
+        "self.x = make()",
+        "self.x += 1",
+        "del self.x",
+        "for self.x in make(): pass",
+        "shared = make()",
+        "shared += 1",
+        "del shared",
+    ],
+)
+def test_nothing_is_left_of_a_finding_after_a_write(write: str) -> None:
+    name = "self.x" if "self.x" in write else "shared"
+    source = f"""
+        class Box:
+            def use(self):
+                global shared
+                if {name}:
+                    {write}
+                    {name}.send()
+    """
+    found = rewrite(ast.parse(dedent(source)), "program.py")
+    kinds = {kind for starts in found.values() for kind in starts.values()}
+    assert not kinds & set(CHECKED_VALUE)

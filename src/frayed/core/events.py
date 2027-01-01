@@ -49,6 +49,24 @@ class SequenceKind(Enum):
     READ_MODIFY_WRITE = "read-modify-write"
     CHECK_THEN_ACT = "check-then-act"
     CHECK_THEN_USE = "check-then-use"
+    # Check-then-use of an attribute or a variable: the check found that it is not
+    # `None`, or that it is true, and it is read again. The first kind needs only a
+    # value, which `None` and `del` take away. The second needs an item of one that was
+    # found true, as an index does, which an empty value, zero and `False` lack too.
+    NOT_NONE_THEN_USE = "not-none-then-use"
+    TRUE_THEN_USE = "true-then-use"
+    # The same for a value that is divided by, which only a zero spoils: an empty text
+    # behind a `/` is a part of a path.
+    TRUE_THEN_DIVIDE = "true-then-divide"
+
+
+# The kinds that only a write which undoes what was found can interrupt. Their ends are
+# reads, and a write of the thread's own settles them.
+CHECKED_VALUE = (
+    SequenceKind.NOT_NONE_THEN_USE,
+    SequenceKind.TRUE_THEN_USE,
+    SequenceKind.TRUE_THEN_DIVIDE,
+)
 
 
 # The reads that can start a sequence, by site, and what each of them would make it.
@@ -63,6 +81,12 @@ class Effect(Enum):
     # Stores the very object that it read, as `+=` on a list does. It ends its sequence
     # like any write, but two such writes lose nothing of each other.
     SAME = "same"
+    # Sets an attribute or a variable to `None`, to an empty container, or to another
+    # value that is false, where telling so takes no code of the program. A write of an
+    # item counts as `SET`.
+    NONE = "none"
+    EMPTY = "empty"
+    FALSE = "false"
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +141,15 @@ class Core(Protocol):
         `call` tells this call of the program's code from others. A sequence starts
         only at a read of the call that ends it. A core that is given none finds that
         out itself, where it can.
+        """
+
+    def leaves_out(self, site: int) -> bool:
+        """Whether a read at `site` can't matter now, so that `on_read` isn't needed.
+
+        So it is for one that only looks at a value, while no second thread has a part
+        in the test: none was started, used something tracked or was there as the test's
+        own thread handed something over. A thread that asks counts, as it may never do
+        anything else.
         """
 
     def on_untracked_read(self, site: int, call: Hashable | None = None) -> None:
@@ -232,7 +265,8 @@ class Core(Protocol):
     def begin_test(self) -> None:
         """Call as a test begins, in the thread that runs it. A lock that this thread
         holds by now, such as that of a plugin that has its own around each test, is not
-        one that the test leaves taken.
+        one that the test leaves taken. What other threads did since the last test gives
+        them no part in this one.
         """
 
     def end_test(self) -> None:

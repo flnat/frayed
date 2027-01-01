@@ -15,7 +15,7 @@ from types import CodeType
 from typing import Any, cast
 
 from frayed import runtime
-from frayed.core.events import SequenceKind, Starts
+from frayed.core.events import CHECKED_VALUE, SequenceKind, Starts
 from frayed.rewrite import scopes, sites
 from frayed.rewrite.scopes import Variable
 from frayed.rewrite.sequences import Scope, find_sequences, item_key
@@ -25,19 +25,25 @@ from frayed.runtime import (
     ATTRIBUTE,
     CONTAINS,
     DELETED,
+    FORGET,
     GETITEM,
     HELD,
     ITEM,
+    JUDGED,
     METHOD,
     READ,
     SEEN,
     SEEN_IN,
     SEEN_ITEM,
+    STORED,
     UPDATED,
     WRITTEN,
 )
 
 UNUSED = -1
+
+# The kinds of sequence that end with a read
+_USES = (SequenceKind.CHECK_THEN_USE, *CHECKED_VALUE)
 
 # The dict methods that write.
 WRITING = frozenset({"clear", "pop", "popitem", "setdefault", "update"})
@@ -251,6 +257,8 @@ class _Transformer(ast.NodeTransformer):
         self.starts: dict[ast.AST, dict[ast.expr, SequenceKind]] = {}
         # The reads that belong to a sequence.
         self.read_sites: dict[ast.expr, int] = {}
+        # Tests, and those of these reads that they can skip.
+        self.skipped: dict[ast.expr, set[ast.expr]] = {}
         self.scopes = scopes.analyse(tree)
         self.imported = _imported(tree)
         self.current = self.scopes[tree]
@@ -263,16 +271,17 @@ class _Transformer(ast.NodeTransformer):
         self.plan: Plan | None = None
 
     def scope(self, node: Scope) -> None:
-        found = find_sequences(
+        found, skipped = find_sequences(
             node,
             self.variable,
             self.current.initialising(),
             self.current.written_elsewhere,
         )
         self.starts.update(found)
+        self.skipped.update(skipped)
         for end, starts in found.items():
             # The end of a check-then-use sequence is a read as well.
-            uses = SequenceKind.CHECK_THEN_USE in starts.values()
+            uses = any(kind in _USES for kind in starts.values())
             for read in [*starts, *([end] if uses else [])]:
                 assert isinstance(read, ast.expr)
                 if read not in self.read_sites:
@@ -443,8 +452,7 @@ class _Transformer(ast.NodeTransformer):
         variable = None if site is None else self.variable(node.id)
         if site is None or variable is None:
             return node
-        # No sequence ends at the read of a variable.
-        read, source = site, node.id
+        read, source = self.end(node, site), node.id
         return self.replace(
             node,
             lambda name: self.call(
@@ -476,9 +484,33 @@ class _Transformer(ast.NodeTransformer):
             ),
         )
 
-    def visit_Assign(self, node: ast.Assign) -> list[ast.stmt]:
+    def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
         self.generic_visit(node)
+        match node.targets:
+            case [ast.Name() as target] if variable := self.written_variable(target.id):
+                return self.assign_variable(node, target, variable)
         return [node, *self.stored(node.targets)]
+
+    def assign_variable(
+        self, node: ast.Assign, target: ast.Name, variable: Variable
+    ) -> ast.stmt:
+        """`name = value` of one shared variable, through a walrus.
+
+        A helper then gets the very object that was stored, and can tell what it
+        leaves true. Another thread may have changed the variable by the time one that
+        reads it back would look.
+        """
+        walrus = ast.copy_location(ast.NamedExpr(target, node.value), node)
+        write = self.end(target, self.site(target))
+        call = self.call(
+            STORED,
+            node,
+            self.call(JUDGED, node, walrus),
+            self.cell(variable, target.id),
+            ast.Constant(variable.name),
+            ast.Constant(write),
+        )
+        return ast.copy_location(ast.Expr(call), node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST | list[ast.stmt]:
         # `x.n: int` alone writes nothing.
@@ -608,6 +640,32 @@ class _Transformer(ast.NodeTransformer):
             return build(node)
         self.plan[_position(node)] = build
         return node
+
+    def visit_If(self, node: ast.If) -> ast.AST:
+        node.test = self.afresh(node.test)
+        return self.generic_visit(node)
+
+    def visit_While(self, node: ast.While) -> ast.AST:
+        node.test = self.afresh(node.test)
+        return self.generic_visit(node)
+
+    def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
+        # One in an `assert` has to stay as pytest will see it.
+        if self.plan is None:
+            node.test = self.afresh(node.test)
+        return self.generic_visit(node)
+
+    def afresh(self, test: ast.expr) -> ast.expr:
+        """`test`, after forgetting what the reads that it can skip found before."""
+        sites = [
+            self.read_sites[read]
+            for read in self.skipped.get(test, ())
+            if read in self.read_sites
+        ]
+        if not sites:
+            return test
+        forget = self.call(FORGET, test, *map(ast.Constant, sorted(sites)))
+        return ast.copy_location(ast.BoolOp(ast.Or(), [forget, test]), test)
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
         if not isinstance(node.ctx, ast.Load) and self.under_construction(node):

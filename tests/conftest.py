@@ -72,16 +72,42 @@ def as_frayed(source: str) -> dict[str, Any]:
 
 
 THREADS = '''
-import threading, time
+import os, select, threading, time
 
 def together(*targets, pause=0):
-    """Run each target in a thread. With a pause, they never overlap."""
-    threads = [threading.Thread(target=target) for target in targets]
-    for thread in threads:
+    """Run each target in a thread. With a pause, they never overlap: each starts once
+    the one before has finished, or after the pause if that one waits for something.
+    So make it long, unless a target does wait: a busy machine can hold one up.
+    A pipe tells, because frayed doesn't take what is sent there for an order.
+    """
+    if not pause:
+        threads = [threading.Thread(target=target) for target in targets]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return
+    pipes = [os.pipe() for _ in targets]
+
+    def finish(target, end):
+        try:
+            target()
+        finally:
+            os.write(end, b".")
+
+    threads = [
+        threading.Thread(target=finish, args=(target, end))
+        for target, (_, end) in zip(targets, pipes)
+    ]
+    for number, thread in enumerate(threads):
+        if number:
+            select.select([pipes[number - 1][0]], [], [], pause)
         thread.start()
-        time.sleep(pause)
     for thread in threads:
         thread.join()
+    for pipe in pipes:
+        for end in pipe:
+            os.close(end)
 '''
 
 

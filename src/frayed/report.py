@@ -9,7 +9,7 @@ from pathlib import Path
 from types import FunctionType, SimpleNamespace
 from typing import cast
 
-from frayed.core.events import Race, SequenceKind
+from frayed.core.events import CHECKED_VALUE, Race, SequenceKind
 from frayed.rewrite import sites
 from frayed.rewrite.sites import Site
 
@@ -32,7 +32,14 @@ _LABELS = {
     SequenceKind.READ_MODIFY_WRITE: ("reads", "writes", "write"),
     SequenceKind.CHECK_THEN_ACT: ("checks", "writes", "write"),
     SequenceKind.CHECK_THEN_USE: ("checks", "uses it", "remove it"),
+    SequenceKind.NOT_NONE_THEN_USE: ("checks", "reads it again", "reset it"),
+    SequenceKind.TRUE_THEN_USE: ("checks", "reads it again", "reset it"),
+    SequenceKind.TRUE_THEN_DIVIDE: ("checks", "reads it again", "reset it"),
 }
+# What to do about a value that is reset between two reads of it.
+_READ_ONCE = "Read the value once into a local variable, or hold one lock for both."
+# For a reader, a check of a value that is read again is a check-then-use as well.
+_NAMES = dict.fromkeys(CHECKED_VALUE, SequenceKind.CHECK_THEN_USE.value)
 
 
 def _name(race: Race) -> str:
@@ -58,7 +65,8 @@ class Report:
     def add(self, races: Iterable[Race], test: str) -> list[str]:
         """Describe the races of `test`, without ignored and repeated ones."""
         new: dict[str, str] = {}
-        for race in races:
+        # Of two for one pair of lines, the one that a second read is no remedy for
+        for race in sorted(races, key=lambda race: race.kind in CHECKED_VALUE):
             ends = {self._place(sites.get(site)) for site in (race.end, race.other)}
             pair = " ".join(sorted(ends))
             if pair not in new and not self._is_ignored(race):
@@ -99,7 +107,9 @@ class Report:
 
     def _describe(self, race: Race) -> str:
         start, end, other = map(sites.get, (race.start, race.end, race.other))
-        kind = f"split-lock {race.kind.value}" if race.split_lock else race.kind.value
+        kind = _NAMES.get(race.kind, race.kind.value)
+        if race.split_lock:
+            kind = f"split-lock {kind}"
         lines = [f"{kind} race on {_name(race)}", ""]
         first, then, interrupt = _LABELS[race.kind]
         if start.line == end.line:
@@ -113,6 +123,8 @@ class Report:
             if race.split_lock
             else "No lock or hand-off puts these in order."
         )
+        if race.kind in CHECKED_VALUE:
+            reason += f"\n{_READ_ONCE}"
         return "\n".join([*lines, "", reason])
 
     def _place(self, site: Site) -> str:

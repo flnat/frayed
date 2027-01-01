@@ -6,7 +6,7 @@ Without the GIL, code such as `self.count += 1` loses updates when two threads r
 
 !!! warning "Early development"
 
-    This is an alpha version. It finds unlocked updates and unsafe caches. See [what it can't see yet](guide.md#what-frayed-cant-see-yet).
+    This is an alpha version. It finds unlocked updates, unsafe caches, and values that are reset between a check and their use. See [what it can't see yet](guide.md#what-frayed-cant-see-yet).
 
 ## Install
 
