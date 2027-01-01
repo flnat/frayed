@@ -64,6 +64,7 @@ from frayed import collector
 from frayed.core import events
 from frayed.core.events import (
     ALL_ITEMS,
+    CHECKED_VALUE,
     Effect,
     Key,
     Race,
@@ -125,6 +126,11 @@ MAX_WAITING = 10_000
 MAX_DEAD = 500
 # or ones that take about this much memory.
 MAX_DEAD_BYTES = 256 * 2**20
+# How many objects are kept because a value in them was looked at, and how much memory
+# those that were dropped may take. Unlike above, the number includes those that the
+# program still uses: there can be very many, and what is in slots can't be measured.
+MAX_LOOKED = 250
+MAX_LOOKED_BYTES = MAX_DEAD_BYTES // 2
 # How many values of one of them are looked at to tell its size
 _LOOKED_AT = 32
 # Clocks with more threads than this are asked at once, in C, whether one has all that
@@ -529,11 +535,14 @@ class _Strong:
     is. What concerns other threads is in `gone`.
     """
 
-    __slots__ = ("dropped", "gone", "target")
+    __slots__ = ("dropped", "gone", "looked", "target")
 
     def __init__(self, target: object) -> None:
         self.target: object = target
         self.gone = False
+        # The number of the test in whose room for looks it has a place, as it was kept
+        # for a look at a value in it. Else 0.
+        self.looked = 0
         # Whether the program is known to refer to it no longer, so that it waits.
         self.dropped = False
 
@@ -560,10 +569,14 @@ class _Test:
         "dropped",
         "dropped_bytes",
         "finished",
+        "home",
+        "looked",
+        "looked_bytes",
         "number",
         "races",
         "retired",
         "shards",
+        "shared",
     )
 
     def __init__(self, number: int) -> None:
@@ -584,6 +597,17 @@ class _Test:
         # and about how much memory they take. Roughly, as threads add at once.
         self.dropped = 0
         self.dropped_bytes = 0
+        # The same for objects that are kept only because the program looked at a value
+        # in them, but with those that it still uses. They have a room of their own, or
+        # many looks would leave none for the others.
+        self.looked = 0
+        self.looked_bytes = 0
+        # The thread that the test runs in, and whether another one can have a part in
+        # it: it was started, used something that is tracked, or was there as the test
+        # handed something over. One that only exists or takes locks of its own, as in
+        # each worker of pytest-xdist, does not count.
+        self.home = get_ident()
+        self.shared = False
 
     def shard(self, address: int) -> _Shard:
         return self.shards[(address >> 4) % SHARDS]
@@ -622,6 +646,8 @@ class PythonCore:
         self._starts: dict[int, Starts] = {}
         # The sites that can start a check-then-act sequence.
         self._checks: set[int] = set()
+        # The sites of sequences that are only about what a check found of a value.
+        self._looks: set[int] = set()
         self._test = _Test(next(_numbers))
         self._local = _local()
         # The threads that are alive, by their id.
@@ -651,17 +677,34 @@ class PythonCore:
         self._closing = False
 
     def register(self, sequences: Mapping[int, Starts]) -> None:
+        others = set[int]()
         for end, starts in sequences.items():
             self._starts[end] = starts
             for site, kind in starts.items():
                 if kind is SequenceKind.CHECK_THEN_ACT:
                     self._checks.add(site)
+                if kind in CHECKED_VALUE:
+                    self._looks.update((site, end))
+                else:
+                    others.update((site, end))
+        self._looks -= others
 
     def new_channel(self, lock: object | None = None, orders: bool = True) -> _Channel:
         return _Channel(lock, orders)
 
     # In every event, `busy` is set inside the `try`, so that an exception raised at any
     # point leaves the thread as it was.
+
+    def leaves_out(self, site: int) -> bool:
+        """Whether a read at `site` can be left out: it only looks at a value, and the
+        test has had no other thread yet that could undo what is found.
+        """
+        if site not in self._looks:
+            return False
+        test = self._test
+        if not test.shared and get_ident() != test.home:
+            test.shared = True  # this may be all that the thread ever does
+        return not test.shared
 
     def on_read(
         self, owner: object, key: Key, site: int, call: Hashable | None = None
@@ -670,6 +713,8 @@ class PythonCore:
         thread = self._thread(test)
         if thread.busy:
             return
+        if not test.shared and get_ident() != test.home:
+            test.shared = True
         try:
             thread.busy = True
             if call is None:
@@ -699,6 +744,8 @@ class PythonCore:
         thread = self._thread(test)
         if thread.busy:
             return
+        if not test.shared and get_ident() != test.home:
+            test.shared = True
         try:
             thread.busy = True
             if call is None and site in self._starts:
@@ -800,7 +847,10 @@ class PythonCore:
             thread.busy = busy
 
     def on_send(self, channel: events.Channel) -> None:
-        thread = self._thread(self._test)
+        test = self._test
+        thread = self._thread(test)
+        if not test.shared and get_ident() == test.home and _count() > 0:
+            test.shared = True
         busy = thread.busy
         try:
             thread.busy = True
@@ -811,7 +861,10 @@ class PythonCore:
             thread.busy = busy
 
     def on_prepare(self, channel: events.Channel) -> events.Prepared:
-        thread = self._thread(self._test)
+        test = self._test
+        thread = self._thread(test)
+        if not test.shared and get_ident() == test.home and _count() > 0:
+            test.shared = True
         busy = thread.busy
         try:
             thread.busy = True
@@ -868,6 +921,7 @@ class PythonCore:
             # Only this event tells who started a thread. What the thread did before,
             # such as in a finalizer that ran first, does not count against it.
             if start:
+                test.shared = True
                 thread.born = source.sender
                 if test.finished:
                     self._go_on_as_one_that_ended(thread, test.finished)
@@ -982,8 +1036,13 @@ class PythonCore:
         return [race for spot in found.copy() if (race := found.pop(spot, None))]
 
     def begin_test(self) -> None:
-        thread = self._thread(self._test)
+        test = self._test
+        thread = self._thread(test)
         thread.test_began = thread.order
+        # What came since the last test was the work of plugins. pytest-xdist hands over
+        # the next test then.
+        test.home = get_ident()
+        test.shared = False
         collector.test_began()
 
     def end_test(self) -> None:
@@ -1310,7 +1369,7 @@ class PythonCore:
         slot = (id(owner), key)
         reads = thread.reads.get(slot)
         if reads is None or reads.owner() is not owner:
-            reference = self._reference(test, owner)
+            reference = self._reference(test, owner, site in self._looks)
             if reference is None:
                 if call is not None:
                     # What an earlier call read here must not pass for this one's.
@@ -1333,24 +1392,31 @@ class PythonCore:
     def _shards(self) -> list[_Shard]:
         return self._test.shards
 
-    def _reference(self, test: _Test, owner: object) -> Callable[[], object] | None:
+    def _reference(
+        self, test: _Test, owner: object, look: bool = False
+    ) -> Callable[[], object] | None:
         """Return a reference to `owner` that is good for as long as frayed needs it.
 
-        None if it would have to keep `owner` alive, but too much waits to be freed.
+        None if it would have to keep `owner` alive, but too much waits to be freed for
+        that. `look` says that only a value in it is looked at.
         """
         try:
             return _weak(owner)
         except TypeError:
-            return self._keep_alive(test, owner)
+            return self._keep_alive(test, owner, look)
 
-    def _keep_alive(self, test: _Test, owner: object) -> _Strong | None:
+    def _keep_alive(
+        self, test: _Test, owner: object, look: bool = False
+    ) -> _Strong | None:
         shard = test.shard(id(owner))
         strong = shard.strong.get(id(owner))
         if strong is None:
             thread = self._local.__dict__.get("thread")
             # Others change the deque, so its length is only rough. That will do.
             if (
-                test.dropped >= MAX_DEAD
+                look
+                and (test.looked >= MAX_LOOKED or test.looked_bytes >= MAX_LOOKED_BYTES)
+                or test.dropped >= MAX_DEAD
                 or test.dropped_bytes >= MAX_DEAD_BYTES
                 or len(self._waiting) >= MAX_WAITING
                 # Also for a thread that still keeps as much of ended tests: one that
@@ -1367,7 +1433,10 @@ class PythonCore:
                     self._limited = True
                 return None
             new = _Strong(owner)
+            new.looked = test.number if look else 0
             strong = shard.strong.setdefault(id(owner), new)
+            if strong is new and look:
+                test.looked += 1
             if strong is new and thread is not None:
                 thread.mine.append(new)
                 if len(thread.mine) >= CLEANUP_SIZE:
@@ -1429,11 +1498,17 @@ class PythonCore:
             size, plain = _size(strong.target)
             if plain:
                 strong.let_go()
+                # One that an ended test kept has no place here to give up.
+                if strong.looked == test.number:
+                    test.looked -= 1
             else:
                 strong.dropped = True
                 thread.dead.append(strong)
-                test.dropped += 1
-                test.dropped_bytes += size
+                if strong.looked:
+                    test.looked_bytes += size
+                else:
+                    test.dropped += 1
+                    test.dropped_bytes += size
 
     def _drop_stale(self, thread: _Thread) -> None:
         """Let go of what `thread` kept of ended tests. Finalizers of the program run
@@ -1534,7 +1609,9 @@ class PythonCore:
                 continue
             # After a write of its own, a thread no longer acts on what it had checked.
             # Think of `if self.busy: return`, `self.busy = True`, `self.busy = False`.
-            if kind is SequenceKind.CHECK_THEN_ACT and read.order < reads.last_write:
+            # Nor does what it found about a value still hold.
+            settles = kind is SequenceKind.CHECK_THEN_ACT or kind in CHECKED_VALUE
+            if settles and read.order < reads.last_write:
                 continue
             latest = read
         if latest is None:
@@ -1584,7 +1661,17 @@ class PythonCore:
             if thread.since and thread.base is None:
                 _keep_earlier(location, here, thread, sequence)
             if effect is not None:
+                before = location.writes.get(here)
+                if before is not None and before[3] is not effect:
+                    # The later one does not answer for it: a second `close()` takes
+                    # nothing away, but the first one did.
+                    _keep_write(location, here, before)
                 location.writes[here] = (step, born, thread.held, effect)
+                get = entry.get
+                if type(get) is _Strong and get.looked == test.number:
+                    # Written too, so it is kept anyway: its place goes to another look.
+                    get.looked = 0
+                    test.looked -= 1
             elif site in self._checks:
                 location.checks[here] = (step, born, thread.held)
             # Last, as this makes calls: one that raises must not lose the write too.
@@ -1868,7 +1955,7 @@ def _keep_earlier(
     since = thread.since
     write = location.writes.get(here)
     if write is not None and write[0] < since:
-        location.writes[me, (site, frozenset(write[2]), write[3])] = write
+        _keep_write(location, here, write)
     check = location.checks.get(here)
     if check is not None and check[0] < since:
         location.checks[me, (site, frozenset(check[2]))] = check
@@ -1876,6 +1963,16 @@ def _keep_earlier(
         earlier = location.sequences.get(here)
         if earlier is not None and earlier.step < since:
             location.sequences[me, _kind(earlier)] = earlier
+
+
+def _keep_write(
+    location: _Location,
+    here: tuple[object, int],
+    write: tuple[int, Started, Held, Effect],
+) -> None:
+    """Move what was written at `here` to a key that says what it was like."""
+    me, site = here
+    location.writes[me, (site, frozenset(write[2]), write[3])] = write
 
 
 def _first(site: object) -> int:
@@ -2200,4 +2297,13 @@ def _owner_name(owner: object, key: Key) -> str:
 def _can_undo(sequence: _Sequence, effect: Effect) -> bool:
     if sequence.same and effect is Effect.SAME:
         return False
-    return sequence.kind is not SequenceKind.CHECK_THEN_USE or effect is Effect.REMOVE
+    kind = sequence.kind
+    if kind is SequenceKind.CHECK_THEN_USE:
+        return effect is Effect.REMOVE
+    if kind is SequenceKind.NOT_NONE_THEN_USE:
+        return effect is Effect.REMOVE or effect is Effect.NONE
+    if kind is SequenceKind.TRUE_THEN_USE:
+        return effect is not Effect.SET and effect is not Effect.SAME
+    if kind is SequenceKind.TRUE_THEN_DIVIDE:
+        return effect in (Effect.REMOVE, Effect.NONE, Effect.FALSE)
+    return True

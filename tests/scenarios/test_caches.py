@@ -370,3 +370,117 @@ def test_waiting_on_a_condition_splits_the_lock(run: Run) -> None:
     result = run(app, test)
     result.assert_outcomes(failed=RUNS)
     result.stdout.fnmatch_lines(["*split-lock read-modify-write race on Cache.x"])
+
+
+# A second look at `self.n` stands in an `and` or `or`, under the lock. What it finds is
+# what decides, also in a run that skips it, which then has no check there.
+LOOKED_AGAIN = {
+    "or, later half": (
+        "if self.value is None or n != self.n:\n"
+        "    self.value = object()\n    self.n = n"
+    ),
+    "or, first half": (
+        "if n != self.n or self.value is None:\n"
+        "    self.value = object()\n    self.n = n"
+    ),
+    "and, early return": (
+        "if self.value is not None and n == self.n:\n    return\n"
+        "self.value = object()\nself.n = n"
+    ),
+    "while": (
+        "while self.value is None or n != self.n:\n"
+        "    self.value = object()\n    self.n = n\n    break"
+    ),
+    "nested": (
+        "if self.value is None or (self.n is None or n != self.n):\n"
+        "    self.value = object()\n    self.n = n"
+    ),
+    "conditional expression": (
+        "self.d.pop(n) if self.value is None or n in self.d else None"
+    ),
+}
+
+
+def looked_again(body: str) -> str:
+    return f"""
+import threading
+
+class Cache:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.value = object()
+        self.n = 3
+        self.d = {{3: 0}}
+
+    def get(self, n=3):
+        if n == self.n and self.value is not None:
+            return
+        if n in self.d and self.value is not None:
+            return
+        with self.lock:
+{indent(body, " " * 12)}
+
+    def reset(self):
+        with self.lock:
+            self.value = None
+            self.n = 0
+            self.d[3] = 0
+"""
+
+
+@pytest.mark.parametrize("body", LOOKED_AGAIN.values(), ids=LOOKED_AGAIN.keys())
+def test_a_later_look_settles_an_earlier_one(run: Run, body: str) -> None:
+    # The reset comes first, so that the look under the lock skips its second half.
+    test = repeated("together(c.reset, c.get, pause=0.005)")
+    run(looked_again(body), test).assert_outcomes(passed=RUNS)
+
+
+def test_a_later_look_at_a_global_settles_an_earlier_one(run: Run) -> None:
+    app = """
+    import threading
+
+    lock = threading.Lock()
+    box = object()
+    size = 3
+
+    def get(now=3):
+        global box, size
+        mine = box
+        if size == now and mine is not None:
+            return mine
+        with lock:
+            if box is None or now != size:
+                box = object()
+                size = now
+            return box
+
+    def reset():
+        global box, size
+        with lock:
+            box = None
+            size = 0
+    """
+    test = f"""
+    @pytest.mark.parametrize("run", range({RUNS}))
+    def test_cache(run):
+        app.box, app.size = object(), 3
+        together(app.reset, app.get, pause=0.005)
+    """
+    run(app, test).assert_outcomes(passed=RUNS)
+
+
+def test_a_later_look_that_runs_without_a_lock_is_reported(run: Run) -> None:
+    body = (
+        "if self.x is None:\n    if not k or self.x is None:\n        self.x = make()"
+    )
+    result = run(cache(body), repeated(FILL_BOTH))
+    result.assert_outcomes(failed=RUNS)
+    result.stdout.fnmatch_lines(
+        ["*check-then-act race on Cache.x", "*1 race(s) found*"]
+    )
+
+
+def test_a_skipped_later_look_still_settles_an_earlier_one(run: Run) -> None:
+    # The price of the rule: the first look no longer counts, so this race is missed.
+    body = "if self.x is None:\n    if k or self.x is None:\n        self.x = make()"
+    run(cache(body), repeated(FILL_BOTH)).assert_outcomes(passed=RUNS)

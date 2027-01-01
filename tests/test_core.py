@@ -2,6 +2,9 @@
 
 A trace is a list of steps, `[thread, action, ...]`, run one after the other. Reads and
 writes name a location and a site: "object.key" is an item, "object@name" an attribute.
+A write is "write", "same" for one of the object that was read, "remove", "none" for one
+of `None`, "empty" for one of an empty container, "false" for one of another value that
+is false, or "clear".
 A sequence is listed by the site it ends at, with its possible starts: a list for
 read-modify-write, or start and kind.
 
@@ -39,6 +42,7 @@ import itertools
 import json
 import os
 import queue
+import random as random_module
 import subprocess
 import sys
 import threading
@@ -60,7 +64,15 @@ import pytest
 
 from frayed import collector, runtime
 from frayed.core import python
-from frayed.core.events import ALL_ITEMS, Core, Effect, Key, Prepared, SequenceKind
+from frayed.core.events import (
+    ALL_ITEMS,
+    Channel,
+    Core,
+    Effect,
+    Key,
+    Prepared,
+    SequenceKind,
+)
 from frayed.core.python import PythonCore
 
 CORES: list[Callable[[], Core]] = [PythonCore]
@@ -98,6 +110,10 @@ class Threads:
     def stop(self) -> None:
         for inbox in self.inboxes.values():
             inbox.put(None)
+
+
+# The actions of a trace that write
+WRITES = ("write", "same", "remove", "none", "empty", "false")
 
 
 def location(place: str) -> tuple[str, Key]:
@@ -140,7 +156,7 @@ def replay(core: Core, trace: dict[str, Any]) -> list[list[int]]:
             core.on_end_task()
         elif action == "own":
             core.on_reach_own()
-        elif action in ("read", "write", "remove", "same", "clear"):
+        elif action in ("read", "clear", *WRITES):
             place, site, *call = details
             name, key = location(place)
             # A class of its own, because a race names the class of its object.
@@ -195,6 +211,185 @@ def test_trace(path: Path, create: Callable[[], Core]) -> None:
 
 def test_there_are_traces() -> None:
     assert len(TRACES) >= 8
+
+
+# The rule for a value that another thread resets between a check and its use, once
+# more, as slowly and as plainly as it can be said, to compare the core with.
+
+# Which writes undo which finding
+UNDOES = {
+    SequenceKind.NOT_NONE_THEN_USE: {"none", "remove"},
+    SequenceKind.TRUE_THEN_USE: {"none", "empty", "false", "remove"},
+    SequenceKind.TRUE_THEN_DIVIDE: {"none", "false", "remove"},
+}
+
+
+def random_trace(random: random_module.Random) -> dict[str, Any]:
+    """A trace of checks, uses and writes of attributes, under locks and hand-offs.
+
+    Every write and every use has a site of its own, because a core keeps only the
+    latest of each thread and site.
+    """
+    steps: list[list[Any]] = []
+    sequences: dict[str, dict[str, str]] = {}
+    checks: dict[tuple[str, str], list[int]] = {}
+    holder: dict[str, str] = {}
+    sites = itertools.count(1)
+    for _ in range(random.randint(4, 24)):
+        thread, place = random.choice("abc"), random.choice(["c@x", "c@x", "c@y"])
+        action = random.choice(
+            ["check", "check", "use", "use", "write", "write", "lock", "handoff"]
+        )
+        # Often a step is in a block of its own under a lock, so that locks split
+        lock = random.choice("llm")
+        locked = action in ("check", "use", "write") and lock not in holder
+        locked = locked and random.random() < 0.7
+        inside: list[list[Any]] = []
+        if action == "check":
+            site = next(sites)
+            checks.setdefault((thread, place), []).append(site)
+            inside = [[thread, "read", place, site]]
+        elif action == "use" and checks.get((thread, place)):
+            found = checks[thread, place]
+            site = next(sites)
+            sequences[str(site)] = {
+                str(start): random.choice(list(UNDOES)).value
+                for start in random.sample(found, random.randint(1, len(found)))
+            }
+            inside = [[thread, "read", place, site]]
+        elif action == "write":
+            effect = random.choice(WRITES)
+            inside = [[thread, effect, place, next(sites)]]
+        elif action == "lock":
+            if lock not in holder:
+                holder[lock] = thread
+                steps.append([thread, "acquire", lock])
+            elif holder[lock] == thread:
+                del holder[lock]
+                steps.append([thread, "release", lock])
+        elif action == "handoff":
+            steps.append([thread, random.choice(["send", "receive"]), "q"])
+        if locked and inside:
+            inside = [[thread, "acquire", lock], *inside, [thread, "release", lock]]
+        steps += inside
+    return {"sequences": sequences, "steps": steps}
+
+
+def by_the_rule(trace: dict[str, Any]) -> list[tuple[int, int, int, int, bool]]:
+    """The races of `trace` as AD-1 and AD-2 define them: start, end, other, the step
+    that completes it, and whether it splits a lock.
+
+    What a step knows is the set of the steps that happened before it.
+    """
+    full: dict[str, set[int]] = {name: set() for name in "abc"}
+    handed: dict[str, set[int]] = {name: set() for name in "abc"}
+    locks: dict[str, set[int]] = {}
+    sent, sent_by_hand = set[int](), set[int]()
+    held: dict[str, dict[str, int]] = {name: {} for name in "abc"}
+    # By step: what it knows both ways, and which acquisition of each lock it holds
+    known: dict[int, tuple[set[int], set[int], dict[str, int]]] = {}
+    steps: list[list[Any]] = trace["steps"]
+    for number, (thread, action, *details) in enumerate(steps, 1):
+        if action == "acquire":
+            full[thread] |= locks.get(details[0], set())
+            held[thread][details[0]] = number
+        elif action == "release":
+            locks.setdefault(details[0], set()).update(full[thread])
+            del held[thread][details[0]]
+        elif action == "send":
+            sent |= full[thread]
+            sent_by_hand |= handed[thread]
+        elif action == "receive":
+            full[thread] |= sent
+            handed[thread] |= sent_by_hand
+        else:
+            full[thread].add(number)
+            handed[thread].add(number)
+            known[number] = (set(full[thread]), set(handed[thread]), dict(held[thread]))
+    found = []
+    for end, (thread, action, *details) in enumerate(steps, 1):
+        if action != "read" or str(details[1]) not in trace["sequences"]:
+            continue
+        place, end_site = details
+        starts = trace["sequences"][str(end_site)]
+        # A write of its own settles what a thread had found before.
+        start = None
+        for number, step in enumerate(steps[: end - 1], 1):
+            if step[0] != thread or step[2:3] != [place]:
+                continue
+            if step[1] != "read":
+                start = None
+            elif str(step[3]) in starts:
+                start = number
+        if start is None:
+            continue
+        start_site = steps[start - 1][3]
+        kind = SequenceKind(starts[str(start_site)])
+        before, before_by_hand, before_held = known[start]
+        _, _, after_held = known[end]
+        shared = [lock for lock in before_held if lock in after_held]
+        for write, (other, effect, *at) in enumerate(steps, 1):
+            if other == thread or effect not in UNDOES[kind] or at[0] != place:
+                continue
+            after, after_by_hand, write_held = known[write]
+            split = any(lock in write_held for lock in shared) and all(
+                before_held[lock] != after_held[lock] for lock in shared
+            )
+            unordered = write not in before and end not in after
+            if unordered or (
+                split and write not in before_by_hand and end not in after_by_hand
+            ):
+                found.append((start_site, end_site, at[1], max(end, write), split))
+    return sorted(found)
+
+
+def by_the_core(core: Core, trace: dict[str, Any]) -> list[tuple[int, ...]]:
+    core.register(
+        {
+            int(end): {int(start): SequenceKind(kind) for start, kind in starts.items()}
+            for end, starts in trace["sequences"].items()
+        }
+    )
+    thing = Thing()
+    channels: dict[str, Any] = {name: core.new_channel() for name in ("l", "m", "q")}
+    threads = Threads()
+
+    def perform(action: str, *details: Any) -> None:
+        if action == "read":
+            core.on_read(thing, details[0].partition("@")[2], details[1])
+        elif action in WRITES:
+            key = details[0].partition("@")[2]
+            effect = Effect.SET if action == "write" else Effect(action)
+            core.on_write(thing, key, details[1], effect)
+        else:
+            getattr(core, f"on_{action}")(channels[details[0]])
+
+    found = []
+    try:
+        for number, (thread, action, *details) in enumerate(trace["steps"], 1):
+            threads.run(thread, partial(perform, action, *details))
+            found += [
+                (race.start, race.end, race.other, number, race.split_lock)
+                for race in core.take_races()
+            ]
+    finally:
+        threads.stop()
+    return sorted(set(found))
+
+
+@pytest.mark.parametrize("create", CORES)
+def test_a_core_follows_the_rule_for_a_reset_value(create: Callable[[], Core]) -> None:
+    random = random_module.Random(17)
+    found = split = 0
+    for number in range(5000):
+        trace = random_trace(random)
+        expected = by_the_rule(trace)
+        found += len(expected)
+        split += sum(race[4] for race in expected)
+        assert by_the_core(create(), trace) == expected, (number, trace)
+    # Enough of the traces have a race, and some of those split a lock.
+    assert found > 1000
+    assert split > 100
 
 
 class Nosy:
@@ -921,6 +1116,208 @@ class Noisy:
 
     def __del__(self) -> None:
         self.freed.append(1)
+
+
+# A look at a value and the use of it, and the two steps of a lost update
+LOOK_AND_UPDATE = {
+    2: {1: SequenceKind.NOT_NONE_THEN_USE},
+    4: {3: SequenceKind.READ_MODIFY_WRITE},
+}
+
+
+def test_a_later_write_of_the_same_line_hides_no_reset() -> None:
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    thing = Noisy([])
+
+    def reset_twice() -> None:
+        core.on_write(thing, "n", 5, Effect.NONE)
+        core.on_write(thing, "n", 5, Effect.SET)  # the second takes nothing away
+
+    with another_thread():
+        core.on_read(thing, "n", 1)
+        in_thread(reset_twice)
+        core.on_read(thing, "n", 2)
+    assert len(core.take_races()) == 1
+
+
+def test_a_thread_that_only_exists_leaves_looks_out() -> None:
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    with another_thread():
+        assert core.leaves_out(1)  # as in each worker of pytest-xdist
+
+
+def test_what_plugins_do_with_their_threads_leaves_looks_out() -> None:
+    """In a worker of pytest-xdist, one thread receives what to run next, at any time,
+    and the main thread takes it from there between two tests.
+    """
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    lock, queue = core.new_channel(), core.new_channel()
+
+    def receive_the_next_test() -> None:
+        core.on_acquire(lock)
+        core.on_send(queue)
+        core.on_pass(queue, core.on_prepare(queue))
+        core.on_receive(queue)
+        core.on_release(lock)
+
+    with another_thread():
+        core.on_send(queue)
+        core.begin_test()
+        assert core.leaves_out(1)
+        in_thread(receive_the_next_test)
+        assert core.leaves_out(1)
+        core.end_test()
+        in_thread(partial(core.on_write, Noisy([]), "n", 5))
+        core.begin_test()
+        assert core.leaves_out(1)
+
+
+def test_a_thread_that_the_test_starts_makes_looks_count() -> None:
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    core.begin_test()
+    in_thread(partial(core.on_receive, core.new_channel(), start=True))
+    assert not core.leaves_out(1)
+
+
+def test_a_test_can_run_in_any_thread() -> None:
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    left_out = list[bool]()
+
+    def run() -> None:
+        core.begin_test()
+        core.on_write(Noisy([]), "n", 5)
+        left_out.append(core.leaves_out(1))
+
+    in_thread(run)
+    assert left_out == [True]
+
+
+def test_a_thread_that_only_looks_makes_looks_count() -> None:
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    left_out = list[bool]()
+    in_thread(lambda: left_out.append(core.leaves_out(1)))
+    assert left_out == [False]
+    assert not core.leaves_out(1)
+
+
+@pytest.mark.parametrize("access", [PythonCore.on_read, PythonCore.on_write])
+def test_a_thread_that_did_something_and_ended_makes_looks_count(
+    access: Callable[[PythonCore, object, str, int], None],
+) -> None:
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    in_thread(partial(access, core, Noisy([]), "n", 5))
+    assert not core.leaves_out(1)
+
+
+@pytest.mark.parametrize("hand_over", [PythonCore.on_send, PythonCore.on_prepare])
+def test_a_hand_over_to_a_thread_that_is_there_makes_looks_count(
+    monkeypatch: pytest.MonkeyPatch,
+    hand_over: Callable[[PythonCore, Channel], object],
+) -> None:
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    with monkeypatch.context() as alone:  # a worker of pytest-xdist never is
+        alone.setattr(python, "_count", lambda: 0)
+        hand_over(core, core.new_channel())
+    assert core.leaves_out(1)  # there was no one to take it
+    with another_thread():
+        hand_over(core, core.new_channel())
+        assert not core.leaves_out(1)
+
+
+@pytest.mark.parametrize("limit", ["MAX_LOOKED", "MAX_LOOKED_BYTES"])
+def test_what_is_only_looked_at_has_a_room_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    monkeypatch.setattr(python, limit, 1)
+    # Each new object, and each that was kept before, is looked at right away.
+    monkeypatch.setattr(python, "CLEANUP_SIZE", 1)
+    monkeypatch.setattr(python, "AGED", 1)
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    freed = list[int]()
+    with another_thread():
+        # The number counts the first at once, the size once the program has dropped it.
+        for _ in range(2 if limit == "MAX_LOOKED" else 3):
+            core.on_read(Noisy(freed), "n", 1)
+        assert core.reached_a_limit()
+        thing = Noisy(freed)  # written, so it takes other room
+        core.on_read(thing, "n", 3)
+        in_thread(partial(core.on_write, thing, "n", 5))
+        core.on_write(thing, "n", 4)
+    assert core.take_races()
+
+
+@pytest.mark.parametrize("uses", [[], [2]], ids=["written", "used, then written"])
+def test_what_is_written_too_gives_its_place_to_another_look(
+    monkeypatch: pytest.MonkeyPatch, uses: list[int]
+) -> None:
+    monkeypatch.setattr(python, "MAX_LOOKED", 1)
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    freed = list[int]()
+    written, other = Noisy(freed), Noisy(freed)
+    with another_thread():
+        for site in [1, *uses]:
+            core.on_read(written, "n", site)
+        core.on_write(written, "n", 5)
+        core.on_read(other, "n", 1)
+    assert not core.reached_a_limit()
+
+
+def test_plain_data_that_is_dropped_gives_its_place_to_another_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(python, "MAX_LOOKED", 2)
+    monkeypatch.setattr(python, "CLEANUP_SIZE", 1)
+    monkeypatch.setattr(python, "AGED", 1)
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    with another_thread():
+        for _ in range(10):
+            core.on_read({}, ("n",), 1)
+    assert not core.reached_a_limit()
+
+
+def test_a_place_for_a_look_that_an_ended_test_took_is_not_given_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(python, "_FREE_THREADED", True)  # each thread lets go itself
+    monkeypatch.setattr(python, "MAX_LOOKED", 1)
+    monkeypatch.setattr(python, "CLEANUP_SIZE", 1)
+    core = PythonCore()
+    core.register(LOOK_AND_UPDATE)
+    looked, ended = threading.Event(), threading.Event()
+
+    def look_and_stay() -> None:
+        core.on_read({}, ("n",), 1)  # plain data, which is let go of when found
+        looked.set()
+        ended.wait()
+
+    with another_thread():
+        thread = threading.Thread(target=look_and_stay)
+        thread.start()
+        assert looked.wait(10)
+        core.end_test()
+        ended.set()
+        thread.join()
+        deadline = time.monotonic() + 10
+        while not core._ended:  # it can leave what it kept a moment after the join
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        first, second = dict[str, int](), dict[str, int]()
+        # Takes the one place, and then looks at what the thread left behind
+        core.on_read(first, ("n",), 1)
+        assert not core._ended
+        core.on_read(second, ("n",), 1)
+    assert core.reached_a_limit()
 
 
 def test_what_only_frayed_keeps_alive_is_freed_before_its_test_ends() -> None:

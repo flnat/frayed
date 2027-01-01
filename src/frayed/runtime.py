@@ -395,6 +395,92 @@ def _given_by_code(owner: object, name: str, found: object) -> bool:
 # there is nothing to do.
 
 
+# The exact types whose truth takes no code of the program to tell, by address
+_NUMBERS = frozenset(map(id, (bool, int, float, complex)))
+_CONTAINERS = frozenset(
+    map(id, (str, bytes, bytearray, tuple, list, dict, set, frozenset, range, deque))
+)
+
+
+_CHANGEABLE = frozenset(map(id, (bytearray, list, dict, set, deque)))
+
+
+def _effect_of(value: object) -> Effect:
+    """What a write of `value` leaves true of its location. What is not known, such as
+    whether an object with a `__bool__` of its own is true, counts as left alone.
+    """
+    if value is None:
+        return Effect.NONE
+    kind = id(type(value))
+    if kind in _CONTAINERS:
+        return Effect.SET if value else Effect.EMPTY
+    if kind in _NUMBERS and not value:
+        return Effect.FALSE
+    return Effect.SET
+
+
+def _undoes(effect: Effect, owner: object, name: str) -> bool:
+    """Whether a value with `effect` takes something away from `owner.name`, which is
+    stored on `owner`. Call before it is stored.
+
+    A start value doesn't: what stood there was nothing or no better, so no check can
+    have found more. Without this, `self.conn = None` in what `__init__` calls would
+    undo what other threads find once they have the object.
+    """
+    if effect is Effect.SET:
+        return True
+    found = _plain_in(owner, name)
+    if _given_by_code(owner, name, found):
+        return True
+    # Not `isinstance`, which asks an object that is no class for its `__class__`.
+    if issubclass(type(owner), type):
+        stood = _class_attribute(cast(type, owner), name)
+        if stood is _ABSENT:
+            stood = found  # a default of the metaclass
+    elif (
+        found is not _ABSENT
+        and type(found) is not MemberDescriptorType
+        and _class_attribute(type(found), "__get__") is not _ABSENT
+    ):
+        # Compiled code can make it up, which would run here.
+        return True
+    else:
+        try:
+            # So this only looks up what is stored.
+            stood = object.__getattribute__(owner, name)
+        except AttributeError:
+            return False
+    if stood is _ABSENT or stood is None:
+        return False
+    # An empty list may have had items when others looked.
+    return (
+        effect is Effect.NONE
+        or id(type(stood)) in _CHANGEABLE
+        or _effect_of(stood) is Effect.SET
+    )
+
+
+def _effect_of_deletion(owner: object, name: str) -> Effect:
+    """What `owner.name`, stored on `owner` until now, is left as by deleting it."""
+    cls = type(owner)
+    # Code of the program can make it up again, such as `__getattr__`.
+    if _given_by_code(owner, name, _plain_in(owner, name)):
+        return Effect.SET
+    found = _ABSENT
+    if issubclass(cls, type):
+        found = _class_attribute(cast(type, owner), name)
+    if found is _ABSENT:
+        found = _class_attribute(cls, name)
+    if found is _ABSENT:
+        return Effect.REMOVE
+    if type(found) is MemberDescriptorType:  # an empty slot raises
+        return Effect.REMOVE
+    # It can be computed again, as by `functools.cached_property`.
+    if _class_attribute(type(found), "__get__") is not _ABSENT:
+        return Effect.SET
+    return _effect_of(found)
+
+
 def _attribute_read(owner: object, name: str, site: int) -> None:
     core = _core
     if core is not None and site >= 0:
@@ -415,8 +501,11 @@ def _attribute_written(owner: object, name: str, site: int, effect: Effect) -> N
 
 def seen(owner: Any, name: str, site: int) -> Any:
     """Stands in for `owner` in `owner.name`, a read that can start a sequence."""
-    if _core is not None:
+    core = _core
+    if core is not None:
         try:
+            if core.leaves_out(site):
+                return owner
             found = _plain_in(owner, name)
             if found is _ELSEWHERE:
                 _untracked_read(site)
@@ -456,17 +545,29 @@ class _Attribute(tuple[Any, int, int, int, list[object]]):
     def __setattr__(self, name: str, value: object) -> None:
         __tracebackhide__ = True
         owner, _, write, kept, held = self
-        setattr(owner, name, value)
-        effect = Effect.SET
         if held and value is held[0]:
             write, effect = kept, Effect.SAME
+        else:
+            # Before other threads can have it, and empty it
+            effect = _effect_of(value)
+            try:
+                if not _undoes(effect, owner, name):
+                    effect = Effect.SET
+            except Exception:
+                record_fault()
+        setattr(owner, name, value)
         _attribute_written(owner, name, write, effect)
 
     def __delattr__(self, name: str) -> None:
         __tracebackhide__ = True
         owner, _, write, _, _ = self
         delattr(owner, name)
-        _attribute_written(owner, name, write, Effect.REMOVE)
+        try:
+            effect = _effect_of_deletion(owner, name)
+        except Exception:
+            record_fault()
+            effect = Effect.SET
+        _attribute_written(owner, name, write, effect)
 
 
 def attribute(owner: Any, name: str, read: int, write: int, kept: int = -1) -> Any:
@@ -569,6 +670,15 @@ def _untracked_read(site: int) -> None:
             core.on_untracked_read(site)
         except Exception:
             record_fault()
+
+
+def forget(*sites: int) -> None:
+    """Call before a test that can skip the reads at `sites`. What they read in an
+    earlier round of a loop, or in an earlier call, must not pass for this one's.
+    """
+    if _core is not None:
+        for site in sites:
+            _untracked_read(site)
 
 
 def _item_written(
@@ -785,6 +895,8 @@ def read[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
     core = _core
     if core is not None:
         try:
+            if core.leaves_out(site):
+                return value
             frame = _getframe(1)
             # As for writes: a check that is recorded would count against other threads.
             if cell is None and _is_being_imported(frame.f_globals):
@@ -796,7 +908,9 @@ def read[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
 
 
 def written(cell: FunctionType | None, name: str, site: int) -> None:
-    """Call after assigning a variable."""
+    """Call after assigning a variable, where the value isn't at hand. It counts as
+    `SET`: by the time it is read back, another thread may have stored something else.
+    """
     if _core is not None:
         _variable_written(cell, _getframe(1), name, site, Effect.SET)
 
@@ -827,9 +941,13 @@ def updated(
     """Call after an augmented assignment to a variable."""
     if _core is None:
         return
-    effect = Effect.SET
     if _held.pop((kept, id(_getframe(1))), None) == id(value):
         site, effect = kept, Effect.SAME
+    else:
+        effect = _effect_of(value)
+        # The value is read back, and only another thread leaves a `None` there.
+        if effect is Effect.NONE:
+            effect = Effect.SET
     _variable_written(cell, _getframe(1), name, site, effect)
 
 
@@ -843,8 +961,29 @@ def assigned[T](value: T, cell: FunctionType | None, name: str, site: int) -> T:
     """Stands in for `(name := value)`."""
     __tracebackhide__ = True
     if _core is not None:
-        _variable_written(cell, _getframe(1), name, site, Effect.SET)
+        _variable_written(cell, _getframe(1), name, site, _effect_of(value))
     return value
+
+
+# `name = value` of one variable becomes `stored(judged(name := value), ...)`. No
+# reference to the value is left when the core is told: the finalizer of one that
+# another thread has replaced would run here, where the program may hold its lock.
+
+
+def judged(value: object) -> Effect | None:
+    """What a variable is left as, told from the value that was just stored there."""
+    __tracebackhide__ = True
+    # Not at shutdown, where the globals of this module are gone.
+    return None if _core is None else _effect_of(value)
+
+
+def stored(
+    effect: Effect | None, cell: FunctionType | None, name: str, site: int
+) -> None:
+    """Call after `judged`."""
+    __tracebackhide__ = True
+    if _core is not None and effect is not None:
+        _variable_written(cell, _getframe(1), name, site, effect)
 
 
 def _is_being_imported(names: dict[str, Any]) -> bool:
@@ -908,6 +1047,9 @@ DELETED = "@frayed_deleted"
 HELD = "@frayed_held"
 UPDATED = "@frayed_updated"
 ASSIGNED = "@frayed_assigned"
+JUDGED = "@frayed_judged"
+STORED = "@frayed_stored"
+FORGET = "@frayed_forget"
 HELPERS: dict[str, object] = {
     SEEN: seen,
     SEEN_ITEM: seen_item,
@@ -924,4 +1066,7 @@ HELPERS: dict[str, object] = {
     HELD: held,
     UPDATED: updated,
     ASSIGNED: assigned,
+    JUDGED: judged,
+    STORED: stored,
+    FORGET: forget,
 }

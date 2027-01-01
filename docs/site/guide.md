@@ -2,7 +2,7 @@
 
 ## Read a report
 
-A report shows a *sequence*, a read and a write that depends on it, and another write that can land between the two:
+A report shows a *sequence*, two steps of one thread of which the second relies on the first, and a write of another thread that can land between them:
 
 ```text
 frayed: read-modify-write race on Counter.count
@@ -33,8 +33,30 @@ There are three kinds of sequence:
 | read-modify-write | `self.count += 1` | An update is lost. |
 | check-then-act | `if key not in cache: cache[key] = make()` | Both threads find nothing, and both act. |
 | check-then-use | `if key in cache: return cache[key]` | The key is removed after the check. |
+| check-then-use | `if self.conn is not None: self.conn.send()` | The value is reset after the check. |
 
 For check-then-act, one thread that writes is enough. If another thread only made the same check, because it found a value already, frayed reports that too: the other thread could have come first.
+
+For check-then-use, only a write that undoes what the check found is reported:
+
+| The check | The later use | Reported if another thread |
+|---|---|---|
+| `if key in cache` | `cache[key]` | removes the key |
+| `if self.conn is not None` or `if self.conn` | any use, such as `self.conn.send()` | writes `None` or deletes it |
+| `if self.items` or `if len(self.items)` | one that needs an item: an index, as in `sorted(self.items)[0]`, `pop`, `next`, `max`, `min`, `random.choice`, unpacking, or a division by its length or by its `sum` | also writes `False`, zero, or an empty string, bytes or container |
+| `if self.count` | a division by it, as in `total / self.count` or `7 % self.count` | also writes `False` or zero |
+
+The last three rows hold for attributes and for global and `nonlocal` variables. Writing another value is not reported: one connection that replaces another leaves the check true. Nor, for an attribute, is a write that takes nothing away: its first value, or `None` over `None`, as where `__init__` calls a method that sets `self.conn = None`. That goes by what stood there in this run, so a `close()` that came before another thread connected is not reported, though it could come later. Only objects of the built-in types and `deque` themselves count as empty or zero. Any other object, such as an `OrderedDict`, a `defaultdict`, a `Decimal` or one with a `__bool__` or `__len__` of its own, counts as a new value, because frayed can't tell its truth without running your code.
+
+The second read has to use the value. These don't:
+
+- asking about it again, as in `while self.running:`, `self.name or "anonymous"`, `self.conn is None`, `self.state == "open"` or `isinstance(self.conn, Connection)`,
+- copying it into a local variable that the function asks about, as `conn = self.conn` and then `if conn is not None:`, also with `or`, `x if wanted else None` or `cast` in the copy,
+- a use where the code expects the reset, under `suppress` or in a `try` with `except` for `AttributeError` or `TypeError`. Against an empty value it is enough to handle `IndexError`, `KeyError`, `LookupError`, `ValueError`, `StopIteration`, `ZeroDivisionError` or `ArithmeticError`.
+
+The report of such a race says that one thread *checks* and then *reads it again*, and that another *can reset it in between*.
+
+`self.pending > 0`, `len(self.jobs) > 0` and `name in self.jobs` are different. They fail for `None`, so they count as uses that a reset to `None` breaks. They also settle what an earlier check found: what is read after them is reported against a reset to `None` only, no longer against an empty value or zero.
 
 **split-lock** in front of the kind means that both steps hold the same lock, but it is released in between:
 
@@ -65,6 +87,16 @@ if key not in self.cache:
         if key not in self.cache:
             self.cache[key] = make()
 ```
+
+A value that another thread can reset can also be read once:
+
+```python
+conn = self.conn
+if conn is not None:
+    conn.send()
+```
+
+This helps only if the old value may still be used. If the other thread closes the connection before it sets `None`, only a lock helps.
 
 The standard library has locks of its own, such as the one of a `logging` handler, of a `queue.Queue` or of a `MagicMock`. What runs under one for a whole update is as safe as under your own lock. The locks that `threading`, `queue`, `concurrent.futures`, `logging` and `unittest.mock` make for themselves don't put threads in order: two threads that only log to the same handler, or use the same queue, can still race. A lock that `mock.patch` or a mock's `wraps` makes for your code is yours.
 
@@ -121,15 +153,19 @@ If frayed fails to analyse something, such as a single `assert` that it can't fi
 - **Globals that are assigned while their module is imported.** Neither the module's top-level code nor a function that it calls then is reported for them, also if it has started a thread that uses them.
 - **A sequence inside a lambda or a comprehension.** Writes there are seen, so they can interrupt other code.
 - **A check before an augmented assignment**, such as `if tickets > 0: tickets -= 1`. frayed sees the `-=`, but not that it depends on the check.
-- **Lists, sets and other containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked.
-- **A dict that changes during iteration.**
-- **Checks in another function**, such as `if self.has(key): ...`.
-- **A thread that your code starts and joins between a read and the write that depends on it** counts like a function call, and so do the threads that it starts in turn. An update that such a thread makes and that is then overwritten isn't reported.
-- **A pool of your own, or a `multiprocessing.pool.ThreadPool`, that starts a worker thread between such a read and write** counts the same, also for the jobs that other threads give the pool. Their updates can be missed. A pool whose threads run already isn't affected, and neither is a `ThreadPoolExecutor`.
+- **What is in containers.** Only items of a `dict`, or of a subclass that keeps its methods, are tracked: not those of lists, sets and other containers. A dict that changes during iteration is not reported either.
+- **Checks and uses in another function**, such as `if self.has(key): ...`, or `if self.conn is not None: self._send()` where `_send` reads `self.conn`.
+- **A look that an `and` or `or` looks at again.** In `if self.x is None:` and then `with self.lock:` and `if force or self.x is None:`, frayed goes by the second look, also where a run skips it, as with `force=True`. A race that only the first look shows is then missed. So without the lock, such a double check is reported only if both threads get to the second look in a run.
+- **A thread that your code starts and joins between a read and the write that depends on it** counts like a function call, and so do the threads that it starts in turn. So does a worker that a pool of your own or a `multiprocessing.pool.ThreadPool` starts there, also with the jobs that other threads give the pool. Updates of such threads that are then overwritten can be missed. A pool whose threads run already isn't affected, and neither is a `ThreadPoolExecutor`.
 - **A value that goes through a global or `nonlocal` variable that another function of the file assigns too**, as in `last = self.n` and then `self.n = last + 1` where `reset` also sets `last`. frayed can't tell whether a call in between replaced the value.
-- **An attribute or a variable that another thread resets between a check and its use**, such as `if self.conn is not None: self.conn.send()`. For the items of a `dict`, frayed does find this.
-- **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran. Of the writes that one line makes in one thread, frayed keeps only the latest, so a write under a lock hides an earlier one of the same line that had none.
-- **Races next to other locks of the standard library.** The lock that another of its modules makes for itself, such as the one of a `sched.scheduler`, puts threads in order like one of yours. A race next to it can be missed.
+- **Other checks of a value.** Only a test of the attribute or variable itself, or of its length as in `if len(self.jobs):`, counts: whether it is true, or with `is`, `is not`, `==` or `!=` whether it is `None`. A check of another kind, such as `isinstance(self.conn, Connection)`, `self.state == "open"`, `len(self.jobs) > 0` or `assert self.conn`, is none. Neither is the guard of a `case`, `ok = self.conn is not None` and then `if ok:`, or a test of a local copy, as `conn = self.conn` and then `if conn: self.conn.send()`. A test has to hold on every path to the use: after `if self.conn is None: self.connect()`, nothing is known about `self.conn`.
+- **Other uses that fail on an empty value**, such as `popitem`, `functools.reduce` or `statistics.mean`, what fails one step later, as `names[0]` after `names = self.items` or `names = list(self.items)`, and `total % self.count` or `n %= self.count`: with a variable on the left, frayed can't tell `%` from the one that fills in a text.
+- **A value that was looked at again.** After `if self.conn:`, another look at it, such as `if self.conn == other:`, `if self.pending > 0:`, `for job in self.jobs:`, `if "k" in self.data:` or `match self.conn:`, settles what the first one found. A race that only the first look shows is then missed.
+- **Some resets.** frayed does not see `setattr(self, name, None)` or a change of `self.__dict__`. For a global or `nonlocal` variable it takes `x = y = None`, `x, y = None, None` and `for x in [None]` for new values. Of the items of a `dict`, only a removal is reported, not a `None` that is written into it.
+- **A check before a second thread takes part**, with the use after it in the same call. Until the test starts a thread, hands something to one that is there, or another thread uses a value that frayed tracks, frayed skips the reads that only look at a value. That also holds for a thread that was there before the test, such as a worker of a pool of a fixture, and then also if the use comes before that thread's first value. Letting go of a plain `Lock` that such a thread waits for is not handing it something.
+- **Threads that C code starts**, as an extension module can. frayed doesn't count them, so while no thread that Python started runs, their races with your test are missed.
+- **Some races next to a lock.** If only the check or only the write is locked, or if an unlocked update runs between two uses of a lock, frayed finds the race in some runs and misses it in others. It depends on the order in which the threads ran. Of the writes that one line makes in one thread, frayed keeps only the latest, so a write under a lock hides an earlier one of the same line that had none. A reset does not hide behind a later write of its line that leaves a value.
+- **Races next to other locks.** The lock that a module of the standard library makes for itself, such as the one of a `sched.scheduler`, puts threads in order like one of yours, and so does a lock that a pytest plugin takes in all threads, such as to count calls. A race next to such a lock can be missed. Leave the plugin out with `-p no:NAME`.
 - **Races inside a semaphore.** Each `acquire` counts as coming after every earlier `release`, also if a permit was free. So two threads inside a block with several permits can count as ordered, and a race between them is often missed. A `Semaphore(1)` is treated the same way and not as a lock: an update in two steps under it is reported only in a run in which another write lands between the steps.
 - **Races behind a look into a `queue.Queue`.** A thread that takes the queue's lock to see how it stands counts as coming after every earlier `put`, like one that takes the items out, and with `q.all_tasks_done` also after every `task_done`. A race with what happened before those calls is then missed in the runs in which the thread looks after them. A queue class that takes its own lock in `put`, as to drop duplicates, orders its producers this way.
 - **Some races between tasks of one worker of an executor.** frayed compares tasks that run different functions, and two runs of one function with no unordered run of it between them. It keeps two identities for each function on a worker, so of `add(x)`, `add(y)` and `add(x)` on one worker, the first and the third count as ordered. A worker tells 8 functions apart, and further ones share. The function is the code that was submitted, looked up through `partial`, bound methods, decorators that use `functools.wraps`, and `asyncio.to_thread`. To test a function against itself, submit it twice in a row to a pool with two workers or more.
@@ -137,9 +173,7 @@ If frayed fails to analyse something, such as a single `assert` that it can't fi
 - **Rare races of a pool whose `initializer` waits for another thread.** If the initializer takes a lock that another thread has used, or an item from it, the tasks of that worker can count as coming after a third thread that had ended before the worker started. A race between that thread and a task is then missed.
 - **Tasks of threads of your own and of a `multiprocessing.pool.ThreadPool`.** Threads that take jobs from a queue, and executors of your own that run the work items of the standard library on their threads, are threads: two jobs of one thread count as ordered, and so can threads that give jobs to the same worker, as it passes on what it has heard from all of them.
 - **Keys that are equal but not the same object**, unless they are strings, bytes, numbers, `None` or tuples of these.
-- **Races that a pytest plugin's lock hides.** If a plugin takes the same lock in all threads, such as to count calls, that lock puts them in order, and frayed can miss races. Leave the plugin out with `-p no:NAME`.
-- **Properties, thread-local objects and classes with their own `__setattr__`.** Their data can live somewhere else, so frayed leaves them out. It leaves out what is read through `super()` as well.
-- **A `__getattr__` or descriptor written in compiled code**, such as the `cached_property` of propcache. frayed takes the read to come before it runs. A race can then be missed if it stores the value itself, and correct code can be reported if it waits for another thread.
+- **Properties, thread-local objects, classes with their own `__setattr__` and compiled code behind an attribute.** The data of the first three can live somewhere else, so frayed leaves them out, as it does what is read through `super()`. A `__getattr__` or descriptor written in compiled code, such as the `cached_property` of propcache, is taken to read before it runs: a race can be missed if it stores the value itself, and correct code can be reported if it waits for another thread.
 - **A split-lock race after a run of pytest inside a test.** If a thread took a lock before that run and releases it during it, frayed takes the thread to hold it for the rest of the outer run.
 - **Compiled functions.** numba can't compile what frayed adds, so frayed leaves the body of a function or class as it is under a decorator called `njit`, `jit`, `guvectorize`, `cfunc`, `jitclass`, `stencil` or `generated_jit`, wherever the name comes from, and under numba's `vectorize`, `register_jitable`, `overload`, `overload_method`, `overload_attribute`, `overload_classmethod` and `intrinsic`. It follows the imports of the file, as in `from numba import njit as fast`. What the file doesn't tell is rewritten, and may then fail to compile: a function that is compiled without a decorator, as in `fast = njit(slow)`, a decorator that a module of yours passes on under another name, and one of the last seven that such a module passes on.
 - **Modules that another import hook loads**, such as one that puts its own loader in place of Python's without asking the other finders. The end of the run names them.
@@ -189,6 +223,10 @@ The end of a thread is handed over before the finalizers of its thread-local dat
 
 Some code releases a lock between a check and a write on purpose, because computing a value twice does no harm. frayed can't tell, so mark such a line with `# frayed: ignore`.
 
+The same goes for a check-then-use race that does no harm. It says that the value can be reset between the two reads, not that this matters: `log.debug("%s", self.error)` after `if self.error is not None:` logs `None` at worst.
+
+A reset that no thread can see is reported as well. If one thread runs `with self.lock: self.conn = None; self.conn = connect()`, and another checks `self.conn` and uses it in two blocks under that lock, frayed reports a split lock, though every read under the lock finds a connection.
+
 An object that only one thread uses at a time, such as a connection from a pool, can be reported too, because frayed does not see that a `list`, a `deque`, a `dict`, a `set` or an attribute hands it on. If a lock guards the container, this happens to an object that updates itself in two locked steps. If only a `Semaphore` with several permits guards it, as with a `deque` of connections, a plain `self.uses += 1` is enough. Passing the object on through a `queue.Queue` avoids both. A task of an executor that takes the object out of a `list`, a `deque` or a `set` with `pop` or `popleft` comes after the earlier tasks of its worker, not after those of other workers. Taken another way, such as with `dict.pop`, `heapq.heappop` or a `pop` that you keep in a variable, it can be reported even if one worker runs both tasks.
 
 A task that waits for an earlier one by looking at a plain variable, as in `while not done: time.sleep(0.01)`, is reported when it then updates what the earlier task did. Nothing puts the two in order, and an `Event` does.
@@ -203,7 +241,7 @@ frayed does not change what your code computes, but tests run slower and can tak
 
 - A finalizer (`__del__`, `weakref.finalize`, a weak reference callback) can run later than without frayed. Don't let a test count on it having run.
 - To give something back from a finalizer, use `queue.SimpleQueue`, whose `put` is safe there.
-- A test that drops more than about 500 dicts, lists and the like that hold objects of yours can miss races. The summary then says so.
+- A test that drops more than about 500 dicts, lists and the like that hold objects of yours, or that only checks values in more than 250 objects with `__slots__` or `nonlocal` variables, can miss races. The summary then says so.
 
 The details follow.
 
@@ -211,7 +249,7 @@ The details follow.
 
 **On free-threaded Python, it can outlive its test.** There only the thread that used an object first can let go of it. It does so when it releases a semaphore, puts into a `queue.Queue`, takes from a queue, or starts its next task in an executor. It waits with that while it holds a lock itself, or while any thread holds one that was taken since the last test ended. A plugin's lock around each test doesn't count. Releasing a lock is not enough, because a pool releases its lock right after it has handed something out. A thread that does none of these, such as one that only takes locks, keeps the objects until it ends. An idle thread lets go of nothing. What a thread that still runs keeps as the run ends is never finalized, because its finalizers could hang the exit. So a port or a file of an earlier test can still be open, and a test that waits for what only such a finalizer gives back waits for good.
 
-**What waits is limited.** Once about 500 such objects, about 256 MB of them, or many thousands of things have piled up in one test, frayed stops keeping new ones until the test ends, and your code frees them as without frayed. The same holds for a thread that still keeps that much of ended tests. Races on instances, globals, and dicts or `__slots__` objects already in use are still found. Races on dicts, `__slots__` objects and `nonlocal` variables made from then on are missed, and the summary says so. frayed estimates the memory from a few values of each dict or list and can't look into objects of your classes, so it can grow well past 256 MB.
+**What waits is limited.** Once about 500 such objects, about 256 MB of them, or many thousands of things have piled up in one test, frayed stops keeping new ones until the test ends, and your code frees them as without frayed. The same holds for a thread that still keeps that much of ended tests. Objects that are kept only because your code checked a value in them are counted apart: at most 250 per test, also ones that your code still uses, and those that it has dropped take at most 128 MB. One that the test also writes to while another thread runs no longer counts there. Races on instances, globals, and dicts or `__slots__` objects already in use are still found. Races on dicts, `__slots__` objects and `nonlocal` variables made from then on are missed, and so are checks of further ones once the 250 are reached. The summary says so. frayed estimates the memory from a few values of each dict or list and can't look into objects of your classes, so it can grow well past 256 MB.
 
 **The keys of a dict are remembered.** Within one test, frayed keeps about 1 KB for each key that a dict has had, if the key is a string, a number or `bytes`: an equal key is the same item later. In our measurement, a test that put 20,000 new strings into a cache took 21 MB more. What frayed keeps for keys that are other objects goes with them, and what it keeps for threads that were joined goes too.
 
@@ -224,12 +262,13 @@ The details follow.
 - On free-threaded Python, CPython can run a finalizer in the thread that made the object, at any point, also while that thread holds the lock that the finalizer needs, in frayed's code too. On 3.15 this happens when another thread drops the last reference. On 3.14 and 3.15 it also happens when a thread that runs on past a test made an object that a short-lived thread used first, and now and then in other threads that run on past a test. If the finalizer waits for a `Lock` or `RLock` and started inside frayed's code, frayed names it after 5 seconds. Either way the run stays stuck.
 - On free-threaded Python, a finalizer of a reference cycle can start while your thread has a `Semaphore`, or anything else but a `Lock` or `RLock`, that it uses as a lock and the finalizer takes.
 - A thread that takes very much memory while it holds one lock: the collector then starts after all, under that lock.
+- An assignment to an attribute keeps the new value alive while frayed reports it. If another thread replaces it just then, its finalizer runs where the assignment stands, and waits for good if it needs a lock that is held there.
 - On free-threaded Python, a finalizer of an ended test runs as its thread gives something back, takes from a queue or starts its next task. It hangs if it needs something that this thread still holds, or that another thread holds while it waits for this one: a test that has the only connection and waits for a worker, for example, or a test around which a plugin or a fixture holds the lock that the finalizer takes.
 - On free-threaded Python, a fork while threads start and end can hang the child inside CPython, which is more likely with frayed, because frayed keeps thread-local data for every thread.
 
 **Some finalizers don't run in the child of a fork.** A finalizer runs there when the child drops the last reference, as without frayed. frayed frees nothing that only it refers to, because the parent has dropped that and finalizes it. But unlike without frayed, the child doesn't run the finalizer of an object without weak-reference support that frayed has seen used as a key, or that only a thread-local of another thread referred to at the fork. frayed also calls `gc.freeze()` there: a reference cycle that existed at the fork is not finalized in the child, and `gc.get_objects()` and `gc.get_referrers()` don't list what is older than the fork. On free-threaded Python and on 3.14, that takes each child time and memory in proportion to the number of objects, about 10 ms and 140 MB for a million small ones. On free-threaded Python, a fork while a thread is still finalizing objects can give the child the rest of them to finalize, which happens more often with frayed.
 
-**Warnings and tracebacks can name frayed.** They name the same files and lines as without it, except where frayed does an operation itself: when it writes or deletes an attribute or an item of a dict, when it reads one for an augmented assignment such as `+=`, when it reads a value that code of yours can provide (by `__getattr__`, `__getattribute__`, a descriptor such as `functools.cached_property`, or a `__missing__`), and when it calls a method of a dict. An error from such an operation has a line of frayed's at the end of its traceback, and code that runs during it, such as a `__hash__` or a `__del__`, has frayed as its caller, so a warning with `stacklevel=2` names a file of frayed's. The same can happen with a finder of yours while a module is imported, and a finder that looks up the same name again while it is asked can get the answer of the finder behind it. A debugger that steps into a line can step into frayed.
+**Warnings and tracebacks can name frayed.** They name the same files and lines as without it, except where frayed does an operation itself: when it writes or deletes an attribute or an item of a dict, when it reads one for an augmented assignment such as `+=`, when it reads a value that code of yours can provide (by `__getattr__`, `__getattribute__`, a descriptor such as `functools.cached_property`, or a `__missing__`), and when it calls a method of a dict. An error from such an operation has a line of frayed's at the end of its traceback, and code that runs during it, such as a `__hash__` or a `__del__`, has frayed as its caller, so a warning with `stacklevel=2` names a file of frayed's. The same can happen with a finder of yours while a module is imported, and a finder that looks up the same name again while it is asked can get the answer of the finder behind it. A debugger that steps into a line can step into frayed, and it stops once more at an assignment of a global or `nonlocal` variable that is written over several lines.
 
 **What a signal handler raises reaches your code,** also while frayed works, and so does an `OSError`, such as `TimeoutError`, and an exception of a class that isn't built in. Another built-in exception that another thread sets in this one, as `PyThreadState_SetAsyncExc` does, is lost if it arrives there, and the end of the run says that the analysis is incomplete. The same can happen with a signal handler written in C, and with one that lets go of its `frame` argument, as `del frame` does, if it is neither a function nor a method, or has taken itself off with `signal.signal`.
 

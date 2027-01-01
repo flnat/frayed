@@ -10,7 +10,7 @@ import pytest
 
 from frayed import runtime
 from frayed.core import create_core
-from frayed.core.events import Core
+from frayed.core.events import Core, Effect
 from tests.conftest import TimedOut, as_frayed
 
 # What a core does while the program runs: fail, or be interrupted by a signal.
@@ -115,6 +115,8 @@ ENTRIES: dict[str, Callable[[], object]] = {
     "clear": lambda: runtime.method({}, "clear", 0).clear(),
     "variable read": lambda: runtime.read(1, None, "x", 0),
     "variable write": lambda: runtime.written(None, "x", 0),
+    "variable assignment": lambda: runtime.stored(Effect.SET, None, "x", 0),
+    "assignment expression": lambda: runtime.assigned(1, None, "x", 0),
     "new channel": runtime.new_channel,
     "acquire": lambda: runtime.acquired(cast(Any, object())),
     "release": lambda: runtime.releasing(cast(Any, object())),
@@ -129,6 +131,7 @@ class FakeCore:
 
     def __init__(self, act: Callable[..., None]) -> None:
         for name in (
+            "leaves_out",
             "new_channel",
             "on_acquire",
             "on_given_back",

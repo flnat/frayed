@@ -3,8 +3,11 @@
 import ast
 import contextlib
 import signal
+import sys
+import threading
 from collections.abc import Callable, Iterator
 from textwrap import dedent
+from types import ModuleType
 from typing import Any, cast
 
 import pytest
@@ -256,6 +259,26 @@ PROGRAMS = {
             def __setitem__(self, k, v): show((k, v))
         p = Proxy()
         show(p.pop()); p[1] += 1
+    """,
+    "a proxy that is written to": """
+        class Proxy:
+            @property
+            def __class__(self): show("class"); raise TimeoutError("unbound")
+        p = Proxy()
+        p.n = None
+        show(p.n)
+    """,
+    # As the `cached_property` of a library that is compiled
+    "a property that no Python function gives": """
+        import functools
+        def give(*args): show("given"); raise TimeoutError("unbound")
+        class Given:
+            __get__ = functools.partial(give)
+        class A:
+            n = Given()
+        a = A()
+        a.n = None
+        show(a.n)
     """,
     "overridden methods": """
         class Loud(dict):
@@ -524,6 +547,16 @@ PROGRAMS = {
             show((x, d))
         f()
     """,
+    "a later look that a test can skip": """
+        def f(box, force):
+            out = []
+            while box.n and (force or box.n > 1):
+                if box.n and (show(force) or box.n > 2):
+                    out.append(box.n if force or box.n > 3 else -box.n)
+                box.n -= 1
+            return out, box.n
+        show(f(Box(4), False)); show(f(Box(4), True))
+    """,
     "a builtin read as a global": """
         def f(set_it):
             global len
@@ -544,6 +577,9 @@ class Recorder:
 
     def register(self, sequences: object) -> None:
         pass
+
+    def leaves_out(self, site: int) -> bool:
+        return False
 
     def on_read(self, owner: object, key: str, site: int) -> None:
         self.events.append(("read", key))
@@ -629,7 +665,13 @@ def test_every_write_to_a_variable_is_reported() -> None:
         f()
         """
     )
-    written = [str(name) for effect, name in recorder.events if effect == "set"]
+    written = [
+        str(name)
+        for effect, name in recorder.events
+        if effect in ("set", "false", "empty")
+    ]
+    # `g` starts at 0 and `k` is an empty dict, which is not read back to see.
+    assert not {"false", "empty"} & {effect for effect, _ in recorder.events}
     # Not what an import binds: an import can't lose an update.
     assert sorted(written) == sorted(
         [
@@ -694,7 +736,7 @@ def test_a_name_means_the_variable_that_python_means_by_it() -> None:
         # A function in a class body doesn't see the names of the class.
         *[("read", "x"), ("set", "x")],
         # A walrus in a comprehension assigns where the function declares it.
-        *[("set", "y"), ("set", "y")],
+        *[("false", "y"), ("set", "y")],
         # The first iterable is outside the comprehension, where `n` is the global.
         *[("set", "n"), ("read", "n"), ("set", "n")],
     ]
@@ -714,7 +756,7 @@ def test_a_write_that_runs_late_is_reported() -> None:
         """
     )
     # The generator writes after `change` exists, although it stands above it.
-    assert [effect for effect, _ in recorder.events] == ["set", "set"]
+    assert [effect for effect, _ in recorder.events] == ["false", "set"]
 
 
 def test_each_call_has_variables_of_its_own() -> None:
@@ -737,7 +779,7 @@ def test_each_call_has_variables_of_its_own() -> None:
     )
     # `hit` reads and writes twice, `reset` deletes and sets, `counter` sets. Its
     # write before `hit` exists is not reported.
-    one_call = ["read", "set", "read", "set", "remove", "set", "set"]
+    one_call = ["read", "set", "read", "set", "remove", "false", "set"]
     assert [effect for effect, _ in recorder.events] == one_call * 2
     first, second = recorder.owners[:7], recorder.owners[7:]
     assert len({id(owner) for owner in first}) == 1
@@ -849,3 +891,210 @@ def test_rewritten_lock_types_pass_for_the_originals() -> None:
     with contextlib.suppress(ValueError):
         plain.acquire(False, 1)
         pytest.fail("an invalid timeout was accepted")
+
+
+def effects(source: str, key: str) -> list[str]:
+    """What the writes of `key` are said to leave true, in the order of the program."""
+    return [effect for effect, name in events(source).events if name == key]
+
+
+def test_a_value_that_is_not_at_hand_is_not_read_back() -> None:
+    # Another thread may have reset the variable by then, and this line would be blamed.
+    source = """
+        x = y = 1
+        def f():
+            global x, y
+            x, y = None, []
+            for x in [0]: pass
+        f()
+    """
+    assert effects(source, "x") == ["set", "set"]
+    assert effects(source, "y") == ["set"]
+
+
+def test_an_augmented_assignment_to_an_attribute_is_judged_by_its_result() -> None:
+    source = """
+        class Box:
+            pass
+        def f(box):
+            box.count = 1
+            box.count -= 1
+            box.items = []
+            box.items += [1]
+        f(Box())
+    """
+    assert effects(source, "count") == ["set", "read", "false"]
+    # A start value takes nothing away.
+    assert effects(source, "items") == ["set", "read", "same"]
+
+
+@pytest.mark.parametrize(
+    ("stands", "effect"),
+    [
+        ("class A: pass\na = A()", "set"),
+        ("class A: n = None\na = A()", "set"),
+        ("class A: n = 1\na = A()", "none"),
+        ("class A:\n    def n(self): pass\na = A()", "none"),
+        ("class A: __slots__ = ('n',)\na = A()", "set"),
+        ("class A: __slots__ = ('n',)\na = A(); vars(A)['n'].__set__(a, 1)", "none"),
+        ("class B: n = 1\nclass a(B): pass", "none"),
+        ("class M(type): n = 1\nclass a(metaclass=M): pass", "none"),
+        ("class M(type): pass\nclass a(metaclass=M): pass", "set"),
+    ],
+)
+def test_a_none_takes_away_only_what_stands_there(stands: str, effect: str) -> None:
+    assert effects(f"{stands}\na.n = None", "n")[-1] == effect
+
+
+def test_an_augmented_assignment_is_not_blamed_for_a_none() -> None:
+    # Only another thread leaves one behind, before the value is read back.
+    source = """
+        class Gone:
+            def __iadd__(self, other):
+                return None
+        x = Gone()
+        def f():
+            global x
+            x += 1
+        f()
+    """
+    assert effects(source, "x") == ["read", "set"]
+
+
+class Resetting(Recorder):
+    """Resets the variable `shared` in another thread, as the program can do while
+    frayed is being told of a write of it.
+    """
+
+    def on_write(self, owner: object, key: str, site: int, effect: Effect) -> None:
+        super().on_write(owner, key, site, effect)
+        if key == "shared" and effect is Effect.SET:
+            module = cast(Any, owner)
+            other = threading.Thread(target=setattr, args=(module, "shared", None))
+            other.start()
+            other.join()
+
+
+@pytest.mark.skipif(
+    not sys._is_gil_enabled(),
+    reason="without the GIL, the thread that made an object finalizes it",
+)
+def test_the_new_value_of_a_variable_is_not_kept_while_it_is_reported() -> None:
+    # Kept, its finalizer would run where the program has not let go of it, and could
+    # wait for a lock that is held there.
+    source = """
+import threading
+where = []
+
+class Value:
+    def __del__(self):
+        where.append(threading.current_thread() is threading.main_thread())
+
+def put():
+    global shared
+    shared = Value()
+
+put()
+log.append(where)
+"""
+    module = ModuleType("program")
+    names = module.__dict__
+    runtime.activate(cast(Core, Resetting()))
+    sys.modules["program"] = module
+    try:
+        tree = ast.parse(PRELUDE + "\n" + source)
+        rewrite(tree, "program.py")
+        exec(compile_rewritten(tree, "program.py"), names)
+        assert not runtime.faults()
+    finally:
+        del sys.modules["program"]
+        runtime.deactivate()
+    assert names["where"] == [False]
+
+
+def test_the_value_of_an_attribute_is_judged_before_it_is_stored() -> None:
+    # Another thread can empty it as soon as it has it. Here the finalizer of the old
+    # value does, which runs while the new one is stored.
+    source = """
+        class Emptying:
+            def __init__(self, new):
+                self.new = new
+            def __del__(self):
+                self.new.clear()
+        def f(box, new):
+            box.items = Emptying(new)
+            box.items = new
+        f(Box(), [1])
+    """
+    assert effects(source, "items") == ["set", "set"]
+
+
+DELETIONS = {
+    "a slot that `__getattr__` fills again": """
+        class Owner:
+            __slots__ = ("x",)
+            def __getattr__(self, name):
+                return "made"
+        owner = Owner()
+    """,
+    "a class with its own `__getattribute__`": """
+        class Owner:
+            def __getattribute__(self, name):
+                return object.__getattribute__(self, name)
+        owner = Owner()
+    """,
+    "a subclass of module with a `__getattr__`": """
+        import types
+        class Owner(types.ModuleType):
+            def __getattr__(self, name):
+                return "made"
+        owner = Owner("owner")
+    """,
+}
+
+
+@pytest.mark.parametrize("name", DELETIONS)
+def test_a_deletion_that_code_can_make_up_for_is_no_removal(name: str) -> None:
+    source = dedent(DELETIONS[name]) + dedent("""
+        def f(owner):
+            owner.x = 1
+            del owner.x
+        f(owner)
+    """)
+    assert effects(source, "x") == ["set", "set"]
+
+
+DELETED = {
+    "an attribute of a plain object": ("owner = Box()", "remove"),
+    "a slot": (
+        "class Owner:\n    __slots__ = ('x',)\nowner = Owner()",
+        "remove",
+    ),
+    "an attribute of a module": (
+        "import types\nowner = types.ModuleType('owner')",
+        "remove",
+    ),
+    "one of a module with `__getattr__`": (
+        "import types\nowner = types.ModuleType('owner')\nowner.__getattr__ = show",
+        "set",
+    ),
+    "a default of the class that is `None`": (
+        "class Holder:\n    x = None\nowner = Holder()",
+        "none",
+    ),
+    "a default of a base class": (
+        "class Base:\n    x = None\nclass owner(Base):\n    pass",
+        "none",
+    ),
+    "a default of the metaclass": (
+        "class Meta(type):\n    x = None\nclass owner(metaclass=Meta):\n    pass",
+        "none",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", DELETED)
+def test_a_deletion_leaves_what_shows_through(name: str) -> None:
+    setup, left = DELETED[name]
+    source = f"{setup}\ndef f(owner):\n    owner.x = 1\n    del owner.x\nf(owner)\n"
+    assert effects(source, "x") == ["set", left]
