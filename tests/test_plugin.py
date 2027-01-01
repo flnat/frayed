@@ -15,7 +15,7 @@ RACY = counter("self.n += 1")
 TEST = """
 def test_counter():
     c = app.Counter()
-    together(c.hit, c.hit, pause=0.01)
+    together(c.hit, c.hit, pause=5)
     assert c.n == 2
 """
 

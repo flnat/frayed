@@ -112,8 +112,11 @@ def test_value(run):
 """
 
 
-# Long enough for the use to run first also on a busy machine
-PAUSE = 0.02
+# The second thread starts once the first has finished. On a busy machine that can take
+# a while, and a reset that comes too early leaves nothing to report.
+PAUSE = 5
+# For a program that sleeps or waits between two looks: the reset comes in between.
+SHORT = 0.02
 # The use runs first, and nothing puts the reset after it.
 TOGETHER = f"use, reset = app.make()\ntogether(use, reset, pause={PAUSE})"
 
@@ -706,7 +709,7 @@ def test_what_is_correct_is_quiet(run: Run, name: str) -> None:
                 raise AssertionError("frayed asked for the length")
     """)
     # The other order as well, where the second look sees the reset.
-    for together in (f"together(use, reset, pause={PAUSE})", "together(reset, use)"):
+    for together in (f"together(use, reset, pause={SHORT})", "together(reset, use)"):
         test = f"use, reset = app.make()\n{together}"
         run(program, repeated(test)).assert_outcomes(passed=RUNS)
 

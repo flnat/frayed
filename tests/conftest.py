@@ -77,6 +77,7 @@ import os, select, threading, time
 def together(*targets, pause=0):
     """Run each target in a thread. With a pause, they never overlap: each starts once
     the one before has finished, or after the pause if that one waits for something.
+    So make it long, unless a target does wait: a busy machine can hold one up.
     A pipe tells, because frayed doesn't take what is sent there for an order.
     """
     if not pause:

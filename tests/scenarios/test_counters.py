@@ -52,7 +52,7 @@ def test_unlocked_update_is_reported(run: Run, update: str) -> None:
 
 
 def test_update_is_reported_when_threads_never_overlap(run: Run) -> None:
-    test = repeated("together(c.hit, c.hit, pause=0.01)")
+    test = repeated("together(c.hit, c.hit, pause=5)")
     run(counter("self.n += 1"), test).assert_outcomes(failed=RUNS)
 
 
@@ -184,7 +184,7 @@ def test_using_the_same_queue_does_not_order_threads(run: Run) -> None:
         q.put(1)
         c.hit()
         q.put(1)
-    together(work, work, pause=0.005)"""
+    together(work, work, pause=5)"""
     result = run(counter("self.n += 1"), repeated(body.strip()))
     result.assert_outcomes(failed=RUNS)
 
@@ -199,7 +199,7 @@ def test_using_the_same_future_or_event_does_not_order_threads(run: Run) -> None
         c.hit()
         future.done()
         event.set()
-    together(work, work, pause=0.005)"""
+    together(work, work, pause=5)"""
     result = run(counter("self.n += 1"), repeated(body.strip()))
     result.assert_outcomes(failed=RUNS)
 

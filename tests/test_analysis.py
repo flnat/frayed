@@ -1386,7 +1386,7 @@ def test_a_delete_of_an_attribute_that_fails_writes_nothing():
                 pass
 
     client = Client()
-    together(client.close, client.connect, pause=0.01)
+    together(client.close, client.connect, pause=5)
 
 
 def test_a_delete_of_an_item_that_fails_writes_nothing():
@@ -1402,7 +1402,7 @@ def test_a_delete_of_an_item_that_fails_writes_nothing():
         except KeyError:
             pass
 
-    together(drop, fill, pause=0.01)
+    together(drop, fill, pause=5)
 
 
 def test_a_write_of_an_item_that_fails_writes_nothing():
@@ -1428,7 +1428,7 @@ def test_a_write_of_an_item_that_fails_writes_nothing():
             pass
         key.closed = False
 
-    together(put, fill, pause=0.01)
+    together(put, fill, pause=5)
 
 
 # Like an array, whose comparison has no truth.

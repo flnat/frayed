@@ -82,7 +82,7 @@ FILL_BOTH = """both = threading.Barrier(2)
         both.wait()
         return 5
     together(lambda: c.get(1, make), lambda: c.get(1, make))"""
-FILL_APART = "together(lambda: c.get(1), lambda: c.get(1), pause=0.005)"
+FILL_APART = "together(lambda: c.get(1), lambda: c.get(1), pause=5)"
 
 
 @pytest.mark.parametrize("fill", [FILL, FILL_BOTH, FILL_APART])
@@ -120,7 +120,7 @@ def test_removal_between_check_and_use(
         steps[0] = f"lambda: (c.{remove}(1), c.set(1))"
     else:
         steps.reverse()
-    test = repeated(f"c.set(1)\n    together({', '.join(steps)}, pause=0.005)")
+    test = repeated(f"c.set(1)\n    together({', '.join(steps)}, pause=5)")
     result = run(cache("pass"), test)
     result.assert_outcomes(failed=RUNS)
     result.stdout.fnmatch_lines(
@@ -138,14 +138,14 @@ def test_removal_between_check_and_use(
 
 
 def test_clear_between_check_and_use(run: Run) -> None:
-    test = repeated("c.set(1)\n    together(lambda: c.use(1), c.clear, pause=0.005)")
+    test = repeated("c.set(1)\n    together(lambda: c.use(1), c.clear, pause=5)")
     run(cache("pass"), test).assert_outcomes(failed=RUNS)
 
 
 def test_two_lookups_are_not_a_check(run: Run) -> None:
     body = "if self.d[k]:\n    return self.d[k]"
     test = repeated(
-        "c.set(1)\n    together(lambda: c.get(1), lambda: c.drop(1), pause=0.005)"
+        "c.set(1)\n    together(lambda: c.get(1), lambda: c.drop(1), pause=5)"
     )
     run(cache(body), test).assert_outcomes(passed=RUNS)
 
@@ -431,7 +431,7 @@ class Cache:
 @pytest.mark.parametrize("body", LOOKED_AGAIN.values(), ids=LOOKED_AGAIN.keys())
 def test_a_later_look_settles_an_earlier_one(run: Run, body: str) -> None:
     # The reset comes first, so that the look under the lock skips its second half.
-    test = repeated("together(c.reset, c.get, pause=0.005)")
+    test = repeated("together(c.reset, c.get, pause=5)")
     run(looked_again(body), test).assert_outcomes(passed=RUNS)
 
 
@@ -464,7 +464,7 @@ def test_a_later_look_at_a_global_settles_an_earlier_one(run: Run) -> None:
     @pytest.mark.parametrize("run", range({RUNS}))
     def test_cache(run):
         app.box, app.size = object(), 3
-        together(app.reset, app.get, pause=0.005)
+        together(app.reset, app.get, pause=5)
     """
     run(app, test).assert_outcomes(passed=RUNS)
 
